@@ -1,0 +1,454 @@
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    sync::{
+        Arc,
+        mpsc::{Receiver, channel},
+    },
+    thread,
+};
+
+use super::*;
+use crate::proto::WantedField;
+
+const MAIN: &str = "the main password";
+const OTHER: &str = "another password";
+
+struct App {
+    hub: Arc<Hub>,
+    events: Receiver<Event>,
+    folder: tempfile::TempDir,
+    vault: String,
+}
+
+/// An open app with one vault, “Main”.
+fn app() -> App {
+    let folder = tempfile::tempdir().unwrap();
+    let (sender, events) = channel();
+    let hub = Arc::new(Hub::new(&folder.path().join("home"), sender).unwrap());
+    hub.create(MAIN).unwrap();
+    let vault = hub.create_vault("Main", Icon::default(), MAIN, &folder.path().join("vaults"), true).unwrap();
+    App { hub, events, folder, vault }
+}
+
+impl App {
+    fn add(&self, name: &str, edit: impl FnOnce(&mut Entry)) -> String {
+        let mut entry = Entry::new(name);
+        entry.set("KEY", &format!("secret-{name}"), FieldKind::Secret);
+        edit(&mut entry);
+        self.hub.save_entry(&self.vault, entry).unwrap()
+    }
+
+    fn call(&self, op: Op, wait: u64) -> Reply {
+        self.hub.handle(Call { op, wait }, "Codex", &|| true)
+    }
+
+    fn run(&self, entry: &str, wait: u64) -> Reply {
+        self.call(run_op(&[entry]), wait)
+    }
+
+    /// Makes a call on another thread and returns the request it leads to.
+    fn call_and_ask(&self, op: Op) -> (thread::JoinHandle<Reply>, Request) {
+        let hub = self.hub.clone();
+        let call = thread::spawn(move || hub.handle(Call { op, wait: 20 }, "Codex", &|| true));
+        (call, self.asked())
+    }
+
+    fn asked(&self) -> Request {
+        loop {
+            if let Event::Asked(request) = self.events.recv_timeout(Duration::from_secs(5)).expect("nobody asked") {
+                return *request;
+            }
+        }
+    }
+
+    fn entry(&self, name: &str) -> Entry {
+        let id = self.hub.view().vaults.iter().flat_map(|v| &v.entries).find(|e| e.name == name).expect("no such entry").id.clone();
+        self.hub.reveal(&self.vault, &id).unwrap()
+    }
+
+    fn outcomes(&self) -> Vec<String> {
+        self.hub.activity("", 100).unwrap().0.into_iter().map(|r| r.outcome).collect()
+    }
+}
+
+fn run_op(entries: &[&str]) -> Op {
+    Op::Run { entries: entries.iter().map(|e| e.to_string()).collect(), references: vec![], command: vec!["deploy".into(), "it's".into()], directory: "/tmp".into() }
+}
+
+fn answer(allow: bool, lasts: Lasts, whole_vault: bool) -> Answer {
+    Answer { allow, lasts, whole_vault, message: String::new() }
+}
+
+fn value(reply: &Reply) -> Option<&str> {
+    reply.values.as_ref().map(|v| v[0].value.as_str())
+}
+
+fn allow(capability: Capability, decision: Decision) -> impl FnOnce(&mut Entry) {
+    move |entry| {
+        entry.access.insert(capability, decision);
+    }
+}
+
+#[test]
+fn follows_the_entry() {
+    let app = app();
+    app.add("Open", allow(Capability::Run, Decision::Always));
+    app.add("Closed", allow(Capability::Run, Decision::Never));
+    app.add("Hidden", |e| e.access = [Capability::Fetch, Capability::Send, Capability::Run, Capability::Change].map(|c| (c, Decision::Never)).into());
+    app.add("Careful", |_| {});
+    assert_eq!(value(&app.run("open", 0)), Some("secret-Open"));
+    assert_eq!(value(&app.run("Main/Open", 0)), Some("secret-Open"));
+    assert!(app.run("Closed", 0).error.unwrap().contains("can't be used in commands"));
+    assert!(app.run("Hidden", 0).error.unwrap().contains("no entry named"));
+    assert!(app.run("Nope/Open", 0).error.unwrap().contains("no vault named"));
+    assert!(app.call(Op::Get { entry: "Careful".into(), field: "KEY".into() }, 0).error.unwrap().contains("can't be read"));
+    let waiting = app.run("Careful", 0);
+    assert!(waiting.pending.is_some() && waiting.values.is_none());
+
+    let list = app.call(Op::List, 0);
+    let names: Vec<_> = list.entries.as_ref().unwrap().iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["Careful", "Closed", "Open"]);
+    assert!(!serde_json::to_string(&list).unwrap().contains("secret-"));
+    let view = serde_json::to_string(&app.hub.view()).unwrap();
+    assert!(!view.contains("secret-"), "windows don't get values either");
+
+    app.hub.set_paused(true);
+    assert!(app.run("Open", 0).error.unwrap().contains("paused"));
+}
+
+#[test]
+fn asks_and_remembers_as_told() {
+    let app = app();
+    app.add("A", |_| {});
+    app.add("B", |_| {});
+
+    // Once: this request only, one time.
+    let (call, request) = app.call_and_ask(run_op(&["A"]));
+    let RequestKind::Access { action, capabilities, .. } = &request.kind else { panic!() };
+    assert_eq!((action.as_str(), &capabilities[..]), (r"deploy 'it'\''s'", &[Capability::Run][..]));
+    app.hub.answer(&request.id, answer(true, Lasts::Once, false)).unwrap();
+    assert_eq!(value(&call.join().unwrap()), Some("secret-A"));
+    assert!(app.run("A", 0).pending.is_some(), "it asks again");
+
+    // The same request isn't asked twice, and an answer that comes late still counts.
+    let id = app.asked().id;
+    assert_eq!(app.run("A", 0).pending.as_deref(), Some(id.as_str()));
+    app.hub.answer(&id, answer(true, Lasts::Once, false)).unwrap();
+    assert!(app.call(Op::Wait { id }, 0).message.unwrap().contains("said yes"));
+    assert_eq!(value(&app.run("A", 0)), Some("secret-A"));
+
+    // An hour covers the entry, not the others.
+    let id = app.run("A", 0).pending.unwrap();
+    app.hub.answer(&id, answer(true, Lasts::Hour, false)).unwrap();
+    for _ in 0..3 {
+        assert_eq!(value(&app.run("A", 0)), Some("secret-A"));
+    }
+    let id = app.run("B", 0).pending.unwrap();
+
+    // Always, for the whole vault, but only for this agent.
+    app.hub.answer(&id, answer(true, Lasts::Always, true)).unwrap();
+    assert_eq!(value(&app.run("B", 0)), Some("secret-B"));
+    let other = app.hub.handle(Call { op: run_op(&["B"]), wait: 0 }, "Claude Code", &|| true);
+    assert!(other.pending.is_some());
+    app.hub.lock();
+    app.hub.unlock(MAIN).unwrap();
+    assert_eq!(value(&app.run("B", 0)), Some("secret-B"), "it's saved in the vault");
+}
+
+#[test]
+fn refusing_stops_nagging() {
+    let app = app();
+    app.add("A", |_| {});
+    let (call, request) = app.call_and_ask(run_op(&["A"]));
+    let no = Answer { message: "Use the test key".into(), ..answer(false, Lasts::Once, false) };
+    app.hub.answer(&request.id, no).unwrap();
+    let error = call.join().unwrap().error.unwrap();
+    assert!(error.contains("said no") && error.contains("Use the test key"));
+    let again = app.run("A", 0);
+    assert!(again.pending.is_none() && again.error.unwrap().contains("said no"));
+    assert_eq!(app.outcomes(), ["Refused"]);
+    assert!(app.hub.answer(&request.id, answer(true, Lasts::Always, true)).is_err(), "too late to change");
+}
+
+#[test]
+fn a_command_with_several_entries_asks_for_each_once() {
+    let app = app();
+    app.add("A", |_| {});
+    app.add("B", |e| e.fields[0].name = "OTHER".into());
+    let op = run_op(&["A", "B"]);
+    let first = app.call(op.clone(), 0).pending.unwrap();
+    app.hub.answer(&first, answer(true, Lasts::Once, false)).unwrap();
+    let second = app.call(op.clone(), 0).pending.unwrap();
+    assert_ne!(first, second);
+    app.hub.answer(&second, answer(true, Lasts::Once, false)).unwrap();
+    assert_eq!(app.call(op.clone(), 0).values.unwrap().len(), 2);
+    assert!(app.call(op, 0).pending.is_some());
+    app.add("Same", allow(Capability::Run, Decision::Always));
+    app.add("Same 2", allow(Capability::Run, Decision::Always));
+    assert!(app.call(run_op(&["Same", "Same 2"]), 0).error.unwrap().contains("both named KEY"));
+}
+
+#[test]
+fn links_in_env_files_get_one_value() {
+    let app = app();
+    app.add("A", |e| {
+        e.set("SECOND", "two", FieldKind::Secret);
+        e.set("CODE", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", FieldKind::Totp);
+        e.access.insert(Capability::Run, Decision::Always);
+    });
+    let link = |field: &str| Reference { name: "MY_NAME".into(), entry: "A".into(), field: field.into() };
+    let op = |field: &str| Op::Run { entries: vec![], references: vec![link(field)], command: vec!["x".into()], directory: String::new() };
+    let reply = app.call(op("SECOND"), 0).values.unwrap();
+    assert_eq!((reply.len(), reply[0].name.as_str(), reply[0].value.as_str()), (1, "MY_NAME", "two"));
+    let code = app.call(op("CODE"), 0).values.unwrap();
+    assert!(code[0].value.len() == 6, "a code, not the setup key");
+    assert!(app.call(op("NOPE"), 0).error.unwrap().contains("no field named"));
+}
+
+#[test]
+fn asks_to_unlock_and_goes_on() {
+    let app = app();
+    app.add("A", allow(Capability::Run, Decision::Always));
+    let second = app.hub.create_vault("Second", Icon::default(), OTHER, &app.folder.path().join("elsewhere"), false).unwrap();
+    let mut entry = Entry::new("In second");
+    entry.set("KEY", "two", FieldKind::Secret);
+    entry.access.insert(Capability::Run, Decision::Always);
+    app.hub.save_entry(&second, entry).unwrap();
+
+    app.hub.lock();
+    let (call, request) = app.call_and_ask(run_op(&["A"]));
+    assert!(matches!(request.kind, RequestKind::Unlock { vault: None, .. }));
+    assert!(app.hub.unlock("a wrong password").is_err());
+    app.hub.unlock(MAIN).unwrap();
+    assert_eq!(value(&call.join().unwrap()), Some("secret-A"));
+
+    // The second vault isn't linked, so it stays locked until its own password is typed.
+    assert!(app.run("In second", 0).error.unwrap().contains("locked vault (Second)"));
+    assert_eq!(app.call(Op::List, 0).locked, ["Second"]);
+    let (call, request) = app.call_and_ask(run_op(&["Second/In second"]));
+    assert!(matches!(&request.kind, RequestKind::Unlock { vault: Some(id), .. } if *id == second));
+    assert!(app.hub.unlock_vault(&second, MAIN, true).is_err());
+    app.hub.unlock_vault(&second, OTHER, true).unwrap();
+    assert_eq!(value(&call.join().unwrap()), Some("two"));
+
+    app.hub.lock();
+    app.hub.unlock(MAIN).unwrap();
+    assert!(app.call(Op::List, 0).locked.is_empty(), "now one password opens both");
+    app.hub.link_vault(&second, false).unwrap();
+    app.hub.lock();
+    app.hub.unlock(MAIN).unwrap();
+    assert_eq!(app.call(Op::List, 0).locked, ["Second"]);
+}
+
+#[test]
+fn a_person_fills_in_what_an_agent_needs() {
+    let app = app();
+    let wanted = |entry: &str| {
+        Op::Request(CredentialRequest {
+            entry: entry.into(),
+            fields: vec![
+                WantedField { name: "App ID".into(), kind: FieldKind::Text, hint: "In the dashboard".into() },
+                WantedField { name: "SECRET".into(), ..Default::default() },
+            ],
+            hosts: vec!["https://graph.example.com/v1".into()],
+            reason: "To publish".into(),
+            url: "https://example.com/keys".into(),
+        })
+    };
+    let (call, request) = app.call_and_ask(wanted("Meta"));
+    let RequestKind::Credentials { request: form, vault, entry } = &request.kind else { panic!() };
+    assert_eq!((form.fields[0].name.as_str(), form.hosts[0].as_str()), ("APP_ID", "graph.example.com"));
+    assert_eq!((vault.as_deref(), entry), (Some(app.vault.as_str()), &None));
+    let mut filled = Entry { name: "Meta".into(), hosts: form.hosts.clone(), ..Default::default() };
+    filled.set("APP_ID", "42", FieldKind::Text);
+    app.hub.fill(&request.id, &app.vault, filled, "It's the test app").unwrap();
+    let message = call.join().unwrap().message.unwrap();
+    assert!(message.contains("“Main/Meta”") && message.contains("left out: SECRET") && message.contains("test app"), "{message}");
+    assert!(!message.contains("42"));
+
+    // Later, for an entry that exists.
+    let id = app.call(wanted("Meta"), 0).pending.unwrap();
+    assert!(app.call(Op::Wait { id: id.clone() }, 0).pending.is_some());
+    let mut entry = app.entry("Meta");
+    entry.set("SECRET", "new", FieldKind::Secret);
+    app.hub.fill(&id, &app.vault, entry, "").unwrap();
+    assert!(!app.call(Op::Wait { id }, 0).message.unwrap().contains("left out"));
+    assert_eq!(app.entry("Meta").previous.len(), 1);
+
+    let mut bad = CredentialRequest { entry: "X".into(), fields: vec![WantedField { name: "K".into(), ..Default::default() }], ..Default::default() };
+    bad.url = "javascript:alert(1)".into();
+    assert!(app.call(Op::Request(bad), 0).error.unwrap().contains("https://"));
+}
+
+#[test]
+fn agents_can_save_values_without_seeing_them() {
+    let app = app();
+    let set = |entry: &str, value: Option<&str>| Op::Set { entry: entry.into(), field: "db password".into(), value: value.map(String::from), length: Some(40), kind: FieldKind::Secret };
+    let id = app.call(set("Database", None), 0).pending.unwrap();
+    app.hub.answer(&id, answer(true, Lasts::Once, false)).unwrap();
+    let reply = app.call(set("Database", None), 0);
+    assert_eq!(reply.message.as_deref(), Some("Saved DB_PASSWORD in “Database”."));
+    let first = app.entry("Database").fields[0].value.clone();
+    assert!(first.len() == 40 && !serde_json::to_string(&reply).unwrap().contains(&first));
+
+    let id = app.call(set("Database", Some("mine")), 0).pending.unwrap();
+    app.hub.answer(&id, answer(true, Lasts::Always, false)).unwrap();
+    app.call(set("Database", Some("mine")), 0);
+    app.call(set("Database", Some("mine too")), 0);
+    let entry = app.entry("Database");
+    assert_eq!(entry.fields[0].value, "mine too");
+    assert_eq!(entry.previous.iter().map(|v| v.fields[0].value.as_str()).collect::<Vec<_>>(), ["mine", first.as_str()]);
+}
+
+/// Answers every request with what it received, or with a redirect or a token.
+fn echo_server() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") && stream.read_exact(&mut byte).is_ok() {
+                request.push(byte[0]);
+            }
+            let text = String::from_utf8_lossy(&request).into_owned();
+            let (head, body) = if text.contains("/redirect") {
+                ("302 Found\r\nLocation: https://example.com/", String::new())
+            } else if text.contains("/token") {
+                ("200 OK", r#"{"access_token":"fresh-token-1","expires_in":5}"#.into())
+            } else {
+                ("200 OK", text)
+            };
+            let _ = write!(stream, "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    port
+}
+
+fn http_op(method: &str, url: String, save: &[(&str, &str)]) -> Op {
+    let headers = [("Authorization".to_string(), "Bearer {{KEY}}".to_string())].into();
+    let save = save.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+    Op::Http { entry: "Api".into(), request: HttpRequest { method: method.into(), url, headers, body: vec![] }, save }
+}
+
+#[test]
+fn makes_requests_without_showing_the_key() {
+    let app = app();
+    let port = echo_server();
+    let url = |path: &str| format!("http://localhost:{port}{path}");
+    app.add("Api", |e| {
+        e.hosts = vec![format!("localhost:{port}")];
+        e.access = [(Capability::Fetch, Decision::Always), (Capability::Send, Decision::Ask), (Capability::Change, Decision::Always)].into();
+    });
+    let answer_to = |op: Op| app.call(op, 0).http.unwrap();
+    let echoed = answer_to(http_op("GET", url("/a?k={{KEY}}"), &[]));
+    let text = String::from_utf8(echoed.body).unwrap();
+    assert!(text.contains("GET /a?k=[KEY hidden]") && text.to_lowercase().contains("authorization: bearer [key hidden]"), "{text}");
+    assert_eq!(answer_to(http_op("GET", url("/redirect"), &[])).status, 302);
+    assert!(app.call(http_op("POST", url("/a"), &[]), 0).pending.is_some(), "reading is allowed, changing asks");
+
+    // Renewing a token: the new one is saved, and the agent doesn't see it.
+    let reply = app.call(http_op("GET", url("/token"), &[("KEY", "access_token")]), 0);
+    assert_eq!(reply.message.as_deref(), Some("Saved KEY."));
+    let body = String::from_utf8(reply.http.unwrap().body).unwrap();
+    assert!(body.contains("[KEY hidden]") && !body.contains("fresh-token-1"));
+    assert_eq!(app.entry("Api").fields[0].value, "fresh-token-1");
+    let reply = app.call(http_op("GET", url("/token"), &[("KEY", "nope")]), 0);
+    assert!(reply.message.unwrap().contains("nothing was saved"));
+    assert!(app.outcomes().iter().any(|o| o == "Allowed, answered 200"));
+}
+
+#[test]
+fn a_new_host_always_asks() {
+    let app = app();
+    let port = echo_server();
+    app.add("Api", allow(Capability::Fetch, Decision::Always));
+    let op = |path: &str| http_op("GET", format!("http://localhost:{port}{path}"), &[]);
+    let (call, request) = app.call_and_ask(op("/a"));
+    assert!(matches!(&request.kind, RequestKind::Access { new_host: Some(host), .. } if *host == format!("localhost:{port}")));
+    app.hub.answer(&request.id, answer(true, Lasts::Hour, false)).unwrap();
+    assert_eq!(call.join().unwrap().http.unwrap().status, 200);
+    let id = app.call(op("/b"), 0).pending.expect("an hour doesn't cover an unlisted host");
+    app.hub.answer(&id, answer(true, Lasts::Always, false)).unwrap();
+    assert!(app.call(op("/b"), 0).http.is_some() && app.call(op("/c"), 0).http.is_some());
+    assert_eq!(app.entry("Api").hosts, [format!("localhost:{port}")]);
+}
+
+#[test]
+fn changes_while_waiting_win() {
+    let app = app();
+    let id = app.add("A", |_| {});
+    let (call, _) = app.call_and_ask(run_op(&["A"]));
+    let mut entry = app.entry("A");
+    entry.access.insert(Capability::Run, Decision::Never);
+    app.hub.save_entry(&app.vault, entry).unwrap();
+    assert!(call.join().unwrap().error.unwrap().contains("can't be used"));
+
+    app.add("B", |_| {});
+    let (call, _) = app.call_and_ask(run_op(&["B"]));
+    app.hub.lock();
+    assert!(call.join().unwrap().error.is_some());
+    app.hub.unlock(MAIN).unwrap();
+    app.hub.delete_entry(&app.vault, &id).unwrap();
+    assert!(app.run("A", 0).error.is_some());
+
+    let gone = app.hub.handle(Call { op: run_op(&["B"]), wait: 20 }, "Codex", &|| false);
+    assert!(gone.values.is_none());
+}
+
+#[test]
+fn confirming_protects_what_matters() {
+    let app = app();
+    let id = app.add("A", |_| {});
+    app.hub.set_settings(Settings { confirm: true, ..Default::default() }).unwrap();
+    let request = app.run("A", 0).pending.unwrap();
+    let needs = |result: Result<()>| assert_eq!(result.unwrap_err().0, "confirm");
+    needs(app.hub.answer(&request, answer(true, Lasts::Once, false)));
+    needs(app.hub.reveal(&app.vault, &id).map(|_| ()));
+    needs(app.hub.set_settings(Settings::default()));
+    needs(app.hub.update_vault(&app.vault, "Main", Icon::default(), [(Capability::See, Decision::Always)].into(), Default::default()));
+    needs(app.hub.key_to_remember().map(|_| ()));
+    assert!(app.hub.confirm_with_password("not the password").is_err());
+    app.hub.confirm_with_password(MAIN).unwrap();
+    app.hub.answer(&request, answer(true, Lasts::Once, false)).unwrap();
+    assert_eq!(value(&app.run("A", 0)), Some("secret-A"));
+}
+
+#[test]
+fn a_new_computer_finds_vaults_in_a_folder() {
+    let app = app();
+    app.add("A", allow(Capability::Run, Decision::Always));
+    let shared = app.folder.path().join("vaults");
+    let (sender, _events) = channel();
+    let other = Hub::new(&app.folder.path().join("other home"), sender).unwrap();
+    other.create(OTHER).unwrap();
+    other.add_folder(&shared).unwrap();
+    let view = other.view();
+    assert_eq!((view.vaults.len(), view.vaults[0].name.as_str(), view.vaults[0].is_open), (1, "Main", false));
+    other.unlock_vault(&app.vault, MAIN, true).unwrap();
+    app.add("B", |_| {});
+    other.refresh();
+    assert_eq!(other.view().vaults[0].entries.len(), 2);
+    other.lock();
+    other.unlock(OTHER).unwrap();
+    assert!(other.view().vaults[0].is_open);
+    other.change_main_password(OTHER, "yet another password").unwrap();
+    other.lock();
+    assert!(other.unlock(OTHER).is_err());
+    other.unlock("yet another password").unwrap();
+    other.remove_folder(&shared).unwrap();
+    assert!(other.view().vaults.is_empty());
+    assert_eq!(find_files(&[shared]).len(), 1, "the file stays");
+}
+
+#[test]
+fn requests_expire() {
+    let app = app();
+    app.add("A", |_| {});
+    let id = app.run("A", 0).pending.unwrap();
+    app.hub.lock_state().requests[0].expires = 0;
+    app.hub.refresh();
+    assert!(app.hub.answer(&id, answer(true, Lasts::Once, false)).is_err());
+    assert_eq!(app.outcomes(), ["No answer"]);
+}

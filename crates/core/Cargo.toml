@@ -1,0 +1,37 @@
+[package]
+name = "akv-core"
+description = "Vaults, permissions and the local connection for Agent Key Vault"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+argon2 = { version = "0.6", features = ["zeroize"] }
+base64 = "0.22"
+chacha20poly1305 = "0.11"
+getrandom = "0.4"
+hmac = "0.13"
+serde.workspace = true
+serde_json.workspace = true
+sha1 = "0.11"
+sha2 = "0.11"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
+unicode-normalization = "0.1"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
+url = "2"
+zeroize = { version = "1", features = ["derive"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+security-framework = "3"
+
+[target.'cfg(windows)'.dependencies]
+interprocess = "2"
+
+[dev-dependencies]
+tempfile = "3"

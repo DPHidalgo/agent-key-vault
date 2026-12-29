@@ -1,5 +1,6 @@
-.build/
-dist/
+/target/
+/app/binaries/
+/app/gen/
 .DS_Store
 *.akv
 .env
