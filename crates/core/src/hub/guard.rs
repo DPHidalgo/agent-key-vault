@@ -345,8 +345,9 @@ impl Hub {
         let mut looked = leaks::Looked { leaks: vec![], skipped: vec![] };
         if let Some(finder) = Finder::new(secrets) {
             looked = everywhere.run(&finder, &progress);
-            // What was found before may be gone, even if it's in a file that hasn't changed since then.
-            if since > 0 && !known.is_empty() {
+            // What was found before may be gone, even if it's in a file that hasn't changed since then. Or it may be in a
+            // folder that's only looked in when the person names it.
+            if !known.is_empty() && !progress.stop.load(Ordering::Relaxed) {
                 let again = Search { paths: &known, since: 0, ..everywhere }.run(&finder, &progress).leaks;
                 looked.leaks.retain(|l| !known.contains(&l.path));
                 looked.leaks.extend(again);
@@ -416,7 +417,13 @@ impl Hub {
         }
     }
 
-    /// Looks for copies in some folders for an agent, until `goes_on` says no. True if it saw everything.
+    /// Looks in one folder, even if it's one that's usually skipped.
+    pub fn look_in_folder(&self, folder: &Path) -> Result<()> {
+        self.lock_state().keyring()?;
+        self.look_in(&[folder.into()], &|| true).map(|_| ())
+    }
+
+    /// Looks for copies in some folders, until `goes_on` says no. True if it saw everything.
     pub(super) fn look_in(&self, paths: &[PathBuf], goes_on: &dyn Fn() -> bool) -> Result<bool> {
         let secrets = self.lock_state().secrets();
         let Some(finder) = Finder::new(secrets) else { return Ok(true) };
