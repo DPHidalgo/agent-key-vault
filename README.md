@@ -40,6 +40,17 @@ Then tell your agent, from the sofa:
 
 It looks in `.env` files, shell profiles, `~/.config` and the settings of common tools, checks each key with its own service, and saves the ones that work. It only gets names and places, never values. Your files stay as they are. You can do the same yourself with **Find credentials**.
 
+## Things to tell your agent
+
+You don't have to learn any commands. That's what the agent is for.
+
+- *"Move this project's `.env` into the vault, and leave links in its place."*
+- *"Deploy this with my Cloudflare key."*
+- *"Which of my keys are dead?"*
+- *"I need a RevenueCat key in the vault. Send me the form."*
+- *"Make a new webhook secret, and don't show it to anyone. Not even me."*
+- *"Write down what each key is for, because I won't remember."*
+
 ## What an entry can hold
 
 <picture>
@@ -72,7 +83,77 @@ One-time codes can be based on time or on a counter, and Steam's work too. Paste
 | **Renew a token** | `akv renew Google`<br>It also happens by itself. |
 | **Move in from plain text** | `akv scan --save`<br>Finds, checks and saves what's lying around. |
 
-`akv help` has the rest. The MCP server offers the same things as tools, except running commands and reading values.
+The MCP server offers the same things as tools, except running commands and reading values.
+
+<details>
+<summary><b>Every command, for people who read manuals</b></summary>
+
+```text
+FIND
+  akv list [WORDS]... [--json]
+      Entries you can use, with what they're for, their fields and what you may do. Never shows values.
+
+  akv show ENTRY
+      Everything about one entry: instructions, documentation, scopes and examples.
+
+USE
+  akv http ENTRY METHOD URL [-H 'Name: value']... [-d DATA|@FILE|@-] [-i] [--save FIELD=path.in.json]...
+      Makes a web request from the app. Write {{FIELD}} where a value goes, in the URL or a header.
+      Basic auth: -H 'Authorization: Basic {{basic USER_FIELD:PASSWORD_FIELD}}'
+      --save keeps part of a JSON answer as a field, such as a new token, without showing it.
+      -i also prints the status and headers. Exits with 22 for a 4xx or 5xx answer.
+
+  akv run [-e ENTRY]... [--env-file FILE]... [--file FIELD]... -- COMMAND [ARGS]...
+      Runs a command with each field as an environment variable. Values are hidden in its output.
+      --env-file reads a .env where values can be links: STRIPE_KEY=akv://Stripe/API_KEY
+      --file writes a field to a temporary file and sets the variable to its path.
+
+  akv code ENTRY [FIELD]
+      Prints the current one-time code.
+
+  akv get ENTRY FIELD
+      Prints a value. Off unless the user allowed it for this entry.
+
+SAVE
+  akv request ENTRY --field NAME[:text|:otp][=HINT]... [--host HOST]... [--reason TEXT] [--url LINK]
+      Asks the user to fill in credentials, and waits. Use it instead of asking for keys in the chat.
+
+  akv set ENTRY FIELD [--generate [LENGTH]] [--text|--otp] [--otp-image FILE] [--expires WHEN]
+      Saves standard input, or a random value nobody sees:  gh auth token | akv set GitHub TOKEN
+      --otp-image reads the QR code of a one-time code from a picture.
+
+  akv edit ENTRY [--description TEXT] [--instructions TEXT] [--docs LINK]... [--host HOST]...
+           [--scope 'NAME=read,write']... [--expires WHEN] [--delete-expired] [--json TEXT|@FILE|@-]
+      Describes an entry, or creates one. --json also takes how to check it and how to renew it:
+      {"test": {"url": "https://api.example.com/me", "headers": {"Authorization": "Bearer {{TOKEN}}"}},
+       "renew": {"request": {"method": "POST", "url": ..., "body": "refresh_token={{REFRESH_TOKEN}}"},
+                 "save": {"ACCESS_TOKEN": "access_token"}, "lasts": "expires_in"}}
+
+  akv scan [PATH]... [--save|--save-all] [--only NAME]... [--vault VAULT] [--json]
+      Looks for credentials in plain text on this computer (.env files, shell profiles, ~/.config, tools)
+      and checks them with their own services. Shows names and places, never values.
+      --save keeps the ones that still work. --save-all also keeps the ones that can't be checked.
+
+CHECK
+  akv test [ENTRY]... [--json]
+      Checks that entries still work. All of them, if you name none.
+
+  akv renew ENTRY
+      Gets a new temporary token now. It also happens by itself when the old one is about to expire.
+
+  akv wait ID
+      Waits for an earlier request. Run it in the background to be told when it's answered.
+
+  akv mcp
+      Runs an MCP server on standard input and output.
+
+ENTRY can be Entry or Vault/Entry. WHEN is 90m, 12h, 30d, 2027-01-31 or never.
+--wait SECONDS changes how long to wait for the user (90).
+Exit code 3 means the user hasn't answered yet: run `akv wait ID`, then repeat the command.
+Prefer `akv http`: the value never leaves the app. Don't print or copy values.
+```
+
+</details>
 
 ### Go to sleep, it's got this
 

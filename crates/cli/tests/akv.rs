@@ -84,6 +84,14 @@ fn run<'a>(options: &[&'a str], command: &'a [String]) -> Vec<&'a str> {
 }
 
 #[test]
+fn readme_has_every_command() {
+    let help = String::from_utf8(Command::new(tool()).arg("help").output().unwrap().stdout).unwrap();
+    let commands = help.trim_end().split_once("\n\n").unwrap().1;
+    let readme = include_str!("../../../README.md").replace("\r\n", "\n");
+    assert!(readme.contains(&format!("```text\n{commands}\n```")), "Copy the output of `akv help` to the README.");
+}
+
+#[test]
 fn lists_without_values() {
     let app = app(tool());
     let (code, text) = app.akv(&["list"]);
