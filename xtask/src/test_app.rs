@@ -102,11 +102,26 @@ pub fn run() -> Result {
             Ok(())
         })?;
     }
+
+    until(&lines, "TOO MUCH")?;
+    // Without waiting, because the window lets it go on as soon as it can.
+    let again = || akv(&[&["--wait", "0"], &http[..]].concat()).is_ok_and(|(_, text)| text.contains("stopped you"));
+    check((0..12).any(|_| again()), "An agent in a loop is stopped", "It never was.")?;
+    until(&lines, "can go on")?;
+    let (code, text) = akv(&http)?;
+    check(code == 0, "It works again once it can go on", &text)?;
+
+    until(&lines, "NIGHT")?;
+    let (code, text) = akv(&["--wait", "1", "edit", "Weekly", "--description", "Every Monday"])?;
+    check(code == 0 && text.contains("Changed"), "Nobody has to approve it at night", &text)?;
     until(&lines, "DONE")?;
+
+    let env = fs::read_to_string(plain(&app.home).join(".env")).map_err(|e| e.to_string())?;
+    check(env.starts_with("PORT=3000\nSESSION_SECRET=akv://") && !env.contains("left-in"), "The .env has a link, and the rest is as it was", &env)?;
 
     for file in files(&app.home).into_iter().filter(|f| !f.ends_with("ui.js")) {
         let bytes = fs::read(&file).unwrap_or_default();
-        let leaked = [SECRET, "another-secret-value", "filled-in-secret", "GEZDGNBVGY3TQOJQ", "left-in-plain-text"]
+        let leaked = [SECRET, "sk-test-the-next-one", "another-secret-value", "filled-in-secret", "GEZDGNBVGY3TQOJQ", "left-in-plain-text"]
             .iter()
             .any(|s| bytes.windows(s.len()).any(|w| w == s.as_bytes()));
         check(!leaked, &format!("{} has no secrets in plain text", file.strip_prefix(&app.home).unwrap_or(&file).display()), "It has one.")?;

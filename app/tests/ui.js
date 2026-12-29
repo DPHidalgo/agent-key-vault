@@ -30,6 +30,8 @@
   const MAIN = 'correct horse battery';
   const OWN = 'another long password';
   const SECRET = 'sk-test-4f9a8b7c6d5e';
+  const NEW_SECRET = 'sk-test-the-next-one-81c3';
+  const FORGOTTEN = 'chosen after forgetting it';
   /** otpauth://totp/Shop:me?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Shop */
   const QR = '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';
   const title = (name) => until(`“${name}” to open`, () => document.querySelector('main h1')?.textContent === name);
@@ -179,6 +181,47 @@
     expect(saved.startsWith('Personal/'), `It’s saved: ${saved}`);
     await log('ok   Credentials in plain text are found and saved');
 
+    // The leak guard
+    await invoke('look_in_folder', { folder: 'FOLDER' });
+    document.querySelector('#go-guard').click();
+    await until('the file with the key', () => text().includes('SESSION_SECRET'));
+    expect(!text().includes('left-in-plain-text'), 'The page has no values');
+    await press('Move to the vault');
+    await until('the file to have links', () => text().includes('1 file has links'));
+    expect(!document.querySelector('#go-guard .count'), 'There’s nothing left to do');
+    await log('ok   A .env gets links instead of its keys');
+
+    // A new key
+    document.querySelector('#go-all').click();
+    (await until('the entry in the list', () => [...document.querySelectorAll('.row-entry')].find((item) => item.textContent.includes('Echo')))).click();
+    await title('Echo');
+    await press('More', document.querySelector('main'));
+    await press('Change the key…');
+    form = await box();
+    type(form.querySelector('textarea'), NEW_SECRET);
+    await press('Check and save', form);
+    await until('the new key', () => document.querySelector('dialog[open] h2')?.textContent === 'Echo has a new key');
+    expect(text().includes('The new key works'), 'It was checked first');
+    await until('whoever has the old one', () => text().includes('No file on this computer has the old one'));
+    await press('Done', await box());
+    await closed();
+    document.querySelector('#go-suggestions').click();
+    const suggestion = (words) => until(`the suggestion “${words}”`, () => [...document.querySelectorAll('.suggestion')].find((item) => item.textContent.includes(words)));
+    const gone = (words) => until(`“${words}” to go`, () => ![...document.querySelectorAll('.suggestion')].some((item) => item.textContent.includes(words)));
+    await press('It’s revoked', await suggestion('Revoke the old key of Echo'));
+    await gone('Revoke the old key');
+    await log('ok   A key is changed, and there’s a reminder to revoke the old one');
+
+    // The rescue sheet
+    await press('Make it…', await suggestion('Print a rescue sheet'));
+    form = await box();
+    const rescueCode = form.querySelector('.rescue').textContent;
+    expect(/^[0-9A-Z]{5}(-[0-9A-Z]{5}){4}$/.test(rescueCode), 'The code has five groups');
+    expect(getComputedStyle(document.querySelector('.paper')).display === 'none', 'The page to print isn’t on screen');
+    await press('Done', form);
+    await closed();
+    expect(!document.querySelector('.paper'), 'It’s gone with the dialog');
+
     // A second vault with its own password
     await press('Add a vault');
     await press('New vault…');
@@ -221,15 +264,51 @@
     expect(settings.activity.records === 50, 'Other settings stay');
     await log('ok   Limits and security levels are saved');
 
+    // The brake
+    await invoke('set_settings', { settings: { ...settings, brake: 10 } });
+    await log('TOO MUCH');
+    (await until('the brake', () => document.querySelector('#go-requests'))).click();
+    card = await until('its card', () => document.querySelector('article'));
+    expect(card.innerText.includes('is stopped') && card.innerText.includes('Echo'), 'It says why');
+    await until('the buttons', () => getComputedStyle(buttons(card).find((item) => item.textContent === 'Let it go on')).pointerEvents !== 'none');
+    await press('Let it go on', card);
+    await until('the card to go', () => !document.querySelector('article'));
+    await log('ok   An agent in a loop is stopped, and can go on');
+
+    // Night mode
+    await press('Night mode…');
+    await press('Good night', await box());
+    await closed();
+    await until('the night', () => document.querySelector('#go-night'));
+    await log('NIGHT');
+    (await until('a use at night', () => document.querySelector('#go-night')?.textContent.includes('1 / 200') && document.querySelector('#go-night'))).click();
+    await press('Stop it now', await box());
+    await closed();
+    document.querySelector('#go-suggestions').click();
+    const report = await suggestion('What happened in night mode');
+    expect(report.innerText.includes('Weekly') && report.innerText.includes('1 of 200'), 'There’s a summary');
+    await press('OK', report);
+    await until('the summary to go', () => !text().includes('What happened in night mode'));
+    await log('ok   Night mode allows what it covers and leaves a summary');
+
     // Locking
     await press('Lock');
     await until('the locked screen', () => document.querySelector('.gate input[type=password]'));
     type(document.querySelector('.gate input'), 'not the password');
     document.querySelector('.gate form').requestSubmit();
     await until('a complaint', () => document.querySelector('.toast'));
-    type(document.querySelector('.gate input'), MAIN);
+    await press('I forgot it…');
+    form = await box();
+    type(form.querySelector('.code-box'), rescueCode.toLowerCase().replaceAll('-', ' '));
+    form.querySelectorAll('input[type=password]').forEach((input) => type(input, FORGOTTEN));
+    await press('Open', form);
+    await until('the vaults', () => document.querySelector('nav'));
+    await press('Lock');
+    await until('the locked screen', () => document.querySelector('.gate input[type=password]'));
+    type(document.querySelector('.gate input'), FORGOTTEN);
     document.querySelector('.gate form').requestSubmit();
     await until('the vaults', () => document.querySelector('nav'));
+    await log('ok   The rescue sheet opens it, with a new password');
     const client = await until('the locked vault', () => document.querySelector('.count[title=Locked]')?.closest('button'));
     expect(client.textContent.includes('Client'), 'Only the other vault is locked');
     client.click();
