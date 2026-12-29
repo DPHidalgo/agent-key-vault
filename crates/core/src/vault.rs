@@ -75,7 +75,11 @@ impl Vault {
             let now = match stamp(&path) {
                 Some(stamp) => stamp,
                 None => {
-                    self.problem = Some(if is_downloading(&path) { "Downloading…".into() } else { "The file isn't there. It may be on a disk or a cloud drive that's off.".into() });
+                    self.problem = Some(if is_downloading(&path) {
+                        "Downloading…".into()
+                    } else {
+                        "The file isn't there. It may be on a disk or a cloud drive that's off.".into()
+                    });
                     continue;
                 }
             };

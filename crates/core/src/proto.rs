@@ -34,13 +34,24 @@ pub enum Op {
         command: Vec<String>,
         directory: String,
     },
-    Get { entry: String, field: String },
+    Get {
+        entry: String,
+        field: String,
+    },
     /// Saves `value`, or a random one that nobody sees.
-    Set { entry: String, field: String, value: Option<String>, length: Option<usize>, kind: FieldKind },
+    Set {
+        entry: String,
+        field: String,
+        value: Option<String>,
+        length: Option<usize>,
+        kind: FieldKind,
+    },
     /// Asks the person to fill something in.
     Request(CredentialRequest),
     /// Waits for an earlier request to be answered.
-    Wait { id: String },
+    Wait {
+        id: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

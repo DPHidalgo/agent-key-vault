@@ -141,7 +141,10 @@ fn saves_and_waits() {
     let entry = app.hub.reveal(&app.vault, &id).unwrap();
     assert_eq!((entry.field("TOKEN").unwrap().value.as_str(), entry.field("PASSWORD").unwrap().value.len()), ("from-a-pipe", 20));
 
-    let child = app.command(&["request", "Meta", "--field", "ID:text", "--field", "KEY=In settings", "--host", "graph.example.com", "--reason", "To post"]).spawn().unwrap();
+    let child = app
+        .command(&["request", "Meta", "--field", "ID:text", "--field", "KEY=In settings", "--host", "graph.example.com", "--reason", "To post"])
+        .spawn()
+        .unwrap();
     let request = loop {
         if let Event::Asked(request) = app.events.recv_timeout(Duration::from_secs(10)).unwrap() {
             break request;

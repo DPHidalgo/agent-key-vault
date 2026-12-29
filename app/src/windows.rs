@@ -23,6 +23,7 @@ pub fn show_main(app: &AppHandle) {
                 .title("Agent Key Vault")
                 .inner_size(860.0, 600.0)
                 .min_inner_size(680.0, 440.0)
+                .on_navigation(is_ours)
                 .focused(!is_test());
             if is_test() {
                 builder = builder.position(FAR_AWAY, 100.0);
@@ -57,6 +58,7 @@ pub fn show_requests(app: &AppHandle, focus: bool) {
                 .skip_taskbar(true)
                 .minimizable(false)
                 .maximizable(false)
+                .on_navigation(is_ours)
                 .focused(focus);
             if let Some(corner) = corner(&app) {
                 builder = builder.position(corner.x, corner.y);
@@ -99,6 +101,11 @@ fn corner(app: &AppHandle) -> Option<LogicalPosition<f64>> {
     let area = screen.work_area();
     let (position, size) = (area.position.to_logical::<f64>(scale), area.size.to_logical::<f64>(scale));
     Some(LogicalPosition::new(position.x + size.width - REQUESTS_SIZE.0 - 16.0, position.y + size.height - REQUESTS_SIZE.1 - 48.0))
+}
+
+/// The windows never leave the app's own page.
+fn is_ours(url: &tauri::Url) -> bool {
+    url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost")
 }
 
 fn hide_on_close(window: &WebviewWindow, also: impl Fn() + Send + 'static) {

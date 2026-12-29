@@ -22,7 +22,15 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let requests = MenuItem::with_id(app, "requests", "No requests", false, None::<&str>)?;
     let pause = CheckMenuItem::with_id(app, "pause", "Pause Agents", true, false, None::<&str>)?;
     let lock = MenuItem::with_id(app, "lock", "Lock Everything", false, None::<&str>)?;
-    let menu = MenuBuilder::new(app).item(&requests).separator().text("open", "Open Agent Key Vault").item(&pause).item(&lock).separator().text("quit", "Quit").build()?;
+    let menu = MenuBuilder::new(app)
+        .item(&requests)
+        .separator()
+        .text("open", "Open Agent Key Vault")
+        .item(&pause)
+        .item(&lock)
+        .separator()
+        .text("quit", "Quit")
+        .build()?;
     TrayIconBuilder::with_id("tray")
         .icon_templated(icon(false))
         .tooltip("Agent Key Vault")
@@ -60,7 +68,13 @@ pub fn update(app: &AppHandle) {
         let _ = items.lock.set_enabled(is_open);
         let _ = tray.set_icon_templated(Some(icon(is_open && !view.paused)));
         let _ = tray.set_title((count > 0).then(|| count.to_string()));
-        let state = if view.paused { "paused" } else if is_open { "unlocked" } else { "locked" };
+        let state = if view.paused {
+            "paused"
+        } else if is_open {
+            "unlocked"
+        } else {
+            "locked"
+        };
         let _ = tray.set_tooltip(Some(format!("Agent Key Vault, {state}")));
     });
 }

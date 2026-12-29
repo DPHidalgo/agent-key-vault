@@ -169,11 +169,12 @@ export function dialog(title, body, label, action, { danger = false, wide = fals
       if (error !== 'cancelled') {
         problem.textContent = words(error);
         problem.hidden = false;
+        problem.scrollIntoView({ block: 'nearest' });
       }
     } finally {
       submit.disabled = false;
     }
-  } }, h('h2', {}, title), body, problem, h('menu', {}, h('button', { type: 'button', onclick: () => box.close() }, 'Cancel'), submit)));
+  } }, h('div', { class: 'body' }, h('h2', {}, title), body, problem), h('menu', {}, h('button', { type: 'button', onclick: () => box.close() }, 'Cancel'), submit)));
   document.body.append(box);
   box.showModal();
   return box;

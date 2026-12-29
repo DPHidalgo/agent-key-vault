@@ -106,13 +106,18 @@ fn react(app: &AppHandle, event: Event) {
             let settings = hub.settings();
             let (title, text) = match &request.kind {
                 RequestKind::Unlock { name, .. } => (format!("{} needs you to unlock", request.agent), format!("{name} is locked.")),
-                RequestKind::Access { entry_name, action, .. } => (format!("{} wants to use {entry_name}", request.agent), action.lines().next().unwrap_or_default().to_string()),
+                RequestKind::Access { entry_name, action, .. } => {
+                    (format!("{} wants to use {entry_name}", request.agent), action.lines().next().unwrap_or_default().to_string())
+                }
                 RequestKind::Credentials { request: wanted, .. } => (format!("{} needs {}", request.agent, wanted.entry), wanted.reason.clone()),
             };
             // A new host deserves a proper look, and confirming needs the window.
             let is_simple = matches!(&request.kind, RequestKind::Access { new_host: None, .. }) && !settings.confirm;
             if settings.alert != Alert::Quiet {
-                alerts::show(app, alerts::Notice { id: request.id.clone(), title, text: text.chars().take(200).collect(), sound: settings.sound, can_allow: is_simple });
+                alerts::show(
+                    app,
+                    alerts::Notice { id: request.id.clone(), title, text: text.chars().take(200).collect(), sound: settings.sound, can_allow: is_simple },
+                );
             }
             // Without notifications, a small window is the only way to be noticed.
             if settings.alert == Alert::Window || settings.alert == Alert::Notification && alerts::are_blocked() {

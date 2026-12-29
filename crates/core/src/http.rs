@@ -216,7 +216,9 @@ mod tests {
         ] {
             assert_eq!(prepare(&get(url, &[]), &entry()).unwrap().host_allowed, allowed, "{url}");
         }
-        for url in ["http://graph.example.com/", "https://graph.example.com@evil.com/", "ftp://graph.example.com/", "nope", "https://graph.example.com/{{MISSING}}"] {
+        for url in
+            ["http://graph.example.com/", "https://graph.example.com@evil.com/", "ftp://graph.example.com/", "nope", "https://graph.example.com/{{MISSING}}"]
+        {
             assert!(prepare(&get(url, &[]), &entry()).is_err(), "{url}");
         }
         for header in [("Host", "evil.com"), ("X", "{{BAD}}"), ("X: y\r\nHost", "z"), ("", "x")] {

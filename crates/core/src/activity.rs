@@ -138,7 +138,9 @@ mod tests {
         log.records[0].time -= 3 * DAY;
         log.trim(Limits { records: None, days: Some(2) }).unwrap();
         assert_eq!(Log::open(&path, key).records.len(), 19);
-        assert!(!fs::read_to_string(&path).unwrap().contains("GET"));
+        // Three letters can turn up by chance in encrypted text, but not these. The second is "GET /" in base64.
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("GET /") && !text.contains("R0VUIC"));
         assert!(Log::open(&path, Key::random()).records.is_empty());
     }
 }

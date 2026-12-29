@@ -73,7 +73,12 @@ impl App {
 }
 
 fn run_op(entries: &[&str]) -> Op {
-    Op::Run { entries: entries.iter().map(|e| e.to_string()).collect(), references: vec![], command: vec!["deploy".into(), "it's".into()], directory: "/tmp".into() }
+    Op::Run {
+        entries: entries.iter().map(|e| e.to_string()).collect(),
+        references: vec![],
+        command: vec!["deploy".into(), "it's".into()],
+        directory: "/tmp".into(),
+    }
 }
 
 fn answer(allow: bool, lasts: Lasts, whole_vault: bool) -> Answer {
@@ -284,7 +289,13 @@ fn a_person_fills_in_what_an_agent_needs() {
 #[test]
 fn agents_can_save_values_without_seeing_them() {
     let app = app();
-    let set = |entry: &str, value: Option<&str>| Op::Set { entry: entry.into(), field: "db password".into(), value: value.map(String::from), length: Some(40), kind: FieldKind::Secret };
+    let set = |entry: &str, value: Option<&str>| Op::Set {
+        entry: entry.into(),
+        field: "db password".into(),
+        value: value.map(String::from),
+        length: Some(40),
+        kind: FieldKind::Secret,
+    };
     let id = app.call(set("Database", None), 0).pending.unwrap();
     app.hub.answer(&id, answer(true, Lasts::Once, false)).unwrap();
     let reply = app.call(set("Database", None), 0);

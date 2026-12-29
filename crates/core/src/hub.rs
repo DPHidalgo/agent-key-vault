@@ -113,7 +113,10 @@ pub enum RequestState {
 #[serde(tag = "kind", rename_all = "lowercase", rename_all_fields = "camelCase")]
 pub enum RequestKind {
     /// A vault, or the whole app, is locked.
-    Unlock { vault: Option<String>, name: String },
+    Unlock {
+        vault: Option<String>,
+        name: String,
+    },
     Access {
         vault: String,
         vault_name: String,
@@ -127,7 +130,11 @@ pub enum RequestKind {
         /// A host that isn't on the entry's list.
         new_host: Option<String>,
     },
-    Credentials { request: CredentialRequest, vault: Option<String>, entry: Option<String> },
+    Credentials {
+        request: CredentialRequest,
+        vault: Option<String>,
+        entry: Option<String>,
+    },
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -324,7 +331,8 @@ impl State {
     fn record(&mut self, agent: &str, vault: &str, entry: &str, action: &str, outcome: &str) {
         let vault = self.vaults.iter().find(|v| v.file.id == vault).map(|v| v.name().to_string()).unwrap_or_default();
         if let Some(keyring) = &mut self.keyring {
-            let record = Record { time: 0, agent: agent.into(), vault, entry: entry.into(), action: action.chars().take(2000).collect(), outcome: outcome.into() };
+            let record =
+                Record { time: 0, agent: agent.into(), vault, entry: entry.into(), action: action.chars().take(2000).collect(), outcome: outcome.into() };
             keyring.log.add(record, keyring.contents.settings.activity);
         }
     }
@@ -1019,7 +1027,12 @@ impl Hub {
     }
 
     /// Returns once the keyring, and `vault` if given, are open.
-    fn wait_for_unlock<'a>(&'a self, mut state: MutexGuard<'a, State>, caller: &Caller, vault: Option<(String, String)>) -> Result<MutexGuard<'a, State>, Stop> {
+    fn wait_for_unlock<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, State>,
+        caller: &Caller,
+        vault: Option<(String, String)>,
+    ) -> Result<MutexGuard<'a, State>, Stop> {
         let mut asked: Option<String> = None;
         loop {
             if state.paused {
@@ -1092,7 +1105,13 @@ impl Hub {
                 }
             }
             // A wider permission doesn't cover a host nobody has approved; only this exact request does.
-            let exact = |g: &&Grant| g.agent == agent && g.vault == vault && g.until > now() && g.digest.as_deref() == Some(need.digest) && (g.entry.is_none() || g.entry.as_deref() == Some(&entry.id));
+            let exact = |g: &&Grant| {
+                g.agent == agent
+                    && g.vault == vault
+                    && g.until > now()
+                    && g.digest.as_deref() == Some(need.digest)
+                    && (g.entry.is_none() || g.entry.as_deref() == Some(&entry.id))
+            };
             to_ask.retain(|c| match new_host {
                 Some(_) => !state.grants.iter().filter(exact).any(|g| g.capabilities.contains(c)),
                 None => !state.has_grant(agent, &vault, &entry, *c, need.digest),
@@ -1189,7 +1208,10 @@ impl Hub {
         let mut reply = Reply::default();
         let mut saved = Vec::new();
         if !save.is_empty() && answer.status < 300 {
-            let picked = save.iter().map(|(field, path)| Ok(Field::new(&field_name(field), &http::pick(&answer.body, path)?, FieldKind::Secret))).collect::<Result<Vec<_>>>();
+            let picked = save
+                .iter()
+                .map(|(field, path)| Ok(Field::new(&field_name(field), &http::pick(&answer.body, path)?, FieldKind::Secret)))
+                .collect::<Result<Vec<_>>>();
             let result = picked.and_then(|fields| {
                 saved = fields;
                 self.store(&permit, &saved)
@@ -1238,7 +1260,15 @@ impl Hub {
             Ok(())
         };
         let mut authorize = |name: &str, check: &dyn Fn(&Entry) -> Result<Option<String>>| -> Result<Entry, Stop> {
-            let need = Need { entry: name, capabilities: vec![Capability::Run], action: &action, directory: Some(directory), may_create: false, digest: &digest, check };
+            let need = Need {
+                entry: name,
+                capabilities: vec![Capability::Run],
+                action: &action,
+                directory: Some(directory),
+                may_create: false,
+                digest: &digest,
+                check,
+            };
             let permit = self.authorize(caller, &need)?;
             let entry = permit.entry.clone();
             if !permits.iter().any(|p| p.entry.id == entry.id) {
@@ -1265,7 +1295,8 @@ impl Hub {
         let action = format!("Read {field}");
         let digest = digest(&(caller.agent, "get", name, field));
         let check = |entry: &Entry| entry.field(field).map(|_| None);
-        let need = Need { entry: name, capabilities: vec![Capability::See], action: &action, directory: None, may_create: false, digest: &digest, check: &check };
+        let need =
+            Need { entry: name, capabilities: vec![Capability::See], action: &action, directory: None, may_create: false, digest: &digest, check: &check };
         let permit = self.authorize(caller, &need)?;
         let value = permit.entry.field(field)?.usable()?;
         self.used(caller, &[permit], &action, &digest, "Allowed");
@@ -1284,7 +1315,15 @@ impl Hub {
             return stop("The value is empty, so nothing was saved.");
         }
         let action = if generated { format!("Save a random value in {field}") } else { format!("Save a new value in {field}") };
-        let need = Need { entry: name, capabilities: vec![Capability::Change], action: &action, directory: None, may_create: true, digest: &digest, check: &|_| Ok(None) };
+        let need = Need {
+            entry: name,
+            capabilities: vec![Capability::Change],
+            action: &action,
+            directory: None,
+            may_create: true,
+            digest: &digest,
+            check: &|_| Ok(None),
+        };
         let permit = self.authorize(caller, &need)?;
         self.store(&permit, &[Field::new(&field, &value, kind)])?;
         let message = format!("Saved {field} in “{}”.", permit.entry.name);
@@ -1325,7 +1364,9 @@ impl Hub {
     fn wait(&self, caller: &Caller, id: &str) -> Result<Reply, Stop> {
         let mut state = self.lock_state();
         loop {
-            let Some(request) = state.requests.iter().find(|r| r.id == id) else { return stop("There's no such request. It may have been answered a while ago.") };
+            let Some(request) = state.requests.iter().find(|r| r.id == id) else {
+                return stop("There's no such request. It may have been answered a while ago.");
+            };
             match request.state {
                 RequestState::Waiting => state = self.pause(state, caller, id)?,
                 RequestState::Approved => return Ok(Reply { message: Some(request.message.clone()), ..Default::default() }),
@@ -1359,7 +1400,13 @@ impl Hub {
         agents.sort();
         agents.dedup();
         View {
-            phase: if state.locked_keyring.is_none() { "new" } else if state.keyring.is_none() { "locked" } else { "open" },
+            phase: if state.locked_keyring.is_none() {
+                "new"
+            } else if state.keyring.is_none() {
+                "locked"
+            } else {
+                "open"
+            },
             paused: state.paused,
             vaults: if state.locked_keyring.is_some() { vaults.collect() } else { vec![] },
             requests: state.requests.iter().filter(|r| r.state == RequestState::Waiting).cloned().collect(),

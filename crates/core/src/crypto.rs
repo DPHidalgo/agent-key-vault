@@ -49,9 +49,8 @@ impl Key {
     pub fn seal(&self, plain: &[u8], context: &str) -> Vec<u8> {
         let nonce: [u8; NONCE] = random();
         let cipher = XChaCha20Poly1305::new((&*self.0).into());
-        let sealed = cipher
-            .encrypt(&XNonce::from(nonce), Payload { msg: plain, aad: context.as_bytes() })
-            .expect("the data is far below the cipher's size limit");
+        let sealed =
+            cipher.encrypt(&XNonce::from(nonce), Payload { msg: plain, aad: context.as_bytes() }).expect("the data is far below the cipher's size limit");
         [&nonce[..], &sealed].concat()
     }
 
@@ -88,9 +87,7 @@ impl Kdf {
         let password = Zeroizing::new(password.nfc().collect::<String>());
         let params = Params::new(self.memory_kib, self.iterations, 1, Some(32)).map_err(|e| Error(e.to_string()))?;
         let mut key = Zeroizing::new([0; 32]);
-        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-            .hash_password_into(password.as_bytes(), &salt, &mut *key)
-            .map_err(|e| Error(e.to_string()))?;
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, params).hash_password_into(password.as_bytes(), &salt, &mut *key).map_err(|e| Error(e.to_string()))?;
         Ok(Key(key))
     }
 }

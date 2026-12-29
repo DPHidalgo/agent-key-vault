@@ -166,9 +166,13 @@ fn use_tool(name: &str, arguments: &Value) -> Result<String> {
             url: text("url"),
         }),
         "wait_for_user" => Op::Wait { id: text("id") },
-        "generate_secret" => {
-            Op::Set { entry: text("entry"), field: text("field"), value: None, length: arguments["length"].as_u64().map(|n| n as usize), kind: FieldKind::Secret }
-        }
+        "generate_secret" => Op::Set {
+            entry: text("entry"),
+            field: text("field"),
+            value: None,
+            length: arguments["length"].as_u64().map(|n| n as usize),
+            kind: FieldKind::Secret,
+        },
         _ => return Err(Error("There's no such tool.".into())),
     };
     let reply = call(op, WAIT)?;

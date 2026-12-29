@@ -39,10 +39,11 @@ const messageBox = () => h('input', { class: 'message', placeholder: 'Tell the a
 const cards = {
   unlock(request, view) {
     const vault = view.vaults.find(({ id }) => id === request.vault);
+    const isFirst = view.requests[0].id === request.id;
     return [
       h('h2', {}, h('strong', {}, request.agent), ' needs ', h('strong', {}, vault ? vault.name : 'your keys')),
       h('p', {}, vault ? 'That vault is locked.' : 'The app is locked. Unlock it and the agent carries on.'),
-      vault ? unlockForm(vault, refuse(request)) : mainUnlockForm(refuse(request)),
+      vault ? unlockForm(vault, isFirst, refuse(request)) : mainUnlockForm(isFirst, refuse(request)),
     ];
   },
 
@@ -122,8 +123,8 @@ function hostOf(url) {
   }
 }
 
-export function mainUnlockForm(...others) {
-  const password = passwordInput('Main password', { autofocus: true });
+export function mainUnlockForm(autofocus = true, ...others) {
+  const password = passwordInput('Main password', { autofocus });
   const submit = h('button', { type: 'submit', class: 'primary' }, 'Unlock');
   return h('form', { class: 'unlock', onsubmit: async (event) => {
     event.preventDefault();

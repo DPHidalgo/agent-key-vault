@@ -64,7 +64,8 @@ pub fn run() -> Result {
     check(code == 0, "“Always” doesn't ask again", &text)?;
     until(&lines, "approved from its card")?;
 
-    let (code, text) = akv(&["request", "Weekly", "--field", "TOKEN", "--field", "ACCOUNT:text", "--host", "api.example.com", "--reason", "For the weekly report"])?;
+    let (code, text) =
+        akv(&["request", "Weekly", "--field", "TOKEN", "--field", "ACCOUNT:text", "--host", "api.example.com", "--reason", "For the weekly report"])?;
     check(code == 0 && text.contains("filled in") && !text.contains("filled-in-secret"), "The agent hears when the form is filled in", &text)?;
     until(&lines, "DONE")?;
 

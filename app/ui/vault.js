@@ -31,8 +31,8 @@ const place = (vault, view) => h('section', {}, h('h2', {}, 'File'), vault.paths
   h('div', { class: 'row' }, vault.paths[0] && button('Show in folder', () => call('show_file', { path: vault.paths[0] })), view && button('Move…', () => move(view, vault))));
 
 /** `others` go next to the button. */
-export function unlockForm(vault, ...others) {
-  const password = passwordInput(`Password of ${vault.name}`, { autofocus: true });
+export function unlockForm(vault, autofocus = true, ...others) {
+  const password = passwordInput(`Password of ${vault.name}`, { autofocus });
   const link = toggle('The main password opens it from now on', true);
   const submit = h('button', { type: 'submit', class: 'primary' }, 'Unlock');
   return h('form', { class: 'unlock', onsubmit: async (event) => {

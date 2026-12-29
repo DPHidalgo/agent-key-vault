@@ -66,7 +66,8 @@ pub fn start(app: &AppHandle) {
     // The center doesn't keep its delegate alive, so keep it for as long as the app runs.
     DELEGATE.get_or_init(|| Retained::into_raw(delegate) as usize);
 
-    let action = |id: &str, title: &str, options| UNNotificationAction::actionWithIdentifier_title_options(&NSString::from_str(id), &NSString::from_str(title), options);
+    let action =
+        |id: &str, title: &str, options| UNNotificationAction::actionWithIdentifier_title_options(&NSString::from_str(id), &NSString::from_str(title), options);
     let actions = NSArray::from_retained_slice(&[
         action("allow", "Allow Once", UNNotificationActionOptions::AuthenticationRequired),
         action("refuse", "Refuse", UNNotificationActionOptions::empty()),
