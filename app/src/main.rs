@@ -1,1 +1,142 @@
-fn main(){}
+//! The desktop app: windows, tray icon and notifications around [`akv_core::hub::Hub`].
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod alerts;
+mod commands;
+mod connect;
+mod identity;
+#[cfg(debug_assertions)]
+mod testing;
+mod tray;
+mod windows;
+
+use std::{
+    path::PathBuf,
+    sync::{Arc, mpsc::channel},
+    time::Duration,
+};
+
+use akv_core::{
+    hub::{Alert, Event, Hub, RequestKind},
+    ipc, paths,
+    peer::Verifier,
+};
+use tauri::{AppHandle, Emitter, Manager, RunEvent};
+
+/// The `akv` tool that came with this app.
+pub fn tool() -> PathBuf {
+    let app = std::env::current_exe().unwrap_or_default();
+    app.with_file_name(format!("akv{}", std::env::consts::EXE_SUFFIX))
+}
+
+fn main() {
+    no_core_dumps();
+    let mut builder = tauri::Builder::default();
+    if paths::overridden().is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
+            if !arguments.iter().any(|a| a == "--hidden") {
+                windows::show_main(app);
+            }
+        }));
+    }
+    let app = builder
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .invoke_handler(commands::handler())
+        .setup(|app| Ok(start(app.handle())?))
+        .build(tauri::generate_context!())
+        .expect("the app couldn't start");
+    app.run(|app, event| match event {
+        // Closing the windows leaves the vault available to agents. Quit is in the tray menu.
+        RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => windows::show_main(app),
+        _ => _ = app,
+    });
+}
+
+fn start(app: &AppHandle) -> akv_core::Result<()> {
+    let (sender, events) = channel();
+    let home = paths::home();
+    let hub = Arc::new(Hub::new(&home, sender)?);
+    app.manage(hub.clone());
+    ipc::serve(&paths::endpoint(&home), hub.clone(), Verifier::new(&tool())?)?;
+    tray::create(app).map_err(|e| akv_core::Error(e.to_string()))?;
+    alerts::start(app);
+    if let Some(key) = identity::remembered() {
+        let _ = hub.unlock_with(key);
+    }
+
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        for event in events {
+            react(&handle, event);
+        }
+    });
+    let watched = hub.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            watched.refresh();
+        }
+    });
+    if std::env::args().any(|a| a == "--hidden") {
+        windows::hide_from_dock(app);
+    } else {
+        windows::show_main(app);
+    }
+    #[cfg(debug_assertions)]
+    testing::start(app);
+    Ok(())
+}
+
+fn react(app: &AppHandle, event: Event) {
+    let hub = app.state::<Arc<Hub>>();
+    match event {
+        Event::Changed => {
+            tray::update(app);
+            let _ = app.emit("changed", ());
+            if hub.view().requests.is_empty() {
+                windows::hide_requests(app);
+            }
+        }
+        Event::Asked(request) => {
+            let settings = hub.settings();
+            let (title, text) = match &request.kind {
+                RequestKind::Unlock { name, .. } => (format!("{} needs you to unlock", request.agent), format!("{name} is locked.")),
+                RequestKind::Access { entry_name, action, .. } => (format!("{} wants to use {entry_name}", request.agent), action.lines().next().unwrap_or_default().to_string()),
+                RequestKind::Credentials { request: wanted, .. } => (format!("{} needs {}", request.agent, wanted.entry), wanted.reason.clone()),
+            };
+            // A new host deserves a proper look, and confirming needs the window.
+            let is_simple = matches!(&request.kind, RequestKind::Access { new_host: None, .. }) && !settings.confirm;
+            if settings.alert != Alert::Quiet {
+                alerts::show(app, alerts::Notice { id: request.id.clone(), title, text: text.chars().take(200).collect(), sound: settings.sound, can_allow: is_simple });
+            }
+            // Without notifications, a small window is the only way to be noticed.
+            if settings.alert == Alert::Window || settings.alert == Alert::Notification && alerts::are_blocked() {
+                windows::show_requests(app, false);
+            }
+        }
+        Event::Settled(id) => alerts::remove(&id),
+        Event::Expiring(names) => {
+            if hub.settings().alert != Alert::Quiet {
+                let text = format!("{} will stop working within a week.", names.join(", "));
+                alerts::show(app, alerts::Notice { id: String::new(), title: "Keys expire soon".into(), text, sound: false, can_allow: false });
+            }
+        }
+    }
+}
+
+/// A crash must not write the keys to disk.
+fn no_core_dumps() {
+    #[cfg(unix)]
+    // SAFETY: plain system calls with valid arguments.
+    unsafe {
+        let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        libc::setrlimit(libc::RLIMIT_CORE, &none);
+        #[cfg(target_os = "linux")]
+        libc::prctl(libc::PR_SET_DUMPABLE, 0);
+    }
+}

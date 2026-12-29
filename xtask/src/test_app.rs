@@ -1,0 +1,137 @@
+//! Starts the real app on a throwaway vault, uses its window from a script and `akv` from here.
+
+use std::{
+    env, fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{Receiver, channel},
+    thread,
+    time::{Duration, Instant},
+};
+
+use crate::{Result, cargo, prepare, root};
+
+const SECRET: &str = "sk-test-4f9a8b7c6d5e";
+const PATIENCE: Duration = Duration::from_secs(60);
+
+struct App {
+    process: Child,
+    home: PathBuf,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+        let _ = fs::remove_dir_all(&self.home);
+    }
+}
+
+pub fn run() -> Result {
+    prepare("debug")?;
+    cargo(&["build", "--package", "agent-key-vault", "--features", "tauri/custom-protocol"])?;
+
+    let (port, received) = echo().map_err(|e| e.to_string())?;
+    // Unix sockets need a short path.
+    let base = if cfg!(unix) { "/tmp".into() } else { env::temp_dir() };
+    let home = base.join(format!("akv-test-{}", std::process::id()));
+    fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+    let script = home.join("ui.js");
+    let text = include_str!("../../app/tests/ui.js").replace("PORT", &port.to_string());
+    fs::write(&script, text).map_err(|e| e.to_string())?;
+
+    let binary = |name: &str| root().join("target/debug").join(format!("{name}{}", env::consts::EXE_SUFFIX));
+    let process = Command::new(binary("agent-key-vault")).env("AKV_HOME", &home).env("AKV_TEST_SCRIPT", &script).stdout(Stdio::piped()).spawn();
+    let mut app = App { process: process.map_err(|e| e.to_string())?, home };
+    let lines = lines(app.process.stdout.take().expect("piped"));
+    let akv = |arguments: &[&str]| -> Result<(i32, String)> {
+        let output = Command::new(binary("akv")).args(arguments).env("AKV_HOME", &app.home).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+        Ok((output.status.code().unwrap_or(-1), text))
+    };
+
+    until(&lines, "READY")?;
+    let url = format!("http://localhost:{port}/first");
+    let http = ["http", "Echo", "GET", &url, "-H", "Authorization: Bearer {{API_KEY}}"];
+    let (code, text) = akv(&http)?;
+    check(code == 0 && text.contains("hidden"), "The approved request goes through", &text)?;
+    check(!text.contains(SECRET), "The agent doesn't see the value, even if the server repeats it", &text)?;
+    let sent = received.recv_timeout(PATIENCE).map_err(|e| e.to_string())?;
+    check(sent.contains(&format!("Bearer {SECRET}")), "The server gets the real value", &sent)?;
+    let (code, text) = akv(&http)?;
+    check(code == 0, "“Always” doesn't ask again", &text)?;
+    until(&lines, "approved from its card")?;
+
+    let (code, text) = akv(&["request", "Weekly", "--field", "TOKEN", "--field", "ACCOUNT:text", "--host", "api.example.com", "--reason", "For the weekly report"])?;
+    check(code == 0 && text.contains("filled in") && !text.contains("filled-in-secret"), "The agent hears when the form is filled in", &text)?;
+    until(&lines, "DONE")?;
+
+    for file in files(&app.home).into_iter().filter(|f| !f.ends_with("ui.js")) {
+        let bytes = fs::read(&file).unwrap_or_default();
+        let leaked = [SECRET, "another-secret-value", "filled-in-secret"].iter().any(|s| bytes.windows(s.len()).any(|w| w == s.as_bytes()));
+        check(!leaked, &format!("{} has no secrets in plain text", file.strip_prefix(&app.home).unwrap_or(&file).display()), "It has one.")?;
+    }
+    Ok(())
+}
+
+fn check(is: bool, what: &str, otherwise: &str) -> Result {
+    if !is {
+        return Err(format!("FAIL {what}\n{otherwise}"));
+    }
+    println!("ok   {what}");
+    Ok(())
+}
+
+/// Prints what the window's script says until it says `wanted`.
+fn until(lines: &Receiver<String>, wanted: &str) -> Result {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let line = lines.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|_| format!("FAIL The window never said “{wanted}”."))?;
+        if line.starts_with("FAIL") {
+            return Err(line);
+        }
+        if line.starts_with("ok") {
+            println!("{line}");
+        }
+        if line.contains(wanted) {
+            return Ok(());
+        }
+    }
+}
+
+fn lines(output: impl Read + Send + 'static) -> Receiver<String> {
+    let (sender, receiver) = channel();
+    thread::spawn(move || BufReader::new(output).lines().map_while(|l| l.ok()).try_for_each(|line| sender.send(line)));
+    receiver
+}
+
+/// A web server that answers with whatever it was sent.
+fn echo() -> std::io::Result<(u16, Receiver<String>)> {
+    let server = TcpListener::bind("127.0.0.1:0")?;
+    let port = server.local_addr()?.port();
+    let (sender, receiver) = channel();
+    thread::spawn(move || {
+        for mut stream in server.incoming().flatten() {
+            let mut request = String::new();
+            let mut reader = BufReader::new(&stream);
+            while !request.ends_with("\r\n\r\n") && reader.read_line(&mut request).unwrap_or(0) > 0 {}
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{request}", request.len());
+            let _ = sender.send(request);
+        }
+    });
+    Ok((port, receiver))
+}
+
+fn files(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => found.extend(files(&entry.path())),
+            Ok(kind) if kind.is_file() => found.push(entry.path()),
+            _ => {}
+        }
+    }
+    found
+}

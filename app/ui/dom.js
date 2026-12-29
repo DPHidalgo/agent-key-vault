@@ -1,0 +1,272 @@
+// Small helpers. Text always goes in as text, never as HTML: names and requests come from agents.
+
+const { invoke } = window.__TAURI__.core;
+
+/** Creates an element. `on…` are listeners; other props are set as properties if the element has them. */
+export function h(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  const { value, ...rest } = props;
+  for (const [key, item] of Object.entries(rest)) {
+    if (item === undefined || item === null) continue;
+    if (key.startsWith('on')) node.addEventListener(key.slice(2), item);
+    else if (key in node) node[key] = item;
+    else if (item !== false) node.setAttribute(key, item);
+  }
+  node.append(...children.flat(Infinity).filter((child) => child !== null && child !== undefined && child !== false));
+  // A select only accepts a value once it has its options.
+  if (value !== undefined) node.value = value;
+  return node;
+}
+
+export const plural = (count, word, words = `${word}s`) => `${count.toLocaleString()} ${count === 1 ? word : words}`;
+
+// Calling the app
+
+/** Runs a command. If the app wants to know it's really them, asks once and tries again. */
+export async function call(command, args = {}) {
+  try {
+    return await invoke(command, args);
+  } catch (error) {
+    if (error !== 'confirm') throw error;
+    await confirmIdentity();
+    return invoke(command, args);
+  }
+}
+
+async function confirmIdentity() {
+  try {
+    await invoke('confirm', { reason: 'use your keys', password: null });
+  } catch (error) {
+    if (error !== 'password') throw error;
+    await new Promise((resolve, reject) => {
+      const password = passwordInput('Main password', { autofocus: true });
+      let confirmed = false;
+      const box = dialog('Confirm it’s you', password.row, 'Continue', async () => {
+        await invoke('confirm', { reason: '', password: password.value });
+        confirmed = true;
+      });
+      box.addEventListener('close', () => (confirmed ? resolve() : reject('cancelled')));
+    });
+  }
+}
+
+const words = (error) => (typeof error === 'string' ? error : (error?.message ?? 'Something went wrong.'));
+
+let hideToast;
+export function say(text) {
+  document.querySelector('.toast')?.remove();
+  document.body.append(h('div', { class: 'toast', role: 'status' }, words(text)));
+  clearTimeout(hideToast);
+  hideToast = setTimeout(() => document.querySelector('.toast')?.remove(), 5000);
+}
+
+const complain = (error) => error !== 'cancelled' && say(error);
+
+/** Runs `action` while the control is off, and shows what went wrong. */
+async function perform(control, action) {
+  control.disabled = true;
+  try {
+    await action();
+  } catch (error) {
+    complain(error);
+  } finally {
+    control.disabled = false;
+  }
+}
+
+// Controls
+
+export const button = (label, action, props = {}) =>
+  h('button', { type: 'button', ...props, onclick: (event) => perform(event.currentTarget, action) }, label);
+
+export const select = (options, value, action, props = {}) =>
+  h('select', { ...props, value, onchange: (event) => action && perform(event.target, () => action(event.target.value)) },
+    options.map(([key, label]) => h('option', { value: key }, label)));
+
+export function toggle(label, checked, action, hint) {
+  const input = h('input', { type: 'checkbox', checked, onchange: () => {
+    if (action) perform(input, async () => {
+      try {
+        await action(input.checked);
+      } catch (error) {
+        input.checked = !input.checked;
+        throw error;
+      }
+    });
+  } });
+  const row = h('label', { class: 'toggle' }, input, h('span', {}, label, hint && h('small', {}, hint)));
+  return { row, input };
+}
+
+export const labeled = (label, control, hint) => h('label', { class: 'labeled' }, h('span', {}, label), control, hint && h('small', {}, hint));
+
+export function passwordInput(label, props = {}, hint) {
+  const input = h('input', { type: 'password', required: true, autocomplete: 'off', ...props });
+  return { row: labeled(label, input, hint), get value() { return input.value; }, input };
+}
+
+/** Two boxes for a new password, checked against each other. */
+export function newPassword(label) {
+  const first = passwordInput(label, { minLength: 12, autocomplete: 'new-password' }, 'At least 12 characters. A few random words work well.');
+  const second = passwordInput('Type it again', { autocomplete: 'new-password' });
+  return {
+    rows: [first.row, second.row],
+    input: first.input,
+    read() {
+      if (first.value !== second.value) throw 'The two passwords are different.';
+      return first.value;
+    },
+  };
+}
+
+/** A masked box that keeps line breaks, for keys that have several lines. */
+export function valueInput(kind, value = '', props = {}) {
+  const fit = () => {
+    input.rows = Math.min(8, input.value.split('\n').length);
+  };
+  const input = h('textarea', {
+    class: 'value', rows: 1, spellcheck: false, autocomplete: 'off', autocapitalize: 'off', value, oninput: fit, ...props,
+    onkeydown: (event) => {
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        input.form?.requestSubmit();
+      }
+    },
+  });
+  const show = h('button', { type: 'button', class: 'quiet', onclick: () => {
+    show.textContent = input.classList.toggle('masked') ? 'Show' : 'Hide';
+  } }, 'Show');
+  const setKind = (kind) => {
+    input.classList.toggle('masked', kind !== 'text');
+    show.textContent = 'Show';
+    show.hidden = kind === 'text';
+    if (!props.placeholder) input.placeholder = kind === 'totp' ? 'Setup key or otpauth:// link' : 'Value';
+  };
+  setKind(kind);
+  fit();
+  return { input, show, setKind };
+}
+
+export function dialog(title, body, label, action, { danger = false, wide = false } = {}) {
+  const problem = h('p', { class: 'problem', role: 'alert', hidden: true });
+  const submit = h('button', { type: 'submit', class: danger ? 'danger' : 'primary' }, label);
+  let edited = false;
+  const box = h('dialog', {
+    class: wide ? 'wide' : '',
+    'aria-label': title,
+    oninput: () => (edited = true),
+    // Escape mustn't throw away a long form.
+    oncancel: (event) => wide && edited && event.preventDefault(),
+    onclose: () => box.remove(),
+  }, h('form', { onsubmit: async (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    problem.hidden = true;
+    try {
+      await action();
+      box.close();
+    } catch (error) {
+      if (error !== 'cancelled') {
+        problem.textContent = words(error);
+        problem.hidden = false;
+      }
+    } finally {
+      submit.disabled = false;
+    }
+  } }, h('h2', {}, title), body, problem, h('menu', {}, h('button', { type: 'button', onclick: () => box.close() }, 'Cancel'), submit)));
+  document.body.append(box);
+  box.showModal();
+  return box;
+}
+
+export const ask = (title, text, label, action) => dialog(title, h('p', {}, text), label, action, { danger: true });
+
+// Things that survive a redraw
+
+const unfolded = new Set();
+export function fold(id, title, ...children) {
+  return h('details', { open: unfolded.has(id), ontoggle: (event) => (event.target.open ? unfolded.add(id) : unfolded.delete(id)) },
+    h('summary', {}, title), children);
+}
+
+const drawn = new WeakMap();
+/** Redraws only if `key` is different, so nothing jumps or loses focus without a reason. */
+export function place(container, key, draw) {
+  const text = JSON.stringify(key);
+  if (drawn.get(container) === text) return;
+  const isSamePage = JSON.parse(drawn.get(container) ?? '[]')[0] === key[0];
+  drawn.set(container, text);
+  const [focused, scrolled] = [document.activeElement?.id, container.scrollTop];
+  container.replaceChildren(...[draw()].flat(Infinity).filter(Boolean));
+  if (focused && !container.contains(document.activeElement)) container.querySelector(`#${CSS.escape(focused)}`)?.focus();
+  container.scrollTop = isSamePage ? scrolled : 0;
+}
+
+// Icons
+
+export const COLORS = ['#174540', '#2f6f4f', '#2d5d8a', '#5b4a9c', '#9c3f6e', '#b0483a', '#a8661f', '#5d6664'];
+
+export function icon({ symbol, color, image } = {}, name = '', size = 'small') {
+  const node = h('span', { class: `icon ${size}`, 'aria-hidden': 'true' });
+  if (image) {
+    node.append(h('img', { src: image, alt: '' }));
+    return node;
+  }
+  const sum = [...name].reduce((total, letter) => total + letter.codePointAt(0), 0);
+  node.style.background = color || COLORS[sum % COLORS.length];
+  node.append(symbol || [...name.trim()][0]?.toUpperCase() || '?');
+  return node;
+}
+
+/** Turns any picture into a small square PNG. */
+async function shrink(file) {
+  const url = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject('Couldn’t read that file.');
+    reader.readAsDataURL(file);
+  });
+  const picture = new Image();
+  picture.src = url;
+  await picture.decode().catch(() => Promise.reject('That file isn’t a picture.'));
+  const canvas = h('canvas', { width: 96, height: 96 });
+  const side = Math.min(picture.naturalWidth, picture.naturalHeight) || 96;
+  const [x, y] = [(picture.naturalWidth - side) / 2, (picture.naturalHeight - side) / 2];
+  const context = canvas.getContext('2d');
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(picture, x, y, side, side, 0, 0, 96, 96);
+  return canvas.toDataURL('image/png');
+}
+
+/** Lets the person choose an emoji, a color or a picture. `nameOf` gives the letter used without an emoji. */
+export function iconPicker(start, nameOf) {
+  let chosen = { ...start };
+  const preview = h('div', { class: 'preview' });
+  const update = () => preview.replaceChildren(icon(chosen, nameOf(), 'large'));
+  const symbol = h('input', { class: 'symbol', maxLength: 12, placeholder: 'Emoji', 'aria-label': 'Emoji or letter', value: start.symbol ?? '', oninput: () => {
+    chosen = { ...chosen, symbol: symbol.value.trim(), image: undefined };
+    update();
+  } });
+  const colors = COLORS.map((color, index) => {
+    const swatch = h('button', { type: 'button', class: 'swatch', 'aria-label': `Color ${index + 1}`, onclick: () => {
+      chosen = { ...chosen, color, image: undefined };
+      update();
+    } });
+    swatch.style.background = color;
+    return swatch;
+  });
+  const file = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async () => {
+    try {
+      if (file.files[0]) chosen = { ...chosen, image: await shrink(file.files[0]) };
+      update();
+    } catch (error) {
+      say(error);
+    }
+  } });
+  update();
+  return {
+    row: h('div', { class: 'icon-picker' }, preview, symbol, colors, h('button', { type: 'button', class: 'quiet', onclick: () => file.click() }, 'Picture…'), file),
+    update,
+    get value() { return chosen; },
+  };
+}

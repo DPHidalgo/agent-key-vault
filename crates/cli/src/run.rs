@@ -60,7 +60,7 @@ pub fn run(mut arguments: Arguments, wait: u64) -> Result<u8> {
     signals::pass_on(child.id());
 
     let (done, readers) = channel();
-    let mut copy = |mut from: Box<dyn Read + Send>, mut to: Box<dyn Write + Send>| {
+    let copy = |mut from: Box<dyn Read + Send>, mut to: Box<dyn Write + Send>| {
         let (done, mut redactor) = (done.clone(), Redactor::new(&values, &[]));
         std::thread::spawn(move || {
             let mut chunk = vec![0; 64 * 1024];
