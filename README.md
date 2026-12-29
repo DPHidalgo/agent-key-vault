@@ -142,7 +142,7 @@ What it can't do:
 - **Keys that were in plain text were in plain text.** Saving them here doesn't delete the originals, or the copies in your backups. If one may have leaked, get a new one.
 - **It doesn't protect a computer that's already compromised.** Someone who controls your user account can wait for you to unlock it.
 
-Found a hole? Please [report it privately](https://github.com/DPHidalgo/agent-key-vault/security/advisories/new).
+Found a hole? Open a PR or something and I'll take a look (or not). OK, one joke.
 
 ## Development
 
