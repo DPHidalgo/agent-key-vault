@@ -195,6 +195,18 @@ fn describes_checks_and_gives_codes() {
         "2099-01-31",
     ]);
     assert!(done(&["list", "weekly"]).contains("instructions, documentation, scopes: akv show \"Open\""));
+    // In any order, the JSON doesn't undo the rest.
+    app.hub
+        .save_entry(
+            &app.vault,
+            Entry { access: [(Change, Decision::Always), (Fetch, Decision::Always), (Elsewhere, Decision::Always)].into(), ..Entry::new("Json") },
+        )
+        .unwrap();
+    let test = r#"{"test": {"url": "https://api.example.com/me"}, "description": "Not this one", "hosts": ["cdn.example.com"]}"#;
+    done(&["edit", "Json", "--description", "This one", "--host", "api.example.com", "--json", test, "--instructions", "Be careful."]);
+    let json = app.hub.view().vaults[0].entries.iter().find(|e| e.entry.name == "Json").unwrap().entry.clone();
+    assert_eq!((json.description.as_str(), json.instructions.as_str(), json.test.is_some()), ("This one", "Be careful.", true));
+    assert_eq!(json.hosts, ["api.example.com", "cdn.example.com"]);
     let text = done(&["show", "main/open"]);
     assert!(
         ["Weekly report", "Only read.", "https://example.com/docs", "Customers: read, write", "expires 2099-01-31", "akv run -e Open"]

@@ -370,7 +370,8 @@ fn edit(mut arguments: Arguments, wait: u64) -> Result<u8> {
                     Some(path) => std::fs::read_to_string(path).map_err(|e| Error(format!("Couldn't read {path}: {e}")))?,
                     None => text,
                 };
-                changes = serde_json::from_str(&text).map_err(|e| Error(format!("That JSON isn't valid: {e}")))?;
+                let json: Changes = serde_json::from_str(&text).map_err(|e| Error(format!("That JSON isn't valid: {e}")))?;
+                changes = changes.or(json);
             }
             "--description" => changes.description = Some(arguments.value("--description")?),
             "--instructions" => changes.instructions = Some(arguments.value("--instructions")?),

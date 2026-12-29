@@ -1,9 +1,11 @@
 //! The main window, and a small one for requests that never takes the keyboard by itself.
 
 use akv_core::paths;
-use tauri::{AppHandle, LogicalPosition, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
+const MAIN_SIZE: (f64, f64) = (1080.0, 720.0);
 const REQUESTS_SIZE: (f64, f64) = (420.0, 460.0);
+const TITLE_BAR: f64 = 32.0;
 const FAR_AWAY: f64 = -8000.0;
 
 /// `cargo xtask test-app` uses the real windows, but away from whoever is working on this computer.
@@ -19,11 +21,8 @@ pub fn show_main(app: &AppHandle) {
             let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
         }
         let window = app.get_webview_window("main").or_else(|| {
-            let mut builder = WebviewWindowBuilder::new(&app, "main", WebviewUrl::App("index.html".into()))
+            let mut builder = fixed(&app, "main", "index.html", MAIN_SIZE)
                 .title("Agent Key Vault")
-                .inner_size(1080.0, 720.0)
-                .min_inner_size(860.0, 520.0)
-                .on_navigation(is_ours)
                 // So a picture of a QR code can be dropped on the page.
                 .disable_drag_drop_handler()
                 .focused(!is_test());
@@ -55,16 +54,12 @@ pub fn show_requests(app: &AppHandle, focus: bool) {
     let _ = app.clone().run_on_main_thread(move || {
         let existing = app.get_webview_window("requests");
         let window = existing.or_else(|| {
-            let mut builder = WebviewWindowBuilder::new(&app, "requests", WebviewUrl::App("index.html#requests".into()))
+            let mut builder = fixed(&app, "requests", "index.html#requests", REQUESTS_SIZE)
                 .title("Agent requests")
-                .inner_size(REQUESTS_SIZE.0, REQUESTS_SIZE.1)
-                .min_inner_size(360.0, 300.0)
                 .always_on_top(true)
                 .visible_on_all_workspaces(true)
                 .skip_taskbar(true)
                 .minimizable(false)
-                .maximizable(false)
-                .on_navigation(is_ours)
                 .focused(focus);
             if let Some(corner) = corner(&app) {
                 builder = builder.position(corner.x, corner.y);
@@ -97,15 +92,31 @@ pub fn hide_from_dock(app: &AppHandle) {
     let _ = app;
 }
 
+/// A window whose size nobody can change. It's only smaller on a screen where it wouldn't fit.
+fn fixed<'a>(app: &'a AppHandle, label: &str, page: &str, (width, height): (f64, f64)) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    let (width, height) = desk(app).map_or((width, height), |(_, desk)| (width.min(desk.width), height.min(desk.height - TITLE_BAR)));
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
+        .inner_size(width, height)
+        // Without it, Linux shrinks a window that can't be resized.
+        .min_inner_size(width, height)
+        .resizable(false)
+        .maximizable(false)
+        .on_navigation(is_ours)
+}
+
+/// The part of the screen that menus, docks and taskbars leave free.
+fn desk(app: &AppHandle) -> Option<(LogicalPosition<f64>, LogicalSize<f64>)> {
+    let screen = app.primary_monitor().ok()??;
+    let (area, scale) = (screen.work_area(), screen.scale_factor());
+    Some((area.position.to_logical(scale), area.size.to_logical(scale)))
+}
+
 /// The bottom right corner, away from notifications and from most of what people click.
 fn corner(app: &AppHandle) -> Option<LogicalPosition<f64>> {
     if is_test() {
         return Some(LogicalPosition::new(FAR_AWAY, 100.0));
     }
-    let screen = app.primary_monitor().ok()??;
-    let scale = screen.scale_factor();
-    let area = screen.work_area();
-    let (position, size) = (area.position.to_logical::<f64>(scale), area.size.to_logical::<f64>(scale));
+    let (position, size) = desk(app)?;
     Some(LogicalPosition::new(position.x + size.width - REQUESTS_SIZE.0 - 16.0, position.y + size.height - REQUESTS_SIZE.1 - 48.0))
 }
 

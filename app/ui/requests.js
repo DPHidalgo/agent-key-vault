@@ -2,7 +2,7 @@
 
 import { CAPABILITIES, PRESETS } from './access.js';
 import { lineEditor, hostsBox, readHosts } from './editor.js';
-import { button, call, h, icon, labeled, passwordInput, say, select, toggle, valueInput } from './dom.js';
+import { button, call, h, icon, labeled, passwordInput, plural, say, select, toggle, valueInput } from './dom.js';
 import { glyph } from './glyphs.js';
 import { unlockForm } from './vault.js';
 
@@ -10,6 +10,9 @@ const SETTLES_AFTER = 800;
 const LASTS = [['once', 'Just this once'], ['hour', 'For an hour'], ['session', 'Until I lock it'], ['always', 'Always']];
 
 const list = h('div', { class: 'requests' });
+/** The last thing drawn. */
+let latest;
+let isAnsweringAll = false;
 let settle;
 /** Ignores clicks for a moment after something moves, so nobody approves by accident. */
 function pause() {
@@ -20,8 +23,12 @@ function pause() {
 document.addEventListener('visibilitychange', pause);
 
 export function requestList(view) {
+  latest = view;
+  const together = list.querySelector('.together');
+  // What it answers can't change while it does.
+  if (!isAnsweringAll) together?.remove();
   const ids = new Set(view.requests.map(({ id }) => id));
-  const gone = [...list.children].filter((card) => !ids.has(card.dataset.id));
+  const gone = [...list.children].filter((card) => card.dataset.id && !ids.has(card.dataset.id));
   gone.forEach((card) => card.remove());
   const known = new Set([...list.children].map((card) => card.dataset.id));
   const added = view.requests.filter(({ id }) => !known.has(id));
@@ -30,12 +37,38 @@ export function requestList(view) {
     node.dataset.id = request.id;
     list.append(node);
   });
+  const uses = view.requests.filter(({ kind }) => kind === 'access');
+  if (!isAnsweringAll && uses.length > 1) list.prepend(allAtOnce(uses));
   if (gone.length || added.length) pause();
   return list;
 }
 
 const refuse = (request, message) => button('Refuse', () => call('answer', { request: request.id, answer: { allow: false, message: message?.value ?? '' } }));
 const messageBox = () => h('input', { class: 'message', placeholder: 'Tell the agent something (optional)', 'aria-label': 'Message for the agent', autocomplete: 'off' });
+
+/** One answer for several requests. Each one is on the list, and anything that comes later waits for its own answer. */
+function allAtOnce(requests) {
+  const agents = [...new Set(requests.map(({ agent }) => agent))];
+  const lasts = select(LASTS, 'once', null, { 'aria-label': 'For how long' });
+  const answerAll = async (answer) => {
+    isAnsweringAll = true;
+    try {
+      for (const { id } of requests) {
+        // Some may be gone by now, because the agent stopped waiting.
+        if (latest.requests.some((request) => request.id === id)) await call('answer', { request: id, answer });
+      }
+    } finally {
+      isAnsweringAll = false;
+      requestList(latest);
+    }
+  };
+  return h('article', { class: 'together', 'aria-label': 'All of them' },
+    h('h2', {}, h('strong', {}, plural(requests.length, 'request')), ' from ', h('strong', {}, agents.join(', '))),
+    h('ul', {}, requests.map(({ icon: image, entryName, newHost, capabilities }) => h('li', {}, icon(image, entryName),
+      h('span', {}, entryName, h('small', {}, newHost ? ['New place: ', h('strong', {}, newHost)] : capabilities.map((key) => CAPABILITIES[key][0]).join(', ')))))),
+    h('p', { class: 'hint' }, requests.some(({ newHost }) => newHost) && 'Refuse if you don’t recognize a place. ', 'The details of each one are below.'),
+    h('menu', {}, lasts, button('Refuse all', () => answerAll({ allow: false })), button(`Allow all ${requests.length}`, () => answerAll({ allow: true, lasts: lasts.value }), { class: 'primary' })));
+}
 
 const cards = {
   unlock(request, view) {

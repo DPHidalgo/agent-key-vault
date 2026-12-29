@@ -166,21 +166,23 @@ impl Hub {
                 return stop(request.message.clone());
             }
             state = self.wait_for_unlock(state, caller, None)?;
-            let (vault, entry, exists) = match state.find(need.entry, agent)? {
+            // The person may rename the vault or the entry while this waits.
+            let name = asked.as_ref().and_then(|id| state.name_now(id)).unwrap_or_else(|| need.entry.into());
+            let (vault, entry, exists) = match state.find(&name, agent)? {
                 Found::Entry { vault, entry } => (vault, *entry, true),
                 Found::LockedVault { id, name } => {
                     state = self.wait_for_unlock(state, caller, Some((id, name)))?;
                     continue;
                 }
                 Found::Missing { vault: Some(vault) } if need.may_create => {
-                    let name = need.entry.rsplit('/').next().unwrap_or_default().trim();
+                    let name = name.rsplit('/').next().unwrap_or_default().trim();
                     if state.contents(&vault)?.entries.iter().any(|e| e.name.eq_ignore_ascii_case(name)) {
                         return stop(format!("You can't use “{name}”."));
                     }
                     (vault, Entry { name: name.into(), ..Default::default() }, false)
                 }
                 Found::Missing { vault: None } if need.may_create => return stop("Say which vault: Vault/Entry."),
-                Found::Missing { .. } => return Err(state.missing(need.entry).into()),
+                Found::Missing { .. } => return Err(state.missing(&name).into()),
             };
             let contents = state.contents(&vault)?;
             let new_host = match (need.check)(&entry)? {

@@ -29,8 +29,8 @@
 
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
-html, body { height: 100%; }
-body { background: var(--back); color: var(--text); overflow: hidden; -webkit-user-select: none; user-select: none; cursor: default; }
+html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+body { background: var(--back); color: var(--text); -webkit-user-select: none; user-select: none; cursor: default; }
 h1 { font-size: 22px; line-height: 1.2; font-weight: 650; letter-spacing: -0.015em; text-wrap: balance; }
 h2, h3 { font-size: 13px; font-weight: 600; }
 p, code, pre, .shown { overflow-wrap: anywhere; }
@@ -289,6 +289,9 @@ article, article > form { display: grid; gap: 12px; }
 article h2 { display: flex; gap: 10px; align-items: center; font-weight: 400; font-size: 14px; }
 article h2:not(:has(.icon)) { display: block; }
 article pre { max-height: 140px; overflow: auto; padding: 9px 12px; border-radius: 9px; background: var(--sunk); white-space: pre-wrap; }
+article ul { display: grid; gap: 8px; max-height: 40vh; overflow: auto; }
+article li { display: flex; gap: 10px; align-items: center; }
+article li > span:last-child { min-width: 0; overflow-wrap: anywhere; }
 .path { color: var(--soft); font-size: 12px; }
 .settling menu button { pointer-events: none; opacity: 0.5; }
 body.small main { height: 100%; padding: 12px; }

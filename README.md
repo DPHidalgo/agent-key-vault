@@ -38,7 +38,7 @@ It looks in `.env` files, shell profiles, `~/.config` and the settings of common
 - **Help for agents**: a description to find the right one, instructions, and links to documentation.
 - **What it has access to**: an optional table of scopes, such as *Customers: read* and *Refunds: no access*.
 - **When it expires**: you're told in advance, and it can delete itself.
-- **How to check it**: a harmless request that says if it still works. It's filled in for more than 30 known services, and you can write your own.
+- **How to check it**: a harmless request that says if it still works. It's filled in for more than 40 known services, and you can write your own.
 - **How to renew it**: for temporary tokens. The app gets a new one with the refresh token when the old one is about to expire.
 
 One-time codes can be based on time or on a counter, and Steam's work too. Paste the setup key or the `otpauth://` link, or drop a picture of the QR code. Exports from Google Authenticator are read as well.
@@ -77,7 +77,7 @@ You get a notification with a sound, and a number on the menu bar or tray icon. 
   <img src="assets/ask-light.png" width="315" alt="Codex asks for RevenueCat credentials, with a line for each value and a reason">
 </picture>
 
-Allow it once, for an hour, until you lock the vault, or always. For that entry, or for the whole vault. You can send the agent a message with your answer.
+Allow it once, for an hour, until you lock the vault, or always. For that entry, or for the whole vault. You can send the agent a message with your answer. If several requests are waiting, answer them one by one or all together.
 
 ## As strict as you like
 

@@ -37,7 +37,7 @@ dependencies = [
 
 [[package]]
 name = "agent-key-vault"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "akv-core",
  "arboard",
@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "akv"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "akv-core",
  "libc",
@@ -83,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "akv-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "argon2",
  "base64 0.22.1",

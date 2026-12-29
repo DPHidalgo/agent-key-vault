@@ -80,7 +80,7 @@ pub fn look(paths: &[PathBuf], home: &Path, environment: impl Iterator<Item = (S
     }
     if paths.is_empty() {
         for (name, value) in environment.filter(|(name, _)| !is_of_a_session(name)) {
-            groups.add(Pair { name, value, section: String::new(), words: String::new() }, "the environment", "");
+            groups.add(Pair { name, value, ..Default::default() }, "the environment", "");
         }
     }
     Looked { found: groups.finish(), skipped, ran_out_of_time: walk.late }
@@ -154,7 +154,11 @@ impl Walk {
             self.late = true;
             return;
         }
-        self.files.extend(direct_files(folder).filter(|p| every_file || is_interesting(p)));
+        // A browser's profile is full of tokens that only mean something to it.
+        if ["Local State", "cookies.sqlite"].iter().any(|file| folder.join(file).is_file()) {
+            return;
+        }
+        self.files.extend(direct_files(folder).filter(|p| every_file && !is_code(p) || is_interesting(p)));
         if depth == 0 {
             return;
         }
@@ -171,7 +175,9 @@ impl Walk {
 /// Links aren't followed, so nothing is read twice and nothing loops.
 fn listing(folder: &Path, folders: bool) -> impl Iterator<Item = PathBuf> {
     let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-    entries.filter(move |e| e.file_type().is_ok_and(|t| if folders { t.is_dir() } else { t.is_file() })).map(|e| e.path())
+    let mut paths: Vec<_> = entries.filter(|e| e.file_type().is_ok_and(|t| if folders { t.is_dir() } else { t.is_file() })).map(|e| e.path()).collect();
+    paths.sort();
+    paths.into_iter()
 }
 
 fn subfolders(folder: &Path) -> impl Iterator<Item = PathBuf> {
@@ -192,14 +198,23 @@ fn is_interesting(path: &Path) -> bool {
     name == ".env" || name.starts_with(".env.") || name.ends_with(".env") || name.ends_with(".p8") || is_secrets || exact.contains(&&*name)
 }
 
+/// Its names look like credentials, but the values are in some other place.
+fn is_code(path: &Path) -> bool {
+    const CODE: &[&str] = &["py", "js", "mjs", "cjs", "ts", "rb", "go", "rs", "php", "swift", "lua", "md", "html", "css", "log"];
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| CODE.contains(&e))
+}
+
 fn short(path: &Path, home: &Path) -> String {
     path.strip_prefix(home)
         .map_or_else(|_| path.display().to_string(), |rest| format!("~/{}", rest.display().to_string().replace(std::path::MAIN_SEPARATOR, "/")))
 }
 
+#[derive(Default)]
 struct Pair {
     name: String,
     value: String,
+    /// The file is a value on its own, or JSON. Others next to it may be about the same thing.
+    is_part: bool,
     /// The part of the file it's in, such as `[default]`.
     section: String,
     /// Everything around it that may say what it's for.
@@ -210,15 +225,20 @@ fn read(path: &Path, text: &str, home: &Path, groups: &mut Groups) {
     let source = short(path, home);
     let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let folder = path.parent().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy().into_owned();
+    let is_part = std::cell::Cell::new(!is_interesting(path));
     let mut add = |name: &str, value: &str, section: &str, words: &str| {
-        let pair = Pair { name: name.into(), value: value.into(), section: section.into(), words: words.into() };
+        let pair = Pair { name: name.into(), value: value.into(), is_part: is_part.get(), section: section.into(), words: words.into() };
         groups.add(pair, &source, if folder.starts_with('.') || path.parent() == Some(home) { "" } else { &folder });
     };
 
     if text.starts_with("-----BEGIN") {
-        if let Some(id) = file.strip_prefix("AuthKey_").and_then(|f| f.strip_suffix(".p8")) {
-            add("PRIVATE_KEY", text, id, "appstoreconnect");
-            add("KEY_ID", id, id, "appstoreconnect");
+        let apple = [("AuthKey_", "appstoreconnect"), ("SubscriptionKey_", "in_app_purchase")];
+        let known = apple.iter().find_map(|(start, service)| Some((file.strip_prefix(start)?.strip_suffix(".p8")?, service)));
+        if let Some((id, service)) = known {
+            add("PRIVATE_KEY", text, id, service);
+            add("KEY_ID", id, id, service);
+        } else if text.lines().next().is_some_and(|first| first.contains("PRIVATE KEY")) {
+            add("PRIVATE_KEY", text, "", &source);
         }
         return;
     }
@@ -249,17 +269,23 @@ fn read(path: &Path, text: &str, home: &Path, groups: &mut Groups) {
     }
     let lines: Vec<_> = text.trim().lines().collect();
     if let [only] = lines[..]
-        && (16..=400).contains(&only.len())
+        && (12..=4000).contains(&only.len())
         && only.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.~+/=:".contains(&b))
         && !(only.contains('=') && !only.ends_with('='))
     {
-        let stem = file.split('.').next().unwrap_or_default();
-        let name = if ["key", ""].contains(&stem) { "API_KEY".into() } else { field_name(stem).to_uppercase() };
-        if is_secret_name(&name) || recognize(only, &source).is_some() {
-            add(if is_secret_name(&name) { &name } else { "API_KEY" }, only, "", &source);
+        let (stem, extension) = file.split_once('.').unwrap_or((&file, ""));
+        let name = field_name(stem).to_uppercase();
+        // `key`, `meshy.key`, `resend.txt`, or anything that starts like a known key.
+        let is_only_a_key =
+            ["key", ""].contains(&stem) || ["key", "token"].contains(&extension) || recognize("", stem).is_some() || recognize(only, "").is_some();
+        if is_secret_name(&name) && name != "KEY" || name.ends_with("_ID") {
+            add(&name, only, "", &source);
+        } else if is_only_a_key {
+            add("API_KEY", only, "", &source);
         }
         return;
     }
+    is_part.set(false);
     let mut section = String::new();
     for line in lines {
         let line = line.trim();
@@ -365,7 +391,9 @@ struct Groups {
 
 struct Group {
     service: Option<&'static Service>,
-    source: String,
+    /// One file, or several in the same folder.
+    sources: Vec<String>,
+    is_part: bool,
     section: String,
     folder: String,
     fields: Vec<Field>,
@@ -390,11 +418,26 @@ impl Groups {
         if !(is_secret || is_token && !is_link_only && value.len() <= 200 && (service.is_some() || is_login)) {
             return;
         }
-        let position = self.groups.iter().position(|g| g.source == source && g.section == pair.section && g.service.map(|s| s.name) == service.map(|s| s.name));
+        let field = Field::new(&field_name(&pair.name), value, if is_secret { FieldKind::Secret } else { FieldKind::Text });
+        // `client_id`, `client_secret` and `token.json` in one folder are one thing. Two `.env` files aren't.
+        let folder_of = |source: &str| source.rsplit_once('/').map(|(folder, _)| folder.to_string());
+        let goes_with = |g: &Group| {
+            pair.is_part
+                && g.is_part
+                && service.is_some()
+                && pair.section.is_empty()
+                && g.section.is_empty()
+                && folder_of(&g.sources[0]) == folder_of(source)
+                && !g.fields.iter().chain(&g.companions).any(|f| f.name == field.name)
+        };
+        let is_same = |g: &&Group| g.service.map(|s| s.name) == service.map(|s| s.name);
+        let position = self.groups.iter().position(|g| is_same(&g) && g.section == pair.section && g.sources.contains(&source.to_string()));
+        let position = position.or_else(|| self.groups.iter().position(|g| is_same(&g) && goes_with(g)));
         let position = position.unwrap_or_else(|| {
             self.groups.push(Group {
                 service,
-                source: source.into(),
+                sources: vec![],
+                is_part: pair.is_part,
                 section: pair.section.clone(),
                 folder: folder.into(),
                 fields: vec![],
@@ -403,7 +446,9 @@ impl Groups {
             self.groups.len() - 1
         });
         let group = &mut self.groups[position];
-        let field = Field::new(&field_name(&pair.name), value, if is_secret { FieldKind::Secret } else { FieldKind::Text });
+        if !group.sources.iter().any(|s| s == source) {
+            group.sources.push(source.into());
+        }
         let list = if is_secret { &mut group.fields } else { &mut group.companions };
         if !field.name.is_empty() && !list.iter().any(|f| f.name == field.name) {
             list.push(field);
@@ -418,9 +463,8 @@ impl Groups {
             // The same key is often in several files. The one with the most fields is kept.
             let holds = |f: &&mut Found| group.fields.iter().all(|s| f.fields.iter().any(|known| known.value == s.value));
             if let Some(known) = found.iter_mut().find(holds) {
-                if !known.sources.contains(&group.source) {
-                    known.sources.push(group.source);
-                }
+                let new: Vec<_> = group.sources.into_iter().filter(|s| !known.sources.contains(s)).collect();
+                known.sources.extend(new);
                 continue;
             }
             let single = |f: &Field| {
@@ -435,7 +479,7 @@ impl Groups {
                 None if !group.section.is_empty() && group.section.len() < 40 => group.section.clone(),
                 None if !group.folder.is_empty() => group.folder.clone(),
                 None if group.fields.len() == 1 && !single(&group.fields[0]).is_empty() => single(&group.fields[0]),
-                None => group.source.rsplit('/').next().unwrap_or_default().trim_start_matches('.').into(),
+                None => group.sources[0].rsplit('/').next().unwrap_or_default().trim_start_matches('.').into(),
             };
             let mut fields = group.fields;
             fields.extend(group.companions.into_iter().filter(|c| !name.is_empty() && !c.name.is_empty()));
@@ -445,7 +489,7 @@ impl Groups {
                 name: name.replace('/', " "),
                 service: group.service.map(|s| s.name.to_string()).unwrap_or_default(),
                 fields,
-                sources: vec![group.source],
+                sources: group.sources,
             });
         }
         found.sort_by_cached_key(|f| (f.service.is_empty(), f.name.to_lowercase()));
@@ -496,6 +540,18 @@ mod tests {
         write(".aws/credentials", "[default]\naws_access_key_id = AKIAIOSFODNN7REALKEY\naws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYREALKEY00\n");
         write(".netrc", "machine api.heroku.com login me@shop.dev password 12345678-90ab-cdef");
         write(".private_keys/AuthKey_2X9R4HXF34.p8", "-----BEGIN PRIVATE KEY-----\nMIGTAgEAMBMG\n-----END PRIVATE KEY-----\n");
+        write(".config/tools/meshy.key", "msy_0123456789abcdefghijABCDEFGHIJ\n");
+        write(".config/reddit-ads/client_id", "aBcDeFgHiJkLmNoPqRsT");
+        write(".config/reddit-ads/client_secret", "0123456789abcdefghijABCDEFGHIJ");
+        write(".config/reddit-ads/state", "zyxwvutsrqponmlkjihg");
+        write(".config/reddit-ads/token.json", &format!(r#"{{"access_token":"{}","refresh_token":"0123-abcdefghijklmnop"}}"#, "eyJhbGciOi".repeat(60)));
+        write(".config/reddit-ads/ads.py", "SIGNING_KEYS = 'not-a-key-only-code'\nAGENT = 'my-script'");
+        write(".config/apple-ads/private-key.pem", "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIBMG\n-----END EC PRIVATE KEY-----\n");
+        write(".config/apple-ads/public-key.pem", "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZI\n-----END PUBLIC KEY-----\n");
+        write(".config/apple-ads/config.json", r#"{"clientId":"SEARCHADS.1234-5678","keyId":"abcd-1234"}"#);
+        write(".private_keys/SubscriptionKey_7Y8Z9A1B2C.p8", "-----BEGIN PRIVATE KEY-----\nMIGTAgEAMBNH\n-----END PRIVATE KEY-----\n");
+        write(".config/browser/Local State", "{}");
+        write(".config/browser/Default/token.json", r#"{"refresh_token":"0123456789abcdefghij"}"#);
         // macOS asks the person before a program can read it.
         if cfg!(target_os = "macos") {
             write("Downloads/.env", "OPENAI_API_KEY=sk-proj-notHereEither1234567890");
@@ -520,13 +576,17 @@ mod tests {
             lines,
             [
                 "App Store Connect [PRIVATE_KEY KEY_ID*] ~/.private_keys/AuthKey_2X9R4HXF34.p8",
+                "Apple Ads [PRIVATE_KEY clientId* keyId*] ~/.config/apple-ads/config.json ~/.config/apple-ads/private-key.pem",
+                "Apple In-App Purchase [PRIVATE_KEY KEY_ID*] ~/.private_keys/SubscriptionKey_7Y8Z9A1B2C.p8",
                 "AWS [aws_access_key_id aws_secret_access_key] ~/.aws/credentials",
                 "DataForSEO [DATAFORSEO_PASSWORD DATAFORSEO_LOGIN*] ~/.claude.json",
                 "ElevenLabs [API_KEY] ~/.config/elevenlabs/key",
                 "GitHub [GITHUB_TOKEN] the environment",
+                "Meshy [API_KEY] ~/.config/tools/meshy.key",
                 "Notion [TOKEN] ~/.claude.json",
                 "npm [NPM_TOKEN] ~/.npmrc",
                 "OpenAI [OPENAI_API_KEY] ~/.zshrc",
+                "Reddit [CLIENT_SECRET access_token refresh_token CLIENT_ID*] ~/.config/reddit-ads/client_id ~/.config/reddit-ads/client_secret ~/.config/reddit-ads/token.json",
                 "Stripe [STRIPE_SECRET_KEY STRIPE_PRICE_ID*] ~/code/shop/.env ~/code/other/.env.local",
                 "account [token] ~/.config/some-tool/settings.toml",
                 "api.heroku.com [PASSWORD LOGIN*] ~/.netrc",

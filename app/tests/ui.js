@@ -45,6 +45,7 @@
     type(second, MAIN);
     document.querySelector('.gate').requestSubmit();
     await title('Your vault is ready');
+    expect(innerWidth > 800 && innerHeight > 500, `The window has room: ${innerWidth} × ${innerHeight}`);
     await log('ok   The first start creates the vault');
 
     // An entry with several lines
@@ -94,6 +95,15 @@
     await until('the form to go', () => !document.querySelector('article'));
     await until('the new entry', () => buttons().some((item) => item.classList.contains('row-entry') && item.textContent.includes('Weekly')));
     await log('ok   A credentials form is filled in');
+
+    // Several at once
+    (await until('both requests', () => document.querySelector('#go-requests')?.textContent.includes('2 requests') && document.querySelector('#go-requests'))).click();
+    card = await until('the card for all of them', () => document.querySelector('article.together'));
+    expect(['Echo', 'Weekly', 'one.example.com', 'two.example.com'].every((part) => card.innerText.includes(part)), 'It says what each one is');
+    await until('the buttons', () => getComputedStyle(buttons(card).find((item) => item.textContent === 'Allow all 2')).pointerEvents !== 'none');
+    await press('Allow all 2', card);
+    await until('the cards to go', () => !document.querySelector('article'));
+    await log('ok   Several requests are approved together');
 
     // Access
     (await until('the entry in the list', () => [...document.querySelectorAll('.row-entry')].find((item) => item.textContent.includes('Echo')))).click();

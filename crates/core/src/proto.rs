@@ -121,6 +121,23 @@ pub struct Changes {
     pub renew: Option<Renew>,
 }
 
+impl Changes {
+    /// These changes, with the ones they leave out taken from `other`.
+    pub fn or(self, other: Changes) -> Changes {
+        Changes {
+            description: self.description.or(other.description),
+            instructions: self.instructions.or(other.instructions),
+            docs: self.docs.or(other.docs),
+            hosts: [self.hosts, other.hosts].concat(),
+            expires: self.expires.or(other.expires),
+            delete_expired: self.delete_expired.or(other.delete_expired),
+            scopes: self.scopes.or(other.scopes),
+            test: self.test.or(other.test),
+            renew: self.renew.or(other.renew),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Outcome {
     /// `Vault/Entry`, or the name of something that was found.

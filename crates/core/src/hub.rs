@@ -276,7 +276,8 @@ impl State {
         let entry_name = entry_name.trim();
         let vaults: Vec<_> = self.vaults.iter().filter(|v| vault_name.is_none_or(|n| v.name().eq_ignore_ascii_case(n))).collect();
         if let (Some(name), true) = (vault_name, vaults.is_empty()) {
-            bail!("There's no vault named “{name}”.");
+            let names: Vec<_> = self.vaults.iter().map(|v| v.name()).collect();
+            bail!("There's no vault named “{name}”. Vaults: {}.", names.join(", "));
         }
         let mut found = Vec::new();
         for vault in &vaults {
@@ -300,6 +301,18 @@ impl State {
                 bail!("More than one entry is named “{entry_name}”. Say which: {}.", names.join(", "))
             }
         }
+    }
+
+    /// What a request is about, as `Vault/Entry`, with the names they have now.
+    fn name_now(&self, request: &str) -> Option<String> {
+        let request = self.requests.iter().find(|r| r.id == request)?;
+        let RequestKind::Access { vault, entry, entry_name, .. } = &request.kind else { return None };
+        let vault = self.vaults.iter().find(|v| v.file.id == *vault)?;
+        let entry = match entry {
+            Some(id) => &vault.open.as_ref()?.contents.entries.iter().find(|e| e.id == *id)?.name,
+            None => entry_name,
+        };
+        Some(format!("{}/{entry}", vault.name()))
     }
 
     fn missing(&self, name: &str) -> Error {

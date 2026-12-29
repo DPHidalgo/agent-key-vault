@@ -167,6 +167,26 @@ fn asks_and_remembers_as_told() {
 }
 
 #[test]
+fn new_names_dont_cancel_what_waits() {
+    let app = app();
+    app.add("A", |_| {});
+    let rename = |name: &str| app.hub.update_vault(&app.vault, name, Icon::default(), Access::default(), BTreeMap::new()).unwrap();
+    let (call, request) = app.call_and_ask(run_op(&["Main/A"]));
+    rename("Personal");
+    app.hub.save_entry(&app.vault, Entry { name: "B".into(), ..app.entry("A") }).unwrap();
+    app.hub.answer(&request.id, answer(true, Lasts::Once, false)).unwrap();
+    assert_eq!(value(&call.join().unwrap()), Some("secret-A"));
+
+    // The same for one that doesn't exist yet.
+    let new = Changes { description: Some("New".into()), ..Default::default() };
+    let (call, request) = app.call_and_ask(Op::Edit { entry: "Personal/C".into(), changes: Box::new(new) });
+    rename("Work");
+    app.hub.answer(&request.id, answer(true, Lasts::Once, false)).unwrap();
+    assert!(call.join().unwrap().message.unwrap().contains("Changed “C”"));
+    assert!(app.run("Personal/B", 0).error.unwrap().contains("Vaults: Work."));
+}
+
+#[test]
 fn refusing_stops_nagging() {
     let app = app();
     app.add("A", |_| {});

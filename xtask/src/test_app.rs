@@ -76,6 +76,18 @@ pub fn run() -> Result {
     let (code, text) =
         akv(&["request", "Weekly", "--field", "TOKEN", "--field", "ACCOUNT:text", "--host", "api.example.com", "--reason", "For the weekly report"])?;
     check(code == 0 && text.contains("filled in") && !text.contains("filled-in-secret"), "The agent hears when the form is filled in", &text)?;
+    until(&lines, "form is filled in")?;
+
+    thread::scope(|scope| -> Result {
+        let edits = [["Echo", "one.example.com"], ["Weekly", "two.example.com"]];
+        let edits = edits.map(|[entry, host]| scope.spawn(move || akv(&["--wait", "20", "edit", entry, "--host", host])));
+        until(&lines, "approved together")?;
+        for edit in edits {
+            let (code, text) = edit.join().expect("it ran")?;
+            check(code == 0 && text.contains("Changed"), "Each agent hears about its own", &text)?;
+        }
+        Ok(())
+    })?;
     until(&lines, "DONE")?;
 
     for file in files(&app.home).into_iter().filter(|f| !f.ends_with("ui.js")) {

@@ -8,7 +8,8 @@ use crate::{
     proto::HttpAnswer,
 };
 
-/// `KEY` in a test stands for the field with the key. `LOGIN` and `PASSWORD` stand for those fields.
+/// `KEY` in a test stands for the field with the key. `LOGIN` and `PASSWORD` stand for the fields with a user, or an
+/// app's ID, and its password.
 struct Test {
     method: &'static str,
     url: &'static str,
@@ -130,6 +131,33 @@ services! {
     "DataForSEO" "#2d5d8a" ["dataforseo"] [] ["api.dataforseo.com"] "https://docs.dataforseo.com/v3/"
         get("https://api.dataforseo.com/v3/appendix/user_data", &[("Authorization", "Basic {{basic LOGIN:PASSWORD}}")]);
     "App Store Connect" "#2d5d8a" ["appstoreconnect" "app_store_connect" "asc_"] [] ["api.appstoreconnect.apple.com"] "https://developer.apple.com/documentation/appstoreconnectapi" None;
+    "Apple In-App Purchase" "#2d5d8a" ["in_app_purchase" "inapppurchase" "storekit"] [] ["api.storekit.itunes.apple.com" "api.storekit-sandbox.itunes.apple.com"] "https://developer.apple.com/documentation/appstoreserverapi" None;
+    "Apple Ads" "#2d5d8a" ["apple_ads" "search_ads" "searchads"] [] ["appleid.apple.com" "api.searchads.apple.com"] "https://developer.apple.com/documentation/apple_ads" None;
+    "Meta app" "#2d5d8a" ["meta_app" "facebook_app" "fb_app"] [] ["graph.facebook.com"] "https://developers.facebook.com/docs/graph-api"
+        get("https://graph.facebook.com/v23.0/{{LOGIN}}?fields=name&access_token={{LOGIN}}%7C{{PASSWORD}}", &[]);
+    "Meta" "#2d5d8a" ["meta_access" "meta_token" "meta_ads" "facebook" "fb_access"] ["EAA"] ["graph.facebook.com"] "https://developers.facebook.com/docs/graph-api"
+        get("https://graph.facebook.com/v23.0/me", BEARER);
+    "TikTok Ads" "#17211f" ["tiktok"] [] ["business-api.tiktok.com"] "https://business-api.tiktok.com/portal/docs"
+        Some(Test { works: "\"code\":0,", ..const_get("https://business-api.tiktok.com/open_api/v1.3/user/info/", &[("Access-Token", "{{KEY}}")]) });
+    "Reddit" "#b0483a" ["reddit"] [] ["www.reddit.com" "oauth.reddit.com" "ads-api.reddit.com"] "https://ads-api.reddit.com/docs/v3/" None;
+    "AppsFlyer" "#2f6f4f" ["appsflyer_api" "appsflyer_token" "appsflyer/token"] [] ["hq1.appsflyer.com"] "https://dev.appsflyer.com/hc/reference"
+        get("https://hq1.appsflyer.com/api/mng/apps", BEARER);
+    "Google OAuth" "#2d5d8a" ["search_console" "google_oauth" "google_client"] ["GOCSPX-"] ["oauth2.googleapis.com" "www.googleapis.com" "searchconsole.googleapis.com"] "https://developers.google.com/identity/protocols/oauth2" None;
+    "Bing Webmaster" "#174540" ["bing_webmaster" "bing_api"] [] ["ssl.bing.com"] "https://learn.microsoft.com/en-us/bingwebmaster/"
+        get("https://ssl.bing.com/webmaster/api.svc/json/GetUserSites?apikey={{KEY}}", &[]);
+    "Paddle sandbox" "#a8661f" ["paddle_sandbox"] ["pdl_sdbx_"] ["sandbox-api.paddle.com"] "https://developer.paddle.com/api-reference/overview"
+        Some(Test { limited: "\"forbidden\"", ..const_get("https://sandbox-api.paddle.com/event-types", BEARER) });
+    "Paddle" "#a8661f" ["paddle"] ["pdl_live_"] ["api.paddle.com"] "https://developer.paddle.com/api-reference/overview"
+        Some(Test { limited: "\"forbidden\"", ..const_get("https://api.paddle.com/event-types", BEARER) });
+    "z.ai" "#17211f" ["zai_" "z_ai" "z.ai"] [] ["api.z.ai"] "https://docs.z.ai"
+        get("https://api.z.ai/api/paas/v4/models", BEARER);
+    "Meshy" "#2f6f4f" ["meshy"] ["msy_"] ["api.meshy.ai"] "https://docs.meshy.ai"
+        get("https://api.meshy.ai/openapi/v1/balance", BEARER);
+    "Higgsfield" "#17211f" ["higgsfield"] [] ["platform.higgsfield.ai"] "https://docs.higgsfield.ai"
+        get("https://platform.higgsfield.ai/requests/00000000-0000-0000-0000-000000000000/status", &[("Authorization", "Key {{KEY}}")]);
+    "Runware" "#5b4a9c" ["runware"] [] ["api.runware.ai"] "https://runware.ai/docs"
+        Some(Test { method: "POST", body: "[{\"taskType\":\"accountManagement\",\"taskUUID\":\"00000000-0000-4000-8000-000000000000\",\"operation\":\"getDetails\"}]", works: "\"data\"",
+            ..const_get("https://api.runware.ai/v1", &[("Authorization", "Bearer {{KEY}}"), ("Content-Type", "application/json")]) });
     "AWS" "#a8661f" ["aws_"] ["AKIA" "ASIA"] ["*.amazonaws.com"] "https://docs.aws.amazon.com" None;
 }
 
@@ -144,7 +172,8 @@ impl Service {
 
     /// The field that holds the key, or the one that looks most like it.
     fn key<'a>(&self, fields: &'a [Field]) -> Option<&'a str> {
-        let secrets = || fields.iter().filter(|f| f.kind == FieldKind::Secret);
+        // What checks a webhook's signature isn't a key to the service.
+        let secrets = || fields.iter().filter(|f| f.kind == FieldKind::Secret && !f.name.to_uppercase().contains("WEBHOOK"));
         let named = |word: &'static str| secrets().find(move |f| f.name.to_uppercase().contains(word));
         let known = secrets().find(|f| self.starts.iter().any(|s| f.value.starts_with(s)));
         known.or_else(|| named("API_KEY")).or_else(|| named("TOKEN")).or_else(|| named("KEY")).or_else(|| secrets().next()).map(|f| f.name.as_str())
@@ -154,10 +183,10 @@ impl Service {
     pub fn test_for(&self, fields: &[Field]) -> Option<WebRequest> {
         let test = self.test.as_ref()?;
         let named = |words: &[&str]| fields.iter().find(|f| words.iter().any(|w| f.name.to_uppercase().contains(w))).map(|f| f.name.clone());
-        let needs_login = test.headers.iter().any(|(_, v)| v.contains("LOGIN"));
-        let (login, password) = if needs_login { (named(&["LOGIN", "USER"])?, named(&["PASSWORD"])?) } else { Default::default() };
+        let needs_login = test.url.contains("LOGIN") || test.headers.iter().any(|(_, v)| v.contains("LOGIN"));
+        let (login, password) = if needs_login { (named(&["LOGIN", "USER", "APP_ID"])?, named(&["PASSWORD", "APP_SECRET"])?) } else { Default::default() };
         let key = self.key(fields)?;
-        let named = |text: &str| text.replace("{{KEY}}", &format!("{{{{{key}}}}}")).replace("LOGIN:PASSWORD", &format!("{login}:{password}"));
+        let named = |text: &str| text.replace("{{KEY}}", &format!("{{{{{key}}}}}")).replace("LOGIN", &login).replace("PASSWORD", &password);
         Some(WebRequest {
             method: test.method.into(),
             url: named(test.url),
@@ -178,9 +207,14 @@ impl Service {
         if ["invalidToken\":true", "API key is invalid", "\"invalid_api_key\""].iter().any(|refusal| text.contains(refusal)) {
             return judge(401);
         }
+        // Its test asks about something that doesn't exist, which it only says to a good key.
+        if self.name == "Higgsfield" && answer.status == 404 {
+            return judge(200);
+        }
         // Google says 400 to a wrong key, and Telegram 404 to a wrong address with the key in it.
         let refusals: &[u16] = match self.name {
-            "Google Gemini" | "Cloudflare" | "Linear" | "xAI" => &[400],
+            "Google Gemini" | "Cloudflare" | "Linear" | "xAI" | "Meta app" | "Bing Webmaster" => &[400],
+            "Paddle" | "Paddle sandbox" => &[403],
             "Telegram" => &[404],
             _ => &[],
         };
@@ -249,6 +283,8 @@ mod tests {
             assert_eq!(of_entry(&entry).unwrap().name, service.name);
         }
         assert!(recognize("0123456789abcdef", "SOMETHING_ELSE").is_none());
+        let webhook = [Field::new("PADDLE_WEBHOOK_SECRET", "0123456789abcdef0123", FieldKind::Secret)];
+        assert!(named("Paddle").unwrap().test_for(&webhook).is_none());
     }
 
     /// Needs the network: `cargo test -p akv-core fake_key -- --ignored --nocapture`
