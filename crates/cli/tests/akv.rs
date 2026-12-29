@@ -5,7 +5,7 @@ use std::{
     path::Path,
     process::{Command, Output, Stdio},
     sync::{Arc, mpsc::channel},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use akv_core::{
@@ -127,7 +127,7 @@ fn stopping_akv_stops_the_command() {
     std::thread::sleep(Duration::from_secs(1));
     // SAFETY: signals a child we own.
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
-    let start = Instant::now();
+    let start = std::time::Instant::now();
     assert_eq!(child.wait().unwrap().code(), Some(128 + 15));
     assert!(start.elapsed() < Duration::from_secs(5));
 }
@@ -194,8 +194,9 @@ fn speaks_mcp() {
 fn turns_other_programs_away() {
     let app = app(tool());
     let mut stream = ipc::connect(&paths::endpoint(app.folder.path())).unwrap();
-    let op = Op::Run { entries: vec!["Open".into()], references: vec![], command: vec!["x".into()], directory: String::new() };
-    let _ = ipc::write(&mut stream, &Call { op, wait: 0 });
+    let op = Op::Run { entries: vec!["Open".into()], references: vec![], command: vec!["x".into()], directory: "/far".repeat(300_000) };
+    // Large enough that both sides would wait for each other if the app didn't read it.
+    ipc::write(&mut stream, &Call { op, wait: 0 }).unwrap();
     let reply: Reply = ipc::read(&mut stream).unwrap();
     assert!(reply.values.is_none() && reply.error.unwrap().contains("Only the akv tool"));
 }

@@ -29,7 +29,8 @@ fn lost(_: std::io::Error) -> Error {
 
 pub fn write<T: Serialize>(stream: &mut Stream, message: &T) -> Result<()> {
     let body = serde_json::to_vec(message).expect("plain data");
-    stream.write_all(&(body.len() as u32).to_be_bytes()).and_then(|_| stream.write_all(&body)).and_then(|_| stream.flush()).map_err(lost)
+    // No flush: on Windows it waits until the other side has read everything, and both could wait forever.
+    stream.write_all(&(body.len() as u32).to_be_bytes()).and_then(|_| stream.write_all(&body)).map_err(lost)
 }
 
 pub fn read<T: DeserializeOwned>(stream: &mut Stream) -> Result<T> {
@@ -94,12 +95,13 @@ fn listen(endpoint: &Path) -> std::io::Result<impl Fn() -> std::io::Result<Strea
 fn answer(mut stream: Stream, hub: &Hub, verifier: &Verifier) {
     #[cfg(unix)]
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    // Read before turning anyone away, or they could still be writing and miss the reason.
+    let Ok(call) = read::<Call>(&mut stream) else { return };
     if !verifier.accepts(&stream) {
         let error = "Only the akv tool that came with the running Agent Key Vault app can connect. If the app was just updated, quit and reopen it.";
         let _ = write(&mut stream, &Reply { error: Some(error.into()), ..Default::default() });
         return;
     }
-    let Ok(call) = read::<Call>(&mut stream) else { return };
     let agent = agent_name(&stream);
     let reply = hub.handle(call, &agent, &|| is_connected(&stream));
     let _ = write(&mut stream, &reply);
