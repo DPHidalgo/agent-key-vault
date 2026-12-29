@@ -29,6 +29,7 @@ export function fromNow(time) {
   const [unit, size] = [['day', 86400], ['hour', 3600], ['minute', 60]].find(([, size]) => Math.abs(seconds) >= size) ?? [];
   return unit ? relative.format(Math.round(seconds / size), unit) : seconds > 0 ? 'in a moment' : 'just now';
 }
+export const clock = (time) => new Date(time).toLocaleTimeString([], { timeStyle: 'short' });
 export const day = (time) => new Date(time).toLocaleDateString('en', { day: 'numeric', month: 'short', year: 'numeric' });
 
 // Calling the app
@@ -192,7 +193,8 @@ export function valueInput(kind, value = '', props = {}) {
   return { input, show, setKind, set };
 }
 
-export function dialog(title, body, label, action, { danger = false, wide = false } = {}) {
+/** Without `cancel` it only has one button, for something that's already done. */
+export function dialog(title, body, label, action, { danger = false, wide = false, cancel = 'Cancel' } = {}) {
   const problem = h('p', { class: 'problem', role: 'alert', hidden: true });
   const submit = h('button', { type: 'submit', class: danger ? 'danger' : 'primary' }, label);
   let edited = false;
@@ -219,7 +221,7 @@ export function dialog(title, body, label, action, { danger = false, wide = fals
     } finally {
       submit.disabled = false;
     }
-  } }, h('div', { class: 'body' }, h('h2', {}, title), body, problem), h('menu', {}, h('button', { type: 'button', onclick: () => box.close() }, 'Cancel'), submit)));
+  } }, h('div', { class: 'body' }, h('h2', {}, title), body, problem), h('menu', {}, cancel && h('button', { type: 'button', onclick: () => box.close() }, cancel), submit)));
   document.body.append(box);
   box.showModal();
   return box;
@@ -233,6 +235,17 @@ const folds = new Map();
 export function fold(id, title, children, isOpen = false) {
   return h('details', { open: folds.get(id) ?? isOpen, ontoggle: (event) => event.target.open !== (folds.get(id) ?? isOpen) && folds.set(id, event.target.open) },
     h('summary', {}, title), children);
+}
+
+const whole = new Set();
+/** The first ones of a long list, until the person wants them all. */
+export function some(id, rows, most = 12) {
+  if (whole.has(id) || rows.length <= most + 2) return rows;
+  const more = button(`Show ${(rows.length - most).toLocaleString()} more`, () => {
+    whole.add(id);
+    more.replaceWith(...rows.slice(most));
+  }, { class: 'quiet' });
+  return [...rows.slice(0, most), more];
 }
 
 const drawn = new WeakMap();

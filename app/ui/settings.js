@@ -1,6 +1,7 @@
 import { above, accessEditor, PRESETS } from './access.js';
-import { button, call, choices, dialog, h, iconButton, newPassword, passwordInput, say, select, setting, toggle } from './dom.js';
+import { button, call, choices, day, dialog, h, iconButton, menuButton, newPassword, passwordInput, say, select, setting, toggle } from './dom.js';
 import { glyph } from './glyphs.js';
+import { discardSheet, makeSheet, newSheet, showSheet } from './sheet.js';
 
 const MINUTES = { 5: '5 minutes', 15: '15 minutes', 60: '1 hour', 480: '8 hours' };
 
@@ -60,6 +61,12 @@ const seconds = (value, never, action) => {
   return select([...options, ['0', never]], String(value), (next) => action(Number(next)));
 };
 
+const brakes = (value) => {
+  const options = [60, 120, 300].map((count) => [String(count), `Over ${count} uses a minute`]);
+  if (value && !options.some(([key]) => key === String(value))) options.unshift([String(value), `Over ${value} uses a minute`]);
+  return [...options, ['', 'Never']];
+};
+
 const tabs = {
   security(view) {
     const { settings, platform } = view;
@@ -74,12 +81,16 @@ const tabs = {
       h('div', { class: 'card' },
         toggle(platform === 'macos' ? 'Ask for Touch ID or the Mac’s password' : 'Ask for the main password', settings.confirm, (confirm) => save({ confirm }), 'Before you approve something, see a value or change what agents can do. Agents with free access aren’t interrupted.').row,
         setting('Lock when nobody uses it', 'Agents have to wait for you to unlock it again.', select([['', 'Never'], ...locks], String(settings.lockMinutes ?? ''), (minutes) => save({ lockMinutes: minutes ? Number(minutes) : null }))),
+        setting('Stop an agent out of control', 'Also if it suddenly goes through keys it never uses. It waits until you decide.',
+          select(brakes(settings.brake), String(settings.brake ?? ''), (most) => save({ brake: most ? Number(most) : null }))),
         toggle('Unlock by itself when the app starts', view.remembers, (on) => call('set_remembers', { on }), 'Keeps the key in this computer’s keychain, so agents keep working after a restart.').row,
         toggle('Open at login', view.opensAtLogin, (on) => call('set_opens_at_login', { on })).row),
       h('div', { class: 'card' },
         setting('Hide a value again after', null, seconds(settings.showSeconds, 'Leave it', (showSeconds) => save({ showSeconds }))),
         setting('Clear the clipboard after', null, seconds(settings.clipboardSeconds, 'Never', (clipboardSeconds) => save({ clipboardSeconds }))),
-        setting('Main password', 'Opens the app and the vaults linked to it.', button('Change…', changeMain))),
+        setting('Main password', 'Opens the app and the vaults linked to it.', button('Change…', changeMain)),
+        h('div', { class: 'setting' }, h('span', {}, 'Rescue sheet', h('small', {}, view.sheet ? `Made on ${day(view.sheet)}. It opens everything if you forget the main password.` : 'One page to print that opens everything if you forget the main password.')),
+          view.sheet ? [button('Print…', showSheet), menuButton('More', [['renew', 'Make a new one…', newSheet], ['trash', 'Discard it…', discardSheet, true]])] : button('Make it…', makeSheet))),
     ];
   },
 
@@ -129,7 +140,8 @@ const tabs = {
           setting('Keep at most', 'In records. Leave it empty for no limit.', number(settings.activity.records, (records) => activity({ records }))),
           setting('Keep for', 'In days. Leave it empty for no limit.', number(settings.activity.days, (days) => activity({ days }))))),
       h('section', {}, h('h2', {}, 'Credentials in plain text'),
-        h('div', { class: 'card' }, setting('Find the ones on this computer', 'In .env files, shell profiles and the settings of common tools.', button([glyph('scan'), 'Find…'], () => go({ name: 'find' }))))),
+        h('div', { class: 'card' }, setting('Find the ones on this computer', 'In .env files, shell profiles and the settings of common tools.', button([glyph('scan'), 'Find…'], () => go({ name: 'find' }))),
+          setting('Find copies of the ones in the vault', 'Also in the terminal’s history and the conversations of your agents.', button([glyph('guard'), 'Leak guard'], () => go({ name: 'guard' }))))),
     ];
   },
 };

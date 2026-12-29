@@ -10,6 +10,7 @@ const SETTLES_AFTER = 800;
 const SAYS_SO_FOR = 1300;
 const LASTS = [['once', 'Once', 'Allowed once'], ['hour', '1 hour', 'Allowed for 1 hour'], ['always', 'Always', 'Always allowed']];
 const REFUSED = 'Refused';
+const STILL_STOPPED = 'Still stopped';
 /** What each kind of use is called when there's little room, its drawing, and its name where there's no host. */
 const USES = {
   fetch: ['Read', 'globe'], send: ['Change', 'globe'], run: ['Command', 'terminal', 'Run a command'], code: ['Code', 'clock', 'Read the current code'], change: ['Edit', 'edit', 'Change the entry'], see: ['Shows it', 'show', 'See the values'], elsewhere: ['New place', 'globe'],
@@ -84,8 +85,12 @@ function goodbye() {
   if (leaving) return;
   const said = [...new Set([...rows.values()].filter(({ isMine }) => isMine).map(({ outcome }) => outcome))];
   if (!said.length) return close();
-  const isNo = said.length === 1 && said[0] === REFUSED;
-  show(['said'], () => [h('span', { class: isNo ? 'no' : '' }, glyph(isNo ? 'close' : 'check')), said.length === 1 ? said[0] : 'All answered']);
+  const isNo = said.length === 1 && [REFUSED, STILL_STOPPED].includes(said[0]);
+  leaveSaying(said.length === 1 ? said[0] : 'All answered', isNo);
+}
+
+function leaveSaying(text, isNo = false) {
+  show(['said'], () => [h('span', { class: isNo ? 'no' : '' }, glyph(isNo ? 'close' : 'check')), text]);
   leaving = setTimeout(close, SAYS_SO_FOR);
 }
 
@@ -121,7 +126,8 @@ const answerEach = (list, reply) => answer(async () => {
     ended(row, outcome);
   }
 });
-const refuse = (list) => answerEach(list, () => [REFUSED, { allow: false }]);
+const refuse = (list) => answerEach(list, ({ kind }) => [kind === 'brake' ? STILL_STOPPED : REFUSED, { allow: false }]);
+const letGoOn = (row) => answerEach([row], () => ['It goes on', { allow: true }]);
 const allow = (list) => answerEach(list, ({ entry }) => {
   // There's nowhere to keep a rule for something that doesn't exist yet.
   const [key, , outcome] = LASTS.find(([name]) => name === (entry ? lasts : 'once'));
@@ -180,7 +186,7 @@ function describe({ action, capabilities, newHost }) {
 
 const cards = {
   access(row) {
-    const { agent, icon: image, entry, entryName, vaultName, newHost, directory } = row.request;
+    const { agent, icon: image, entry, entryName, vaultName, newHost, directory, allowed } = row.request;
     const { drawing, tag, isRisky, title, text, warning } = describe(row.request);
     return [
       head(badge(image, entryName), `${agent} wants to use ${entryName}`, vaultName),
@@ -188,10 +194,17 @@ const cards = {
         h('pre', {}, text), directory && h('p', { class: 'path' }, `in ${directory}`)),
       newHost && hint(`${entryName} has never been sent there. Allow it only if you recognize it.`),
       warning && hint(warning),
+      allowed > 1 && !newHost && hint(`You’ve already allowed it ${allowed} times.`),
       entry && duration(),
       actions(button('Refuse', () => refuse([row])), button('Allow', () => allow([row]), { class: 'primary' })),
     ];
   },
+
+  brake: (row) => [
+    head(h('span', { class: 'icon large stopped' }, glyph('stop')), `${row.request.agent} is stopped`, 'It can’t use anything until you say so'),
+    h('div', { class: 'what' }, h('p', {}, row.request.reason)),
+    actions(button('Let it go on', () => letGoOn(row)), button('Keep it stopped', () => refuse([row]), { class: 'primary' })),
+  ],
 
   unlock: (row) => unlockCard([row], view.vaults.find(({ id }) => id === row.request.vault)),
 
@@ -262,6 +275,7 @@ function listCard() {
       const { name, image, line, isRisky, tag, drawing, step } = {
         access: () => ({ name: request.entryName, image: request.icon, ...describe(request) }),
         credentials: () => ({ name: request.request.entry.split('/').pop(), line: 'Needs you to fill it in', drawing: 'edit', step: 'Fill in' }),
+        brake: () => ({ name: request.agent, image: { color: '#ad3527' }, line: `Is stopped. ${request.reason}`, drawing: 'stop', step: 'See' }),
         unlock: () => ({ name: vault?.name ?? 'Agent Key Vault', image: vault?.icon, line: 'Is locked', drawing: 'open', step: 'Unlock' }),
       }[request.kind]();
       const open = async () => {
@@ -272,7 +286,7 @@ function listCard() {
       return h('li', { class: outcome ? 'answered' : '' }, icon(image, name, 'medium'),
         h('button', { type: 'button', class: 'about', title: 'See everything', disabled: Boolean(outcome), onclick: open }, h('strong', {}, name, isRisky && h('span', { class: 'tag risky' }, tag)), h('small', {}, line)),
         outcome ? h('span', { class: 'outcome' }, outcome) : [
-          iconButton('close', `Refuse ${name}`, () => refuse([row]), { class: 'round' }),
+          request.kind !== 'brake' && iconButton('close', `Refuse ${name}`, () => refuse([row]), { class: 'round' }),
           isUse ? iconButton('check', `Allow ${name}`, () => allow([row]), { class: 'round primary' }) : iconButton(drawing, `${step} ${name}`, open, { class: 'round primary' })]);
     })),
     allowed.length > 0 && duration(),
@@ -281,17 +295,28 @@ function listCard() {
   ];
 }
 
-const newsCard = () => [
-  head(emblem(), news[0].title, news[0].text),
-  actions(button('Open the app', async () => {
-    news = [];
-    await call('show_main');
-    draw();
-  }), button('OK', async () => {
+/** Something to read. A key in a `.env` file can move to the vault from here. */
+function newsCard() {
+  const [{ title, text, page, link }] = news;
+  const next = async () => {
     news = news.slice(1);
     draw();
-  }, { class: 'primary' })),
-];
+  };
+  const see = async () => {
+    await call('go', { page });
+    await next();
+  };
+  const move = async () => {
+    await call('clean_env', { path: link, vault: null });
+    news = news.slice(1);
+    if (news.length) draw();
+    else leaveSaying('Moved to the vault');
+  };
+  return [
+    h('header', {}, emblem(), h('div', {}, h('h2', {}, title), h('p', {}, text)), link && iconButton('close', 'Not now', next)),
+    link ? actions(button('See it', see), button('Move to the vault', move, { class: 'primary' })) : actions(button('See it', see), button('OK', next, { class: 'primary' })),
+  ];
+}
 
 let isBusy = false;
 let isStale = false;

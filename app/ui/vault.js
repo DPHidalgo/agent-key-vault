@@ -4,6 +4,7 @@ import { above, accessEditor, saveVaultAccess } from './access.js';
 import { ask, button, call, dialog, h, icon, iconPicker, labeled, menuButton, newPassword, passwordInput, plural, say, select, setting, toggle } from './dom.js';
 import { edit } from './editor.js';
 import { glyph } from './glyphs.js';
+import { rescue } from './sheet.js';
 
 const OTHER = 'other';
 
@@ -51,7 +52,8 @@ export function unlockForm(vault, autofocus = true, ...others) {
     } finally {
       submit.disabled = false;
     }
-  } }, password.row, link.row, h('div', { class: 'row' }, submit, others));
+  } }, password.row, link.row, h('div', { class: 'row' }, submit, others),
+    vault.canRescue && button('I forgot its password…', () => rescue(vault), { class: 'link forgot' }));
 }
 
 function rename(vault) {

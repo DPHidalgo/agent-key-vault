@@ -94,11 +94,22 @@ const cards = {
       request.directory && h('p', { class: 'path' }, request.directory),
       newHost && h('p', { class: 'banner' }, h('strong', {}, newHost), ' isn’t on the list of this entry. Refuse if you don’t recognize it.'),
       capabilities.map((key) => h('p', { class: 'hint' }, `${CAPABILITIES[key][0]}: ${CAPABILITIES[key][1]}`)),
+      request.allowed > 1 && !newHost && h('p', { class: 'hint' }, `You’ve already allowed it ${request.allowed} times.`),
       message,
       h('menu', {}, lasts, scope, refuse(request, message), button('Allow', () => call('answer', {
         request: request.id,
         answer: { allow: true, lasts: lasts.value, whole_vault: lasts.value !== 'once' && scope.value === 'vault', message: message.value },
       }), { class: 'primary' })),
+    ];
+  },
+
+  brake(request) {
+    const answer = (allow) => () => call('answer', { request: request.id, answer: { allow } });
+    return [
+      h('h2', {}, h('strong', {}, request.agent), ' is stopped'),
+      h('p', {}, `${request.reason} Is that right?`),
+      h('p', { class: 'hint' }, 'If you let it go on, this doesn’t stop it again for an hour. It still needs the same permissions.'),
+      h('menu', {}, button('Let it go on', answer(true)), button('Keep it stopped', answer(false), { class: 'primary' })),
     ];
   },
 

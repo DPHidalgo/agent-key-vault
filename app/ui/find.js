@@ -34,7 +34,7 @@ export function findPage(view, redraw) {
   if (isLooking) return [header, h('div', { class: 'empty' }, h('span', { class: 'spinner' }), h('p', {}, 'Looking, and asking each service whether its keys still work…'))];
   if (!search) {
     return [h('div', { class: 'empty' }, h('span', { class: 'tile' }, glyph('scan')), h('h1', {}, 'Bring in the keys you already have'),
-      h('p', {}, 'Finds the ones that are in plain text on this computer: .env files, shell profiles, ~/.config and the settings of common tools. Each one is only sent to its own service, to see if it still works. You choose what to save, and your files stay as they are.'),
+      h('p', {}, 'Finds the ones that are in plain text on this computer: .env files, shell profiles, ~/.config and the settings of common tools. Each one is only sent to its own service, to see if it still works. You choose what to save, and your files don’t change.'),
       h('div', { class: 'row' }, button([glyph('scan'), 'Search this computer'], () => look(), { class: 'primary' }), button('Only a folder…', lookInFolder)))];
   }
 
@@ -43,7 +43,7 @@ export function findPage(view, redraw) {
     const count = chosen.size;
     search.outcomes = await call('save_found', { vault: target.value, chosen: [...chosen] });
     chosen = new Set();
-    say(`Saved ${plural(count, 'entry', 'entries')}. The original files are still there, in plain text.`);
+    say(`Saved ${plural(count, 'entry', 'entries')}. The files still have them in plain text: the leak guard can put links in the .env ones.`);
     redraw();
   }, { class: 'primary' });
   const update = () => {
@@ -67,7 +67,7 @@ export function findPage(view, redraw) {
     search.ranOutOfTime && h('p', { class: 'banner' }, 'There were too many files, so it stopped early. Search the folder with your projects instead.'),
     search.outcomes.length ? h('div', { class: 'card' }, search.outcomes.map(row)) : h('p', { class: 'hint' }, 'There’s nothing in plain text there.'),
     search.skipped.length > 0 && h('p', { class: 'hint' }, `Not searched: ${search.skipped.join(', ')}. Choose “A folder…” to include them.`),
-    search.outcomes.length > 0 && h('footer', { class: 'bar' }, h('span', { class: 'hint' }, 'Once your agents use the vault, change the values in your files for links: NAME=akv://Entry/NAME'), vaults.length > 1 && target, save),
+    search.outcomes.length > 0 && h('footer', { class: 'bar' }, h('span', { class: 'hint' }, 'Your files don’t change. Later, the leak guard can put links in the .env ones.'), vaults.length > 1 && target, save),
   ];
 }
 

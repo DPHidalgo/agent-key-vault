@@ -2,6 +2,7 @@
 
 import { above, accessEditor } from './access.js';
 import { ask, button, call, day, fold, fromNow, h, icon, iconButton, menuButton, plural, say } from './dom.js';
+import { canChange, changeKey } from './change.js';
 import { edit } from './editor.js';
 import { glyph, ring } from './glyphs.js';
 
@@ -32,6 +33,7 @@ export function entryPage(view, vault, entry, go) {
     go({ ...view.page, entry: null });
   });
   const isOneRow = entry.scopes.columns.length === 1;
+  const old = view.suggestions.find((suggestion) => suggestion.kind === 'revoke' && suggestion.entry === entry.id);
   return [
     h('header', { class: 'title' }, icon(entry.icon, entry.name, 'large'),
       h('div', {}, h('h1', {}, entry.name), h('p', {}, button(vault.name, () => go({ name: 'vault', vault: vault.id }), { class: 'link' }), entry.service && entry.service !== entry.name && ` · ${entry.service}`)),
@@ -41,6 +43,7 @@ export function entryPage(view, vault, entry, go) {
       }, { title: 'Checks that it still works, with a harmless request to its own service' }),
       button([glyph('edit'), 'Edit'], () => edit(view, vault, entry)),
       menuButton('More', [
+        canChange(entry) && ['key', 'Change the key…', () => changeKey(vault, entry)],
         entry.renew && ['renew', 'Get a new token now', async () => {
           await call('renew_entry', target);
           say('It has a new token.');
@@ -51,6 +54,8 @@ export function entryPage(view, vault, entry, go) {
       entry.deleteExpired && entry.expires > 0 && h('span', { class: 'chip plain' }, glyph('trash'), 'Then it’s deleted'),
       entry.renew && h('span', { class: 'chip plain' }, glyph('renew'), 'Renews itself')),
     entry.description && h('p', { class: 'description' }, entry.description),
+    old && h('div', { class: 'banner row' }, h('span', {}, `The key it had until ${fromNow(old.since)} may still work.`),
+      old.url && button('Revoke it…', () => call('open_link', { url: old.url })), button('It’s revoked', () => call('dismiss', { id: old.id }))),
 
     entry.fields.length ? h('div', { class: 'card' }, entry.fields.map((field) => fieldRow(view, vault, entry, field)))
       : h('p', { class: 'hint' }, 'Nothing here yet. An agent can ask you for its values, or add them with Edit.'),
@@ -144,7 +149,7 @@ function codeRow(view, vault, entry, field) {
 function usage(vault, entry) {
   const encoded = (text) => text.replace(/[%\s"'#]/g, encodeURIComponent);
   return fold(`usage-${entry.id}`, 'Use it from a script or a .env file', [
-    h('p', { class: 'hint' }, 'These links are safe to commit. Run your command with ', h('code', {}, 'akv run --env-file .env -- npm start'), '.'),
+    h('p', { class: 'hint' }, 'These links are safe to commit, and they go on working if you change the key or the name. Run your command with ', h('code', {}, 'akv run --env-file .env -- npm start'), '.'),
     h('div', { class: 'card' }, entry.fields.map(({ name }) => {
       const line = `${name}=akv://${encoded(vault.name)}/${encoded(entry.name)}/${name}`;
       return h('div', { class: 'field' }, h('code', { class: 'long' }, line), iconButton('copy', `Copy the link to ${name}`, () => call('copy_text', { text: line })));

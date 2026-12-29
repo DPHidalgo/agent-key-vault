@@ -1,17 +1,21 @@
 import { activityPage } from './activity.js';
-import { ask, button, call, h, icon, iconButton, labeled, menuButton, newPassword, place, plural, say, toggle } from './dom.js';
+import { ask, button, call, clock, h, icon, iconButton, labeled, menuButton, newPassword, place, plural, say, toggle } from './dom.js';
 import { edit } from './editor.js';
 import { entryPage, needsAttention, statusOf } from './entry.js';
 import { findPage } from './find.js';
 import { emblem, glyph } from './glyphs.js';
+import { exposed, guardPage } from './guard.js';
+import { nightDialog } from './night.js';
 import { mainUnlockForm, requestList } from './requests.js';
 import { settingsPage } from './settings.js';
+import { rescue } from './sheet.js';
+import { suggestionsPage } from './suggestions.js';
 import { folderPicker, newVault, openExisting, vaultPage } from './vault.js';
 
 const isRequestsWindow = location.hash === '#requests';
 let view;
 /** `entry` is the one that's open, in the pages that have a list. */
-let page = { name: location.search === '?requests' ? 'requests' : 'all' };
+let page = { name: 'all' };
 let search = '';
 /** Goes up when something that isn't in the view may be different. */
 let version = 0;
@@ -25,6 +29,13 @@ const handle = () => h('div', { class: 'handle', 'data-tauri-drag-region': '' })
 function go(next) {
   page = next;
   return refresh();
+}
+
+/** Where a notification or the menu of the icon leads. */
+async function goFromOutside(name) {
+  if (name !== 'night') return go({ name });
+  await refresh();
+  if (view.phase === 'open' && !document.querySelector('dialog')) nightDialog(view);
 }
 
 const redraw = () => {
@@ -60,27 +71,30 @@ function draw() {
   }
   if (view.phase !== 'open') {
     document.body.className = `closed${os}`;
-    return view.phase === 'new' ? place(document.body, ['new', view.suggestedFolders], welcome) : place(document.body, ['locked'], locked);
+    return view.phase === 'new' ? place(document.body, ['new', view.suggestedFolders], welcome) : place(document.body, ['locked', view.canRescue], locked);
   }
   settlePage();
   const hasList = page.name === 'vault' || page.name in LISTS;
   const isEmpty = hasList && !everything().length && page.name !== 'vault';
   document.body.className = `open${hasList && !isEmpty ? ' listed' : ''}${os}`;
   place(document.body, ['open'], () => [sidebar, list, pane]);
-  const { requests, ...rest } = view;
+  // Each part only looks at what it shows. The rest can change while someone is about to click.
+  const { requests, guard, suggestions, night, ...rest } = view;
   const { entry: _, ...where } = page;
-  place(sidebar, ['sidebar', rest, requests.length, where], drawSidebar);
+  place(sidebar, ['sidebar', rest, night, [requests.length, suggestions.length, exposed(guard)], where], drawSidebar);
   if (hasList) place(list, [`list-${page.name}-${page.vault}`, rest, page, search], drawList);
   const parts = { all: overview, codes: overview, attention: overview, vault: overview,
     find: () => findPage(view, redraw), settings: () => settingsPage(view, redraw, go), activity: () => activityPage(redraw),
+    guard: () => guardPage(view, redraw, go), suggestions: () => suggestionsPage(view, go),
     requests: () => [h('header', { class: 'title' }, h('div', {}, h('h1', {}, 'Requests'))), requestList(view)] };
-  const key = { activity: [version], requests: [requests.map(({ id }) => id)] }[page.name] ?? [rest, version];
+  const key = { activity: [version], requests: [requests.map(({ id }) => id)], suggestions: [suggestions],
+    guard: [{ ...guard, looking: Boolean(guard.looking) }, rest, version] }[page.name] ?? [rest, version, suggestions.filter(({ kind }) => kind === 'revoke')];
   place(pane, [`${page.name}-${page.vault}-${page.entry}`, ...key], () => [handle(), ...[parts[page.name]()].flat()]);
 }
 
 /** Moves somewhere sensible if what was open is gone. */
 function settlePage() {
-  if (page.name === 'requests' && !view.requests.length) page = { name: 'all' };
+  if (['requests', 'suggestions'].includes(page.name) && !view[page.name].length) page = { name: 'all' };
   if (page.name === 'vault' && !view.vaults.some(({ id }) => id === page.vault)) page = { name: 'all' };
   if (page.name === 'attention' && !everything().some(({ entry }) => LISTS.attention[2](entry))) page = { name: 'all', entry: page.entry };
   if (page.entry && !everything().some(({ entry }) => entry.id === page.entry)) page = { ...page, entry: null };
@@ -117,6 +131,8 @@ function newEntry() {
 function drawSidebar() {
   const item = (target, ...content) => h('button', { type: 'button', class: 'item', id: `go-${target.vault ?? target.name}`,
     'aria-current': target.name === page.name && target.vault === page.vault ? 'page' : undefined, onclick: () => go(target) }, content);
+  const leaks = exposed(view.guard);
+  const { night } = view;
   const lists = Object.entries(LISTS).map(([name, [label, drawing, isIn]]) => {
     const count = everything().filter(({ entry }) => isIn(entry)).length;
     return (name === 'all' || count > 0) && item({ name }, glyph(drawing), h('span', {}, label), h('span', { class: name === 'attention' ? 'count warn' : 'count' }, count));
@@ -124,14 +140,18 @@ function drawSidebar() {
   return [
     handle(),
     view.requests.length > 0 && h('div', { class: 'waiting' }, item({ name: 'requests' }, glyph('bell'), h('span', {}, `${plural(view.requests.length, 'request')} waiting`))),
+    night && h('button', { type: 'button', class: 'item night', id: 'go-night', onclick: () => nightDialog(view) }, glyph('moon'), h('span', {}, `Until ${clock(night.until)}`), h('span', { class: 'count', title: 'Used, and the most it allows' }, `${night.used} / ${night.choice.most}`)),
     view.vaults.length > 0 && lists,
+    view.suggestions.length > 0 && item({ name: 'suggestions' }, glyph('bulb'), h('span', {}, 'Suggestions'), h('span', { class: 'count' }, view.suggestions.length)),
     h('div', { class: 'heading' }, h('h2', {}, 'Vaults'), menuButton('Add a vault', [['plus', 'New vault…', () => newVault(view, go)], ['folder', 'Open an existing one…', () => openExisting(view)]])),
     h('div', { class: 'vaults' }, view.vaults.map((vault) => item({ name: 'vault', vault: vault.id }, icon(vault.icon, vault.name), h('span', {}, vault.name),
       vault.isOpen ? h('span', { class: 'count' }, vault.entries.length) : h('span', { class: 'count', title: 'Locked' }, glyph('lock'))))),
     item({ name: 'find' }, glyph('scan'), h('span', {}, 'Find credentials')),
+    item({ name: 'guard' }, glyph('guard'), h('span', {}, 'Leak guard'), leaks > 0 && h('span', { class: 'count warn', title: 'Files with keys in plain text' }, leaks.toLocaleString())),
     item({ name: 'activity' }, glyph('pulse'), h('span', {}, 'Activity')),
     item({ name: 'settings' }, glyph('sliders'), h('span', {}, 'Settings')),
-    h('footer', {}, toggle(view.paused ? 'Agents paused' : 'Agents allowed', !view.paused, (on) => call('set_paused', { paused: !on })).row,
+    h('footer', {}, toggle(view.paused ? 'Agents paused' : 'Agents on', !view.paused, (on) => call('set_paused', { paused: !on })).row,
+      !night && iconButton('moon', 'Night mode…', () => nightDialog(view)),
       iconButton('lock', 'Lock', () => call('lock'))),
   ];
 }
@@ -190,12 +210,14 @@ function welcome() {
     } finally {
       submit.disabled = false;
     }
-  } }, h('header', {}, emblem(), h('h1', {}, 'Agent Key Vault'), h('p', {}, 'Your agents use your credentials without seeing them. Choose the password that opens the app. If you forget it, nobody can recover it.')),
+  } }, h('header', {}, emblem(), h('h1', {}, 'Agent Key Vault'), h('p', {}, 'Your agents use your credentials without seeing them. Choose the password that opens the app. Nobody can reset it for you, so once you’re in, print a rescue sheet.')),
     password.rows, h('div', { class: 'card' }, create.row), vault, submit)];
 }
 
 const locked = () => [handle(), h('div', { class: 'gate' }, h('header', {}, emblem(), h('h1', {}, 'Agent Key Vault'), h('p', {}, 'Unlock it once. Agents can use your credentials until you lock it or restart.')), mainUnlockForm(),
-  button('I forgot it…', () => ask('Start over on this computer?', 'You’ll choose a new main password. Your vaults stay where they are, and each one still opens with its own password.', 'Start over', () => call('reset')), { class: 'link' }))];
+  button('I forgot it…', () => (view.canRescue ? rescue(null, startOver) : startOver()), { class: 'link' }))];
+
+const startOver = () => ask('Start over on this computer?', 'You’ll choose a new main password. Your vaults stay where they are, and each one still opens with its own password.', 'Start over', () => call('reset'));
 
 addEventListener('keydown', (event) => {
   if (!(event.metaKey || event.ctrlKey) || view?.phase !== 'open' || isRequestsWindow || document.querySelector('dialog')) return;
@@ -227,5 +249,7 @@ window.__TAURI__.event.listen('changed', () => {
   if (page.name === 'activity') version += 1;
   update();
 });
-window.__TAURI__.event.listen('go', ({ payload }) => go({ name: payload }));
-update();
+window.__TAURI__.event.listen('go', ({ payload }) => goFromOutside(payload));
+const first = location.search.slice(1);
+if (['requests', 'attention', 'suggestions', 'guard', 'night'].includes(first)) goFromOutside(first).catch(say);
+else update();
