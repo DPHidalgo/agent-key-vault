@@ -267,6 +267,7 @@ fn speaks_mcp() {
         r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"update_entry","arguments":{"entry":"Open","description":"For reports","scopes":{"Customers":["Read"]},"expires":"30d"}}}"#,
         r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"describe_entry","arguments":{"entry":"Careful"}}}"#,
         r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"get_code","arguments":{"entry":"Open","field":"API_KEY"}}}"#,
+        r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"check_leaks","arguments":{"paths":[]}}}"#,
     ];
     let mut child = app.command(&["mcp"]).stdin(Stdio::piped()).spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
@@ -278,15 +279,92 @@ fn speaks_mcp() {
     let (_, text) = finish(child.wait_with_output().unwrap());
     let replies: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let reply = |id: u64| replies.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no reply {id}: {text}"));
-    assert_eq!(replies.len(), 8);
-    assert_eq!(reply(2)["result"]["tools"].as_array().unwrap().len(), 11);
+    assert_eq!(replies.len(), 9);
+    assert_eq!(reply(2)["result"]["tools"].as_array().unwrap().len(), 13);
     assert!(reply(3)["result"]["content"][0]["text"].as_str().unwrap().contains("Careful"));
     assert!(reply(4)["result"]["content"][0]["text"].as_str().unwrap().contains("Saved NEW"));
     assert_eq!(reply(5)["result"]["isError"], true);
     assert!(reply(6)["result"]["content"][0]["text"].as_str().unwrap().contains("Changed “Open”"), "{text}");
     assert!(reply(7)["result"]["content"][0]["text"].as_str().unwrap().contains("Main/Careful"));
     assert_eq!(reply(8)["result"]["isError"], true);
+    assert_eq!(reply(9)["result"]["isError"], true);
     assert!(!text.contains(SECRET));
+}
+
+#[test]
+fn finds_copies_and_cleans_env_files() {
+    let app = app(tool());
+    let shop = app.folder.path().join("shop");
+    std::fs::create_dir(&shop).unwrap();
+    std::fs::write(shop.join("deploy.sh"), format!("echo\ncurl {SECRET}\n")).unwrap();
+    std::fs::write(shop.join(".env"), format!("PORT=3000\nKEY={SECRET}\n")).unwrap();
+    let path = shop.to_str().unwrap();
+    let (code, text) = app.akv(&["leaks", path]);
+    assert!(code == 1 && text.contains("deploy.sh:2  API_KEY of Main/") && text.contains(".env:2") && text.contains("akv clean"), "{text}");
+    assert!(!text.contains(SECRET), "{text}");
+    let (_, json) = app.akv(&["leaks", path, "--json"]);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&json).unwrap().as_array().unwrap().len(), 2, "{json}");
+    let here = finish(app.command(&["leaks"]).current_dir(&shop).output().unwrap());
+    assert!(here.0 == 1 && here.1.contains("deploy.sh"), "{}", here.1);
+    assert!(app.akv(&["leaks", "/no/such/folder"]).1.contains("There's no"));
+
+    let env = shop.join(".env");
+    let (code, text) = app.akv(&["clean", env.to_str().unwrap(), "--wait", "0"]);
+    if code == 3 {
+        let Some(request) = app.hub.view().requests.pop() else { panic!("{text}") };
+        let yes = serde_json::from_value(serde_json::json!({ "allow": true })).unwrap();
+        app.hub.answer(&request.id, yes).unwrap();
+        let (code, text) = app.akv(&["clean", env.to_str().unwrap()]);
+        assert!(code == 0 && text.contains("KEY moved to Main/"), "{text}");
+    } else {
+        assert!(code == 0 && text.contains("KEY moved to Main/"), "{text}");
+    }
+    let text = std::fs::read_to_string(&env).unwrap();
+    assert!(text.starts_with("PORT=3000\nKEY=akv://Main/") && !text.contains(SECRET), "{text}");
+    let env = env.to_str().unwrap();
+    assert!(app.akv(&["clean", env]).1.contains("no keys in plain text"));
+}
+
+#[test]
+fn stops_a_commit_with_a_key_in_it() {
+    let app = app(tool());
+    let shop = app.folder.path().join("shop");
+    std::fs::create_dir_all(&shop).unwrap();
+    std::fs::create_dir_all(app.folder.path().join("user")).unwrap();
+    let git = |arguments: &[&str]| {
+        let mut git = Command::new("git");
+        let who = ["-c", "user.name=Sam", "-c", "user.email=sam@example.com"];
+        git.args(who).args(arguments).current_dir(&shop).env("AKV_HOME", app.folder.path());
+        git.env("GIT_CONFIG_GLOBAL", app.folder.path().join("user/.gitconfig")).env("GIT_CONFIG_NOSYSTEM", "1");
+        finish(git.output().unwrap())
+    };
+    git(&["init", "-q"]);
+    std::fs::write(shop.join("config.js"), format!("// keys\nconst key = '{SECRET}'\n")).unwrap();
+    git(&["add", "."]);
+    let staged = finish(app.command(&["leaks", "--staged"]).current_dir(&shop).output().unwrap());
+    assert!(staged.0 == 1 && staged.1.contains("config.js:2  API_KEY of Main/"), "{}", staged.1);
+
+    let (code, text) = app.akv(&["hook", "on"]);
+    if text.contains("needs git") {
+        eprintln!("Git is too old for the rest of this test.");
+        return;
+    }
+    assert_eq!(code, 0, "{text}");
+    let (code, text) = git(&["commit", "-m", "One"]);
+    assert!(code != 0 && text.contains("stopped this commit") && text.contains("config.js:2") && !text.contains(SECRET), "{text}");
+    app.hub.lock();
+    let (code, text) = git(&["commit", "-m", "One"]);
+    assert!(code == 0 && text.contains("nobody checked"), "{text}");
+    app.hub.unlock(PASSWORD).unwrap();
+    // Only what's new matters.
+    std::fs::write(shop.join("config.js"), format!("// keys\nconst key = '{SECRET}'\nconst port = 3000\n")).unwrap();
+    let (code, text) = git(&["commit", "-am", "Two"]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(app.akv(&["hook", "off"]).0, 0);
+    std::fs::write(shop.join("again.js"), SECRET).unwrap();
+    git(&["add", "."]);
+    let (code, text) = git(&["commit", "-m", "Three"]);
+    assert_eq!(code, 0, "{text}");
 }
 
 #[test]

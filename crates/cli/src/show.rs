@@ -1,9 +1,10 @@
 //! What agents read about entries. Never values.
 
 use akv_core::{
+    leaks::Place,
     model::{Capability, Decision, FieldKind, Verdict},
     now,
-    proto::{FieldSummary, Outcome, Reply, Summary},
+    proto::{FieldSummary, Outcome, Reply, Sighting, Summary},
     when,
 };
 
@@ -147,4 +148,24 @@ pub fn outcomes(outcomes: &[Outcome]) -> String {
     }
     let count = |verdict| outcomes.iter().filter(|o| o.verdict == verdict).count();
     text + &format!("{} work, {} refused, {} can't be checked.\n", count(Verdict::Works), count(Verdict::Fails), count(Verdict::Unsure))
+}
+
+pub fn leaks(found: &[Sighting]) -> String {
+    if found.is_empty() {
+        return "None of the vault's keys are in plain text there.\n".into();
+    }
+    let mut text = String::new();
+    for leak in found {
+        let place = if leak.line > 0 { format!("{}:{}", leak.path.display(), leak.line) } else { leak.path.display().to_string() };
+        let what = if leak.entry.is_empty() { "a key of an entry you can't use".into() } else { format!("{} of {}", leak.field, leak.entry) };
+        let times = if leak.count > 1 { format!(", {} times", leak.count) } else { String::new() };
+        text += &format!("  {place}  {what}{}{times}\n", if leak.is_old { ", the old value" } else { "" });
+    }
+    if found.iter().any(|l| l.place == Place::Env) {
+        text += "In a .env file, `akv clean FILE` swaps the keys for links.\n";
+    }
+    if found.iter().any(|l| matches!(l.place, Place::History | Place::Conversation)) {
+        text += "The user can cross out the ones in histories and conversations from the app.\n";
+    }
+    text
 }

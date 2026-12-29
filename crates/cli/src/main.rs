@@ -13,7 +13,7 @@ use std::{
 };
 
 use akv_core::{
-    Error, Result, bail, ipc,
+    Error, Result, bail, git, ipc,
     model::{FieldKind, Scopes, Verdict},
     otp::Otp,
     paths,
@@ -69,12 +69,22 @@ SAVE
       and checks them with their own services. Shows names and places, never values.
       --save keeps the ones that still work. --save-all also keeps the ones that can't be checked.
 
+  akv clean FILE [--vault VAULT]
+      Moves the keys of a .env file to the vault and leaves links in their place. The user can undo it.
+
 CHECK
   akv test [ENTRY]... [--json]
       Checks that entries still work. All of them, if you name none.
 
   akv renew ENTRY
       Gets a new temporary token now. It also happens by itself when the old one is about to expire.
+
+  akv leaks [PATH]... [--staged] [--json]
+      Looks for copies of the vault's own keys in plain text, here if you name no path. Shows places, never
+      values. --staged looks at what the next commit adds. Exits with 1 if there are any.
+
+  akv hook on|off
+      Checks every commit on this computer, and stops the ones with a key in them. Needs git 2.54.
 
   akv wait ID
       Waits for an earlier request. Run it in the background to be told when it's answered.
@@ -124,6 +134,9 @@ fn main() -> ExitCode {
             print!("{}", ask(Op::Get { entry, field }, wait)?.values.unwrap_or_default()[0].value);
             Ok(0)
         }),
+        "leaks" => leaks(rest, wait),
+        "clean" => clean(rest, wait),
+        "hook" => rest.exactly("akv hook on|off").and_then(|[state]| hook(&state)),
         "mcp" => {
             mcp::serve();
             Ok(0)
@@ -330,6 +343,112 @@ fn scan(mut arguments: Arguments, wait: u64) -> Result<u8> {
     }
     report_outcomes(&reply.outcomes.unwrap_or_default(), json);
     eprint!("{notes}");
+    Ok(0)
+}
+
+/// Looks for copies of the vault's keys in these folders, which need whole paths because the app has its own folder.
+pub fn leaks_op(paths: Vec<String>) -> Result<Op> {
+    let whole = |path: &String| {
+        // Windows adds a prefix that nobody would recognize.
+        let found = if cfg!(windows) { std::path::absolute(path).and_then(|p| p.metadata().map(|_| p)) } else { std::fs::canonicalize(path) };
+        found.map_err(|_| Error(format!("There's no {path}.")))
+    };
+    Ok(Op::Leaks { paths: paths.iter().map(whole).collect::<Result<_>>()?, pieces: vec![], is_commit: false })
+}
+
+fn leaks(mut arguments: Arguments, wait: u64) -> Result<u8> {
+    if arguments.take("--commit") {
+        return Ok(check_commit());
+    }
+    let (json, staged) = (arguments.take("--json"), arguments.take("--staged"));
+    let mut paths = arguments.rest()?;
+    let op = if staged {
+        let (pieces, is_cut) = git::staged()?;
+        if is_cut {
+            eprintln!("akv: there's too much in this commit, so only the first part was checked.");
+        }
+        if pieces.is_empty() {
+            println!("{}", if json { "[]" } else { "Nothing is staged." });
+            return Ok(0);
+        }
+        Op::Leaks { paths: vec![], pieces, is_commit: false }
+    } else {
+        if paths.is_empty() {
+            paths.push(".".into());
+        }
+        leaks_op(paths)?
+    };
+    let reply = ask(op, wait)?;
+    let found = reply.leaks.unwrap_or_default();
+    if json {
+        println!("{}", serde_json::json!(found));
+    } else {
+        print!("{}", show::leaks(&found));
+    }
+    if let Some(message) = reply.message {
+        eprintln!("akv: {message}");
+    }
+    Ok(u8::from(!found.is_empty()))
+}
+
+/// What git runs before a commit. Whatever goes wrong, the only thing that stops one is a key.
+fn check_commit() -> u8 {
+    const LONGEST: Duration = Duration::from_secs(10);
+    let Ok((pieces, _)) = git::staged() else { return 0 };
+    if pieces.is_empty() {
+        return 0;
+    }
+    let (sender, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let reply = ipc::connect(&paths::endpoint(&paths::home())).ok().and_then(|mut stream| {
+            ipc::write(&mut stream, &Call { op: Op::Leaks { paths: vec![], pieces, is_commit: true }, wait: 0 }).ok()?;
+            ipc::read::<Reply>(&mut stream).ok()?.leaks
+        });
+        let _ = sender.send(reply);
+    });
+    match answer.recv_timeout(LONGEST).ok().flatten() {
+        None => eprintln!("Agent Key Vault is closed or locked, so nobody checked if this commit has a key in it."),
+        Some(found) if found.is_empty() => {}
+        Some(found) => {
+            eprint!("Agent Key Vault stopped this commit, because it has a key in it.\n{}", show::leaks(&found));
+            eprintln!("If it's fine, commit with --no-verify.");
+            return 1;
+        }
+    }
+    0
+}
+
+fn clean(mut arguments: Arguments, wait: u64) -> Result<u8> {
+    let (mut file, mut vault) = (None, None);
+    while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            "--vault" => vault = Some(arguments.value("--vault")?),
+            option if option.starts_with('-') => bail!("Unknown option {option}."),
+            _ if file.is_none() => file = Some(argument),
+            _ => bail!("Name one file at a time."),
+        }
+    }
+    message(&ask(clean_op(&file.ok_or_else(|| Error("Usage: akv clean FILE [--vault VAULT]".into()))?, vault)?, wait)?)
+}
+
+pub fn clean_op(file: &str, vault: Option<String>) -> Result<Op> {
+    let path = std::path::absolute(file).map_err(|e| Error(format!("Couldn't find {file}: {e}")))?;
+    Ok(Op::Clean { path, vault })
+}
+
+fn hook(state: &str) -> Result<u8> {
+    let tool = std::env::current_exe()?.canonicalize()?;
+    match state {
+        "on" => {
+            git::set_hook(&tool, true)?;
+            println!("Every commit on this computer is checked now. Turn it off with `akv hook off`.");
+        }
+        "off" => {
+            git::set_hook(&tool, false)?;
+            println!("Commits aren't checked any more.");
+        }
+        _ => bail!("Usage: akv hook on|off"),
+    }
     Ok(0)
 }
 

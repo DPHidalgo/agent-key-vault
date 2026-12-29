@@ -16,7 +16,7 @@ use akv_core::{
 };
 use serde_json::{Value, json};
 
-use crate::{call, code_op, find, look, show};
+use crate::{call, clean_op, code_op, find, leaks_op, look, show};
 
 /// Agents usually give up on a tool after a minute.
 const WAIT: u64 = 50;
@@ -71,6 +71,8 @@ fn instructions() -> String {
          - For command line tools that need a key, run in your shell: '{tool}' run -e ENTRY -- COMMAND\n\
          - In .env files, write links instead of values: API_KEY=akv://Entry/FIELD, and run with '{tool}' run --env-file .env -- COMMAND\n\
          - If the user asks you to save the keys on this computer, call scan_credentials with save \"working\". It finds them, checks which still work and saves those, without showing them to you. Don't read the files yourself. Don't change or delete the originals unless the user asks.\n\
+         - Never commit or publish a file with a key in it. check_leaks says if a folder has any of the vault's.\n\
+         - If the user wants the keys out of a .env file, clean_env_file moves them to the vault and leaves links.\n\
          - If you learn something about an entry that would help next time, save it with update_entry.\n\
          - If a tool says the user hasn't answered yet, call wait_for_user with the ID, or run '{tool}' wait ID in the background and go on with other work.\n\
          - Never try to print, copy or work around a value."
@@ -187,6 +189,22 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true }
         },
         {
+            "name": "check_leaks",
+            "description": "Look for copies of the vault's own keys in plain text in some folders or files. It knows the exact values, so it doesn't guess. You get the places, never the values.",
+            "inputSchema": { "type": "object", "properties": { "paths": texts("Absolute paths of folders or files") }, "required": ["paths"] },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        },
+        {
+            "name": "clean_env_file",
+            "description": "Move the keys of a .env file to the vault and leave akv:// links in their place. Only if the user wants it, because programs then need akv run --env-file. The user can undo it in the app.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "path": text("Absolute path of the .env file"), "vault": text("The vault to save new keys in") },
+                "required": ["path"]
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }
+        },
+        {
             "name": "update_entry",
             "description": "Describe an entry so it's easier to find and use, or create one without values. Anything you leave out stays the same.",
             "inputSchema": {
@@ -268,6 +286,8 @@ fn use_tool(name: &str, arguments: &Value) -> Result<String> {
         },
         "get_code" => code_op(text("entry"), text("field"), WAIT)?,
         "test_credentials" => Op::Test { entries: list("entries") },
+        "check_leaks" => leaks_op(list("paths"))?,
+        "clean_env_file" => clean_op(&text("path"), Some(text("vault")).filter(|v| !v.is_empty()))?,
         "renew_token" => Op::Renew { entry: text("entry") },
         "update_entry" => Op::Edit { entry: text("entry"), changes: Box::new(changes(arguments)?) },
         _ => return Err(Error("There's no such tool.".into())),
@@ -301,6 +321,9 @@ fn answer(reply: Reply, note: &str) -> String {
     }
     if let Some(outcomes) = &reply.outcomes {
         return show::outcomes(outcomes) + note;
+    }
+    if let Some(leaks) = &reply.leaks {
+        return show::leaks(leaks) + reply.message.as_deref().unwrap_or_default();
     }
     if let Some(values) = &reply.values {
         return format!("{}\n{}", values[0].value, reply.message.unwrap_or_default());
