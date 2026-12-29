@@ -1,3 +1,5 @@
+mod care;
+
 use std::{
     io::{Read, Write},
     net::TcpListener,
@@ -68,6 +70,10 @@ impl App {
     fn entry(&self, name: &str) -> Entry {
         let id = self.hub.view().vaults.iter().flat_map(|v| &v.entries).find(|e| e.entry.name == name).expect("no such entry").entry.id.clone();
         self.hub.reveal(&self.vault, &id).unwrap()
+    }
+
+    fn notices(&self) -> Vec<String> {
+        self.events.try_iter().filter_map(|e| if let Event::Notice(notice) = e { Some(notice.title) } else { None }).collect()
     }
 
     fn outcomes(&self) -> Vec<String> {
@@ -183,7 +189,8 @@ fn new_names_dont_cancel_what_waits() {
     rename("Work");
     app.hub.answer(&request.id, answer(true, Lasts::Once, false)).unwrap();
     assert!(call.join().unwrap().message.unwrap().contains("Changed “C”"));
-    assert!(app.run("Personal/B", 0).error.unwrap().contains("Vaults: Work."));
+    assert!(app.run("Personal/B", 0).pending.is_some(), "earlier names still work, because there may be links with them");
+    assert!(app.run("Nope/B", 0).error.unwrap().contains("Vaults: Work."));
 }
 
 #[test]
@@ -588,7 +595,7 @@ fn checks_that_entries_still_work() {
     app.add("Broken", |e| e.test = test("/refuses"));
     app.events.try_iter().count();
     app.hub.test_due();
-    let notices: Vec<_> = app.events.try_iter().filter_map(|e| if let Event::Notice { title, .. } = e { Some(title) } else { None }).collect();
+    let notices = app.notices();
     assert_eq!(notices, ["Broken stopped working"], "only what just broke, and what was checked today isn't checked again");
 }
 
@@ -653,7 +660,7 @@ fn says_what_expires_and_deletes_it_if_told() {
     app.events.try_iter().count();
     app.hub.refresh();
     app.hub.refresh();
-    let notices: Vec<_> = app.events.try_iter().filter_map(|e| if let Event::Notice { title, .. } = e { Some(title) } else { None }).collect();
+    let notices = app.notices();
     assert_eq!(notices, ["Soon expires soon", "Over has expired", "Temporary expired and was deleted"]);
     let names: Vec<_> = app.hub.view().vaults[0].entries.iter().map(|e| e.entry.name.clone()).collect();
     assert_eq!(names, ["Later", "Over", "Soon"]);

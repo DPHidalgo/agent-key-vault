@@ -10,8 +10,8 @@ use std::{
 use akv_core::{
     Error, Result,
     activity::Record,
-    dotenv,
-    hub::{Answer, Hub, Settings, View, random_text},
+    dotenv, git,
+    hub::{Answer, Changed, Hub, NightChoice, Settings, Sheet, Users, View, random_text},
     model::{Access, Entry, Field, FieldKind, Icon, Tested},
     otp::Otp,
     proto::Outcome,
@@ -74,6 +74,27 @@ commands! {
     clear_activity() { hub => hub.clear_activity() }
     answer(request: String, answer: Answer) { hub => hub.answer(&request, answer) }
     fill(request: String, vault: String, entry: Entry, message: String) { hub => hub.fill(&request, &vault, entry, &message) }
+    look_for_leaks() { hub => hub.look_for_leaks(false) }
+    stop_looking() { hub => { hub.stop_looking(); Ok(()) } }
+    ignore_leak(entry: String, path: PathBuf) { hub => hub.ignore_leak(&entry, &path) }
+    mind_everything() { hub => hub.mind_everything() }
+    cross_out(paths: Vec<PathBuf>) -> usize { hub => hub.cross_out(&paths) }
+    clean_env(path: PathBuf, vault: Option<String>) -> Vec<String> { hub => hub.clean_env(&path, vault.as_deref()) }
+    undo_clean(path: PathBuf) { hub => hub.undo_clean(&path) }
+    leave_env(path: PathBuf) { hub => hub.leave_env(&path) }
+    set_commit_hook(on: bool) { _hub => git::set_hook(&crate::tool(), on) }
+    start_night(until: u64, choice: NightChoice) { hub => hub.start_night(until, choice) }
+    stop_night() { hub => hub.stop_night() }
+    resume(agent: String) { hub => hub.resume(&agent) }
+    dismiss(id: String) { hub => hub.dismiss(&id) }
+    always_allow(agent: String, vault: String, entry: String) { hub => hub.always_allow(&agent, &vault, &entry) }
+    make_sheet() -> Sheet { hub => hub.make_sheet() }
+    sheet() -> Sheet { hub => hub.sheet() }
+    cancel_sheet() { hub => hub.cancel_sheet() }
+    rescue(code: String, password: String) { hub => hub.rescue(&code, &password) }
+    rescue_vault(vault: String, code: String, password: String) { hub => hub.rescue_vault(&vault, &code, &password) }
+    change_key(vault: String, entry: String, fields: Vec<Field>, anyway: bool) -> Changed { hub => hub.change_key(&vault, &entry, &fields, anyway) }
+    users_of_old(entry: String) -> Users { hub => hub.users_of_old(&entry) }
 }
 
 /// Doesn't count as someone using the app, because the window asks again every time the code changes.
@@ -169,6 +190,7 @@ fn show_file(app: AppHandle, path: PathBuf) -> Reply {
 fn copy_field(hub: App<'_>, vault: String, entry: String, field: String) -> Reply {
     hub.touch();
     let field = plain(hub.reveal(&vault, &entry).and_then(|e| e.field(&field)?.usable()))?;
+    hub.used_by_person(&entry);
     plain(copy(field.value.clone()))?;
     let lasts = hub.settings().clipboard_seconds;
     if lasts == 0 {
@@ -284,9 +306,22 @@ fn show_main(app: AppHandle) {
     windows::show_main(&app);
 }
 
+/// Opens the main window on one of its pages.
 #[tauri::command]
-fn show_waiting(app: AppHandle) {
-    windows::show_page(&app, Some("requests"));
+fn go(app: AppHandle, page: String) {
+    windows::show_page(&app, ["requests", "attention", "suggestions", "guard"].into_iter().find(|p| *p == page));
+}
+
+/// Whether git checks every commit. It takes a moment, so it isn't part of [`view`].
+#[tauri::command(async)]
+fn commit_hook() -> git::Hook {
+    git::hook(&crate::tool())
+}
+
+/// The page has the rescue sheet on it. It goes straight to the system's own window for printing.
+#[tauri::command]
+fn print(window: tauri::WebviewWindow) -> Reply {
+    window.print().map_err(|e| e.to_string())
 }
 
 /// The notice says how big it is, and whether there's something to type in.
@@ -355,7 +390,30 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         connect_agent,
         install_tool,
         show_main,
-        show_waiting,
+        go,
+        print,
+        look_for_leaks,
+        stop_looking,
+        ignore_leak,
+        mind_everything,
+        cross_out,
+        clean_env,
+        undo_clean,
+        leave_env,
+        commit_hook,
+        set_commit_hook,
+        start_night,
+        stop_night,
+        resume,
+        dismiss,
+        always_allow,
+        make_sheet,
+        sheet,
+        cancel_sheet,
+        rescue,
+        rescue_vault,
+        change_key,
+        users_of_old,
         #[cfg(target_os = "macos")]
         fit_notice,
         #[cfg(target_os = "macos")]

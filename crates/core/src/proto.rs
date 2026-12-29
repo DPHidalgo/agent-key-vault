@@ -1,10 +1,11 @@
 //! What the `akv` tool and the app say to each other.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    leaks::Place,
     model::{Capability, Decision, Field, FieldKind, Renew, Scopes, Tested, Verdict, WebRequest},
     scan::Found,
 };
@@ -76,6 +77,21 @@ pub enum Op {
         found: Vec<Found>,
         save: Save,
     },
+    /// Looks for copies of the values in plain text: in folders, or in text that isn't in a file yet.
+    Leaks {
+        #[serde(default)]
+        paths: Vec<PathBuf>,
+        #[serde(default)]
+        pieces: Vec<Piece>,
+        /// Someone is waiting for a commit, so it never waits for the person or asks them to unlock.
+        #[serde(default)]
+        is_commit: bool,
+    },
+    /// Moves the keys of a `.env` file to the vault and leaves links in their place.
+    Clean {
+        path: PathBuf,
+        vault: Option<String>,
+    },
     /// Asks the person to fill something in.
     Request(CredentialRequest),
     /// Waits for an earlier request to be answered.
@@ -94,6 +110,32 @@ pub enum Save {
     Working,
     /// Those, and the ones that can't be checked.
     Unrefused,
+}
+
+/// Some lines together, and where they are.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Piece {
+    pub path: String,
+    pub line: u64,
+    pub text: String,
+}
+
+/// A copy of a value in plain text.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Sighting {
+    /// `Vault/Entry`, or empty if the agent can't use it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub entry: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub field: String,
+    pub path: PathBuf,
+    /// The first one, or 0 in files without lines.
+    pub line: u64,
+    pub count: u32,
+    pub place: Place,
+    /// The value was replaced, and may still have to be revoked.
+    #[serde(default)]
+    pub is_old: bool,
 }
 
 /// Anything missing stays as it is.
@@ -220,6 +262,8 @@ pub struct Reply {
     pub http: Option<HttpAnswer>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcomes: Option<Vec<Outcome>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leaks: Option<Vec<Sighting>>,
 }
 
 /// What agents are told about an entry. Never includes values.

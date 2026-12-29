@@ -130,7 +130,7 @@ const allow = (list) => answerEach(list, ({ entry }) => {
 
 // Pieces
 
-const openApp = () => call('show_waiting').then(close);
+const openApp = () => call('go', { page: 'requests' }).then(close);
 const goBack = async () => {
   chosen = null;
   draw();

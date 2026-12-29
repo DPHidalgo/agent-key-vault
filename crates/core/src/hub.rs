@@ -2,14 +2,20 @@
 //!
 //! Agents come in through [`Hub::handle`]. The app calls the other methods and shows [`Hub::view`].
 
+mod advice;
 mod agents;
+mod brake;
+mod change;
 mod found;
+mod guard;
+mod night;
+mod rescue;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
-    sync::{Condvar, Mutex, MutexGuard, mpsc::Sender},
+    sync::{Arc, Condvar, Mutex, MutexGuard, atomic::Ordering, mpsc::Sender},
     time::Duration,
 };
 
@@ -21,16 +27,22 @@ use crate::{
     activity::{Limits, Log, Record},
     bail,
     crypto::{Key, LockedFile},
-    http,
+    http, leaks,
     model::{Access, Capability, Contents, Decision, Entry, Field, FieldKind, Icon, Tested, Verdict, WebRequest, field_name},
     new_id, now,
     otp::{Code, Otp},
-    paths::{Suggestion, suggested_folders},
+    paths::{self, suggested_folders},
     policy::{Rules, is_visible},
     proto::CredentialRequest,
     services,
     vault::{Vault, find_files, write_private},
 };
+
+pub use advice::Suggestion;
+pub use change::{Changed, Users};
+pub use guard::{Exposed, Linked, Loose};
+pub use night::{NightChoice, NightReport};
+pub use rescue::Sheet;
 
 const KEYRING: &str = "agent-key-vault-keyring";
 const MINUTE: u64 = 60 * 1000;
@@ -41,6 +53,10 @@ const REFUSAL_LASTS: u64 = MINUTE;
 const CONFIRMATION_LASTS: u64 = MINUTE;
 const LONGEST_WAIT: u64 = 60 * 60;
 const MOST_WAITING: usize = 50;
+/// How often what this computer remembers is written down, if it's different.
+const NOTES_EVERY: u64 = MINUTE / 2;
+/// Who the app itself is in Activity.
+const APP: &str = "Agent Key Vault";
 
 pub enum Event {
     /// Something the windows show is different.
@@ -50,7 +66,23 @@ pub enum Event {
     /// A request no longer needs an answer.
     Settled(String),
     /// Something worth knowing that needs no answer, such as a key that expires soon.
-    Notice { title: String, text: String },
+    Notice(Notice),
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Notice {
+    pub title: String,
+    pub text: String,
+    /// Where the app explains it.
+    pub page: &'static str,
+    /// A `.env` file whose keys can move to the vault with one click.
+    pub link: Option<PathBuf>,
+}
+
+impl Notice {
+    fn new(title: impl Into<String>, text: impl Into<String>, page: &'static str) -> Self {
+        Notice { title: title.into(), text: text.into(), page, link: None }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
@@ -88,6 +120,14 @@ pub struct Settings {
     pub clipboard_seconds: u32,
     /// How long a value stays on screen.
     pub show_seconds: u32,
+    /// Look for copies of the values in plain text every day.
+    pub guard: bool,
+    /// Say when a key appears in a `.env` file.
+    pub watch: bool,
+    /// Stop an agent that uses the vault more than this many times in a minute, or suddenly wants keys it never uses.
+    pub brake: Option<u32>,
+    /// What night mode was like the last time.
+    pub night: NightChoice,
 }
 
 impl Default for Settings {
@@ -104,6 +144,10 @@ impl Default for Settings {
             test_days: None,
             clipboard_seconds: 30,
             show_seconds: 30,
+            guard: true,
+            watch: true,
+            brake: Some(120),
+            night: NightChoice::default(),
         }
     }
 }
@@ -115,6 +159,27 @@ struct Keyring {
     settings: Settings,
     activity_key: String,
     vaults: BTreeMap<String, String>,
+    rescue: rescue::Kept,
+    notes: Notes,
+}
+
+/// What this computer remembers of how the vault is used. It never leaves it.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Notes {
+    /// When each agent last used each entry: entry, agent, time. The person is an agent without a name.
+    uses: BTreeMap<String, BTreeMap<String, u64>>,
+    /// When each entry was first seen here.
+    since: BTreeMap<String, u64>,
+    /// What the person has allowed again and again, by `agent/entry`.
+    allowed: BTreeMap<String, advice::Allowed>,
+    /// Suggestions they didn't want, and when they said so.
+    dismissed: BTreeMap<String, u64>,
+    guard: guard::Kept,
+    /// Entries with a new key whose old one should be revoked.
+    revoke: BTreeMap<String, change::Old>,
+    night: Option<night::Night>,
+    last_night: Option<NightReport>,
 }
 
 struct OpenKeyring {
@@ -159,6 +224,12 @@ pub enum RequestKind {
         directory: Option<String>,
         /// A host that isn't on the entry's list.
         new_host: Option<String>,
+        /// How many times the person has already allowed this agent to use this entry.
+        allowed: u32,
+    },
+    /// The app stopped the agent because it seems out of control.
+    Brake {
+        reason: String,
     },
     Credentials {
         request: CredentialRequest,
@@ -235,10 +306,20 @@ struct State {
     last_used: u64,
     /// Entries the person already heard about: ID, expiry and whether it had passed.
     warned: BTreeSet<(String, u64, bool)>,
+    paces: HashMap<String, brake::Pace>,
+    stopped: BTreeMap<String, brake::Stopped>,
+    /// The search for copies that's going on, if there is one.
+    looking: Option<Arc<leaks::Progress>>,
+    env_files: HashMap<PathBuf, guard::Seen>,
+    /// Whether there are notes to write down, and when they last were.
+    has_new_notes: bool,
+    notes_saved: u64,
 }
 
 pub struct Hub {
     home: PathBuf,
+    /// The person's own folder.
+    user: PathBuf,
     state: Mutex<State>,
     changed: Condvar,
     events: Mutex<Sender<Event>>,
@@ -266,6 +347,25 @@ impl State {
         self.keyring.as_mut().ok_or_else(|| Error("Agent Key Vault is locked.".into()))
     }
 
+    fn notes(&self) -> Option<&Notes> {
+        self.keyring.as_ref().map(|k| &k.contents.notes)
+    }
+
+    /// For changing them. They're written down a little later.
+    fn notes_mut(&mut self) -> Option<&mut Notes> {
+        self.has_new_notes = true;
+        self.keyring.as_mut().map(|k| &mut k.contents.notes)
+    }
+
+    /// Every entry of the open vaults, with its vault.
+    fn entries(&self) -> impl Iterator<Item = (&Vault, &Entry)> {
+        self.vaults.iter().flat_map(|v| v.open.iter().flat_map(move |o| o.contents.entries.iter().map(move |e| (v, e))))
+    }
+
+    fn entry(&self, id: &str) -> Option<(&Vault, &Entry)> {
+        self.entries().find(|(_, e)| e.id == id)
+    }
+
     fn settings(&self) -> Settings {
         self.keyring.as_ref().map(|k| k.contents.settings.clone()).unwrap_or_default()
     }
@@ -274,18 +374,29 @@ impl State {
     fn find(&self, name: &str, agent: &str) -> Result<Found> {
         let (vault_name, entry_name) = name.rsplit_once('/').map_or((None, name), |(v, e)| (Some(v.trim()), e));
         let entry_name = entry_name.trim();
-        let vaults: Vec<_> = self.vaults.iter().filter(|v| vault_name.is_none_or(|n| v.name().eq_ignore_ascii_case(n))).collect();
+        let mut vaults: Vec<_> = self.vaults.iter().filter(|v| vault_name.is_none_or(|n| v.name().eq_ignore_ascii_case(n))).collect();
+        if let (Some(name), true) = (vault_name, vaults.is_empty()) {
+            let was = |v: &&Vault| v.open.as_ref().is_some_and(|o| o.contents.former.iter().any(|f| f.eq_ignore_ascii_case(name)));
+            vaults.extend(self.vaults.iter().filter(was));
+        }
         if let (Some(name), true) = (vault_name, vaults.is_empty()) {
             let names: Vec<_> = self.vaults.iter().map(|v| v.name()).collect();
             bail!("There's no vault named “{name}”. Vaults: {}.", names.join(", "));
         }
-        let mut found = Vec::new();
-        for vault in &vaults {
-            if let Some(open) = &vault.open {
-                found.extend(open.contents.entries.iter().filter(|e| e.name.eq_ignore_ascii_case(entry_name)).map(|e| (vault, &open.contents, e)));
+        let named = |is_it: &dyn Fn(&Entry) -> bool| {
+            let mut found = Vec::new();
+            for vault in &vaults {
+                if let Some(open) = &vault.open {
+                    found.extend(open.contents.entries.iter().filter(|e| is_it(e)).map(|e| (*vault, &open.contents, e)));
+                }
             }
+            found.retain(|(_, contents, entry)| self.is_visible(contents, entry, agent));
+            found
+        };
+        let mut found = named(&|e| e.name.eq_ignore_ascii_case(entry_name));
+        if found.is_empty() {
+            found = named(&|e| e.former.iter().any(|f| f.eq_ignore_ascii_case(entry_name)));
         }
-        found.retain(|(_, contents, entry)| self.is_visible(contents, entry, agent));
         match found[..] {
             [(vault, _, entry)] => Ok(Found::Entry { vault: vault.file.id.clone(), entry: Box::new(entry.clone()) }),
             [] => {
@@ -383,8 +494,21 @@ impl Hub {
             paused: false,
             last_used: now(),
             warned: BTreeSet::new(),
+            paces: HashMap::new(),
+            stopped: BTreeMap::new(),
+            looking: None,
+            env_files: HashMap::new(),
+            has_new_notes: false,
+            notes_saved: now(),
         };
-        let hub = Hub { home: home.into(), state: Mutex::new(state), changed: Condvar::new(), events: Mutex::new(events), renewing: Mutex::new(()) };
+        let hub = Hub {
+            home: home.into(),
+            user: paths::user_of(home),
+            state: Mutex::new(state),
+            changed: Condvar::new(),
+            events: Mutex::new(events),
+            renewing: Mutex::new(()),
+        };
         hub.refresh();
         Ok(hub)
     }
@@ -399,6 +523,17 @@ impl Hub {
 
     fn emit(&self, event: Event) {
         let _ = self.events.lock().unwrap_or_else(|p| p.into_inner()).send(event);
+    }
+
+    /// Something to read. At night it can wait until the morning.
+    fn tell(&self, state: &mut State, notice: Notice) {
+        if state.is_quiet()
+            && let Some(night) = state.notes_mut().and_then(|n| n.night.as_mut())
+        {
+            night.news.push(notice.title);
+            return;
+        }
+        self.emit(Event::Notice(notice));
     }
 
     /// Wakes waiting agents and redraws the windows.
@@ -431,14 +566,20 @@ impl Hub {
         state.grants.retain(|g| g.until > time);
         state.refusals.retain(|(_, until, _)| *until > time);
         let notices = self.check_expiry(&mut state);
-        let is_idle = state.keyring.is_some() && state.settings().lock_minutes.is_some_and(|m| state.last_used + m as u64 * MINUTE < time);
+        let has_news = !notices.is_empty() || self.end_night_in_time(&mut state);
+        for (title, text) in notices {
+            self.tell(&mut state, Notice::new(title, text, "attention"));
+        }
+        state.note_new_entries();
+        if state.has_new_notes && state.notes_saved + NOTES_EVERY < time && state.keyring.is_some() {
+            let _ = self.save_keyring(&mut state);
+        }
+        // Whoever leaves agents working at night doesn't want to find them locked out in the morning.
+        let is_idle =
+            state.keyring.is_some() && state.night().is_none() && state.settings().lock_minutes.is_some_and(|m| state.last_used + m as u64 * MINUTE < time);
         drop(state);
         for request in &expired {
             self.emit(Event::Settled(request.id.clone()));
-        }
-        let has_news = !notices.is_empty();
-        for (title, text) in notices {
-            self.emit(Event::Notice { title, text });
         }
         if is_idle {
             self.lock();
@@ -513,7 +654,7 @@ impl Hub {
                 })
             });
             if result.is_ok() {
-                state.record("Agent Key Vault", &vault, &name, "Deleted because it expired", "Deleted");
+                state.record(APP, &vault, &name, "Deleted because it expired", "Deleted");
                 deleted.push(name);
             }
         }
@@ -543,6 +684,7 @@ impl Hub {
         let keyring = state.keyring()?;
         keyring.file.write(&keyring.key, &keyring.contents);
         write_private(&self.home.join("keyring.json"), &keyring.file.to_bytes())?;
+        (state.has_new_notes, state.notes_saved) = (false, now());
         state.locked_keyring = state.keyring.as_ref().map(|k| k.file.clone());
         Ok(())
     }
@@ -589,6 +731,7 @@ impl Hub {
             Self::open_linked(keyring.as_ref(), vault);
         }
         self.rescan(&mut state);
+        self.cover(&mut state);
         let settled = Self::settle_unlocks(&mut state);
         drop(state);
         self.after_unlock(settled);
@@ -620,7 +763,15 @@ impl Hub {
     /// Forgets every key.
     pub fn lock(&self) {
         let mut state = self.lock_state();
+        self.end_night(&mut state);
+        if state.has_new_notes && state.keyring.is_some() {
+            let _ = self.save_keyring(&mut state);
+        }
+        if let Some(looking) = state.looking.take() {
+            looking.stop.store(true, Ordering::Relaxed);
+        }
         state.keyring = None;
+        state.env_files.clear();
         state.grants.clear();
         state.confirmed_until = 0;
         for vault in &mut state.vaults {
@@ -651,6 +802,7 @@ impl Hub {
             self.save_keyring(&mut state)?;
         }
         self.rescan(&mut state);
+        self.cover(&mut state);
         let settled = Self::settle_unlocks(&mut state);
         drop(state);
         self.after_unlock(settled);
@@ -752,6 +904,7 @@ impl Hub {
             self.save_config(&state)?;
         }
         self.rescan(&mut state);
+        self.cover(&mut state);
         drop(state);
         self.announce();
         Ok(id)
@@ -783,7 +936,7 @@ impl Hub {
             bail!("Another vault is already named “{name}”.");
         }
         state.vault(id)?.change(&self.backups(), |contents| {
-            contents.name = name;
+            contents.rename(&name);
             contents.icon = icon;
             contents.access = access;
             contents.agents = agents;
@@ -963,7 +1116,7 @@ impl Hub {
             Ok(fields)
         });
         let outcome = if result.is_ok() { "Renewed" } else { "Failed" };
-        self.lock_state().record("Agent Key Vault", vault, &entry.name, "Got a new temporary token", outcome);
+        self.lock_state().record(APP, vault, &entry.name, "Got a new temporary token", outcome);
         let fields = result.map_err(|e| Error(format!("Couldn't renew “{}”: {}", entry.name, e.0.trim_start_matches("The request failed: "))))?;
         self.keep(vault, &entry.id, &fields)?;
         self.entry(vault, &entry.id)
@@ -1039,7 +1192,8 @@ impl Hub {
             .map(|(_, (_, entry))| entry.name.clone())
             .collect();
         if !broken.is_empty() {
-            self.emit(Event::Notice { title: format!("{} stopped working", broken.join(", ")), text: "Its service doesn't accept it any more.".into() });
+            let title = format!("{} stopped working", broken.join(", "));
+            self.tell(&mut self.lock_state(), Notice::new(title, "Its service doesn't accept it any more.", "attention"));
         }
     }
 
@@ -1049,6 +1203,7 @@ impl Hub {
         let mut state = self.lock_state();
         state.needs_confirmation()?;
         settings.request_minutes = settings.request_minutes.clamp(1, 24 * 60);
+        settings.brake = settings.brake.map(|most| most.max(10));
         let keyring = state.keyring()?;
         keyring.log.trim(settings.activity)?;
         keyring.contents.settings = settings;
@@ -1103,8 +1258,9 @@ impl Hub {
             if !request.digest.is_empty() {
                 state.refusals.push((request.digest.clone(), now() + REFUSAL_LASTS, message.clone()));
             }
-            if let RequestKind::Access { vault, entry_name, action, .. } = &request.kind {
+            if let RequestKind::Access { vault, entry, entry_name, action, .. } = &request.kind {
                 state.record(&request.agent, vault, entry_name, action, "Refused");
+                state.forget_allowed(&request.agent, entry.as_deref());
             }
             if let RequestKind::Credentials { request: wanted, .. } = &request.kind {
                 state.record(&request.agent, "", &wanted.entry, "Asked for it to be filled in", "Refused");
@@ -1112,11 +1268,22 @@ impl Hub {
             self.settle(state, id, RequestState::Refused, message);
             return Ok(());
         }
+        if let RequestKind::Brake { .. } = &request.kind {
+            state.needs_confirmation()?;
+            state.let_go_on(&request.agent);
+            self.settle(state, id, RequestState::Approved, format!("The user says to go on.{note}"));
+            return Ok(());
+        }
         let RequestKind::Access { vault, entry, capabilities, new_host, .. } = &request.kind else {
             bail!("Fill it in instead.");
         };
         state.needs_confirmation()?;
         let agent = request.agent.clone();
+        if answer.lasts == Lasts::Always || answer.whole_vault {
+            state.forget_allowed(&agent, entry.as_deref());
+        } else if new_host.is_none() {
+            state.note_allowed(&agent, entry.as_deref(), capabilities);
+        }
         if answer.lasts == Lasts::Always {
             state.vault(vault)?.change(&self.backups(), |contents| {
                 let position = contents.entries.iter().position(|e| Some(&e.id) == entry.as_ref());
@@ -1202,6 +1369,7 @@ impl Hub {
                 icon: contents.map_or(&vault.file.icon, |c| &c.icon).clone(),
                 is_open: contents.is_some(),
                 is_linked: linked(&vault.file.id),
+                can_rescue: vault.file.can_be_rescued(),
                 paths: vault.paths.clone(),
                 problem: vault.problem.clone(),
                 access: contents.map(|c| c.access.clone()).unwrap_or_default(),
@@ -1229,6 +1397,11 @@ impl Hub {
             suggested_folders: suggested_folders(&self.home),
             agents,
             home: self.home.clone(),
+            night: state.night().cloned(),
+            suggestions: self.suggestions(&state),
+            guard: state.guard_view(&self.user),
+            sheet: state.keyring.as_ref().map_or(0, |k| k.contents.rescue.made),
+            can_rescue: state.locked_keyring.as_ref().is_some_and(|f| f.can_be_rescued()),
         }
     }
 }
@@ -1242,9 +1415,15 @@ pub struct View {
     pub requests: Vec<Request>,
     pub settings: Settings,
     pub folders: Vec<PathBuf>,
-    pub suggested_folders: Vec<Suggestion>,
+    pub suggested_folders: Vec<paths::Suggestion>,
     pub agents: Vec<String>,
     pub home: PathBuf,
+    pub night: Option<night::Night>,
+    pub suggestions: Vec<Suggestion>,
+    pub guard: guard::GuardView,
+    /// When this computer's rescue sheet was made, or 0.
+    pub sheet: u64,
+    pub can_rescue: bool,
 }
 
 #[derive(Serialize)]
@@ -1255,6 +1434,8 @@ pub struct VaultView {
     pub icon: Icon,
     pub is_open: bool,
     pub is_linked: bool,
+    /// The code of a rescue sheet opens it.
+    pub can_rescue: bool,
     pub paths: Vec<PathBuf>,
     pub problem: Option<String>,
     pub access: Access,
@@ -1271,6 +1452,8 @@ pub struct EntryView {
     pub can_test: bool,
     /// The service it's for, if it's a known one.
     pub service: Option<&'static str>,
+    /// Where the person makes a new key and revokes the old one, if it's known.
+    pub keys_page: String,
     /// One-time codes that change when they're used instead of with time, so they mustn't be read just to show them.
     pub counters: Vec<String>,
 }
@@ -1283,6 +1466,7 @@ impl EntryView {
             entry: without_values(entry),
             can_test: test_of(entry).is_some(),
             service: service.map(|s| s.name),
+            keys_page: change::page_of(entry),
             counters: entry.fields.iter().filter(is_counter).map(|f| f.name.clone()).collect(),
         }
     }

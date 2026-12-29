@@ -1,0 +1,207 @@
+//! Suggestions: what would save the person clicks, or keys nobody needs. Nothing happens unless they say so.
+
+use super::*;
+
+/// How many times in a row they allow something before the app offers to stop asking.
+const ENOUGH: u32 = 5;
+const UNUSED: u64 = 90 * 24 * 60 * MINUTE;
+
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(default)]
+pub(super) struct Allowed {
+    capabilities: BTreeSet<Capability>,
+    count: u32,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(tag = "kind", rename_all = "lowercase", rename_all_fields = "camelCase")]
+pub enum Suggestion {
+    /// The brake stopped this agent.
+    Stopped {
+        id: String,
+        agent: String,
+        reason: String,
+        since: u64,
+    },
+    Night {
+        id: String,
+        report: NightReport,
+    },
+    /// Keys in `.env` files.
+    Loose {
+        id: String,
+        files: Vec<guard::Loose>,
+    },
+    /// An old key that still has to be revoked.
+    Revoke {
+        id: String,
+        vault: String,
+        entry: String,
+        name: String,
+        since: u64,
+        url: String,
+    },
+    /// Something the person always allows.
+    Allow {
+        id: String,
+        agent: String,
+        vault: String,
+        entry: String,
+        name: String,
+        capabilities: Vec<Capability>,
+        count: u32,
+    },
+    Unused {
+        id: String,
+        vault: String,
+        entry: String,
+        name: String,
+        since: u64,
+    },
+    /// There's no rescue sheet yet.
+    Sheet {
+        id: String,
+    },
+}
+
+fn key(agent: &str, entry: &str) -> String {
+    format!("{agent}/{entry}")
+}
+
+impl State {
+    pub(super) fn allowed(&self, agent: &str, entry: &str) -> u32 {
+        self.notes().and_then(|n| n.allowed.get(&key(agent, entry))).map_or(0, |a| a.count)
+    }
+
+    pub(super) fn note_allowed(&mut self, agent: &str, entry: Option<&str>, capabilities: &[Capability]) {
+        if let (Some(entry), Some(notes)) = (entry, self.notes_mut()) {
+            let allowed = notes.allowed.entry(key(agent, entry)).or_default();
+            allowed.capabilities.extend(capabilities);
+            allowed.count += 1;
+        }
+    }
+
+    pub(super) fn forget_allowed(&mut self, agent: &str, entry: Option<&str>) {
+        if let (Some(entry), Some(notes)) = (entry, self.notes_mut()) {
+            notes.allowed.remove(&key(agent, entry));
+        }
+    }
+
+    /// An empty `agent` is the person.
+    pub(super) fn note_use(&mut self, agent: &str, entry: &str) {
+        if let Some(notes) = self.notes_mut() {
+            notes.uses.entry(entry.into()).or_default().insert(agent.into(), now());
+        }
+    }
+
+    /// Remembers since when each entry is here, and forgets the ones that are gone.
+    pub(super) fn note_new_entries(&mut self) {
+        let ids: BTreeSet<_> = self.entries().map(|(_, e)| e.id.clone()).collect();
+        let Some(notes) = self.notes() else { return };
+        let new: Vec<_> = ids.iter().filter(|id| !notes.since.contains_key(*id)).cloned().collect();
+        // An entry in a vault that's locked just now isn't gone.
+        let is_whole = self.vaults.iter().all(|v| v.open.is_some());
+        let has_gone = is_whole && notes.since.keys().any(|id| !ids.contains(id));
+        if new.is_empty() && !has_gone {
+            return;
+        }
+        let notes = self.notes_mut().expect("checked above");
+        notes.since.extend(new.into_iter().map(|id| (id, now())));
+        if has_gone {
+            notes.since.retain(|id, _| ids.contains(id));
+            notes.uses.retain(|id, _| ids.contains(id));
+            notes.revoke.retain(|id, _| ids.contains(id));
+            notes.allowed.retain(|key, _| key.rsplit('/').next().is_some_and(|id| ids.contains(id)));
+        }
+    }
+}
+
+impl Hub {
+    pub(super) fn suggestions(&self, state: &State) -> Vec<Suggestion> {
+        let Some(notes) = state.notes() else { return vec![] };
+        let mut found: Vec<Suggestion> = state
+            .stopped
+            .iter()
+            .map(|(agent, s)| Suggestion::Stopped { id: format!("stopped:{agent}"), agent: agent.clone(), reason: s.reason.clone(), since: s.since })
+            .collect();
+        found.extend(notes.last_night.iter().map(|report| Suggestion::Night { id: "night".into(), report: report.clone() }));
+        let files = state.loose(&self.user);
+        if !files.is_empty() {
+            found.push(Suggestion::Loose { id: "loose".into(), files });
+        }
+        for (entry, old) in &notes.revoke {
+            if let Some((vault, e)) = state.entry(entry) {
+                let (id, vault, name) = (format!("revoke:{entry}"), vault.file.id.clone(), e.name.clone());
+                found.push(Suggestion::Revoke { id, vault, entry: entry.clone(), name, since: old.since, url: change::page_of(e) });
+            }
+        }
+        let was_dismissed = |id: &str| notes.dismissed.get(id).copied().unwrap_or_default();
+        for (key, allowed) in notes.allowed.iter().filter(|(_, a)| a.count >= ENOUGH) {
+            let Some((agent, entry)) = key.rsplit_once('/') else { continue };
+            let Some((vault, e)) = state.entry(entry) else { continue };
+            let Ok(contents) = state.contents(&vault.file.id) else { continue };
+            // The person may have changed the permission by hand since.
+            let asks: Vec<_> = allowed.capabilities.iter().copied().filter(|c| state.decide(contents, e, agent, *c) == Decision::Ask).collect();
+            let id = format!("allow:{key}");
+            if !asks.is_empty() && was_dismissed(&id) == 0 {
+                let (agent, vault, name) = (agent.to_string(), vault.file.id.clone(), e.name.clone());
+                found.push(Suggestion::Allow { id, agent, vault, entry: entry.into(), name, capabilities: asks, count: allowed.count });
+            }
+        }
+        for (vault, entry) in state.entries() {
+            let id = format!("unused:{}", entry.id);
+            let last = notes.uses.get(&entry.id).and_then(|agents| agents.values().max()).copied().unwrap_or_default();
+            let since = last.max(notes.since.get(&entry.id).copied().unwrap_or(u64::MAX - UNUSED));
+            if since.max(was_dismissed(&id)) + UNUSED < now() {
+                found.push(Suggestion::Unused { id, vault: vault.file.id.clone(), entry: entry.id.clone(), name: entry.name.clone(), since });
+            }
+        }
+        let has_sheet = state.keyring.as_ref().is_some_and(|k| k.contents.rescue.made > 0);
+        if !has_sheet && state.entries().next().is_some() && was_dismissed("sheet") == 0 {
+            found.push(Suggestion::Sheet { id: "sheet".into() });
+        }
+        found
+    }
+
+    /// “No, thanks”. Some come back after a long time.
+    pub fn dismiss(&self, id: &str) -> Result<()> {
+        let mut state = self.lock_state();
+        state.keyring()?;
+        if id == "loose" {
+            state.leave_loose(None);
+        }
+        let notes = state.notes_mut().expect("it's open");
+        match id.split_once(':') {
+            _ if id == "night" => notes.last_night = None,
+            Some(("revoke", entry)) => _ = notes.revoke.remove(entry),
+            _ if id == "loose" => {}
+            _ => _ = notes.dismissed.insert(id.into(), now()),
+        }
+        self.save_keyring(&mut state)?;
+        drop(state);
+        self.announce();
+        Ok(())
+    }
+
+    /// Stops asking about what the person always allows.
+    pub fn always_allow(&self, agent: &str, vault: &str, entry: &str) -> Result<()> {
+        let mut state = self.lock_state();
+        state.needs_confirmation()?;
+        let allowed = state.notes().and_then(|n| n.allowed.get(&key(agent, entry)).cloned()).unwrap_or_default();
+        state.vault(vault)?.change(&self.backups(), |contents| {
+            let mut changed = contents.entries.iter().find(|e| e.id == entry).cloned().ok_or_else(|| Error("The entry was deleted.".into()))?;
+            changed.agents.entry(agent.into()).or_default().extend(allowed.capabilities.iter().map(|c| (*c, Decision::Always)));
+            contents.put(changed)
+        })?;
+        state.forget_allowed(agent, Some(entry));
+        self.save_keyring(&mut state)?;
+        drop(state);
+        self.announce();
+        Ok(())
+    }
+
+    /// The person copied a value or a code, which counts as using it.
+    pub fn used_by_person(&self, entry: &str) {
+        self.lock_state().note_use("", entry);
+    }
+}

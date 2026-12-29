@@ -4,6 +4,7 @@
 pub mod activity;
 pub mod crypto;
 pub mod dotenv;
+pub mod git;
 pub mod http;
 pub mod hub;
 pub mod ipc;

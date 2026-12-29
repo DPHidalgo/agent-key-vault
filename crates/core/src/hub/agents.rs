@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, sync::MutexGuard, time::Instant};
 
 use super::*;
 use crate::{
-    proto::{Call, Changes, FieldSummary, HttpRequest, Op, Outcome, Reference, Reply, Save, Summary},
+    proto::{Call, Changes, FieldSummary, HttpRequest, Op, Outcome, Piece, Reference, Reply, Save, Sighting, Summary},
     scan, when,
 };
 
@@ -39,6 +39,10 @@ struct Need<'a> {
 struct Permit {
     vault: String,
     entry: Entry,
+    /// The person said yes to exactly this.
+    by_hand: bool,
+    /// Night mode did, so it counts as one of its uses.
+    by_night: bool,
 }
 
 struct Caller<'a> {
@@ -61,6 +65,8 @@ impl Hub {
             Op::Test { entries } => self.test_for(&caller, &entries),
             Op::Renew { entry } => self.renew_for(&caller, &entry),
             Op::Import { vault, found, save } => self.import(&caller, vault.as_deref(), found, save),
+            Op::Leaks { paths, pieces, is_commit } => self.leaks_for(&caller, paths, &pieces, is_commit),
+            Op::Clean { path, vault } => self.clean_for(&caller, &path, vault.as_deref()),
             Op::Request(request) => self.request(&caller, request),
             Op::Wait { id } => self.wait(&caller, &id),
         };
@@ -78,6 +84,7 @@ impl Hub {
             let message = match state.requests.iter().find(|r| r.id == id).map(|r| &r.kind) {
                 Some(RequestKind::Unlock { name, .. }) => format!("{name} is locked. The user was asked to unlock it."),
                 Some(RequestKind::Credentials { .. }) => "The user was asked to fill it in.".into(),
+                Some(RequestKind::Brake { reason }) => format!("Agent Key Vault stopped you. {reason} The user was asked if you can go on."),
                 _ => "The user was asked for permission.".into(),
             };
             return Err(Stop::Waiting { id: id.into(), message });
@@ -154,6 +161,37 @@ impl Hub {
         }
     }
 
+    /// Returns at once unless the brake stopped the agent.
+    fn wait_while_stopped<'a>(&'a self, mut state: MutexGuard<'a, State>, caller: &Caller) -> Result<MutexGuard<'a, State>, Stop> {
+        while let Some(stopped) = state.stopped.get(caller.agent) {
+            let id = stopped.request.clone();
+            if Self::waiting(&mut state, &id).is_err() {
+                return stop(format!("Agent Key Vault stopped you. {} The user can let you go on from the app.", state.stopped[caller.agent].reason));
+            }
+            state = self.pause(state, caller, &id)?;
+        }
+        Ok(state)
+    }
+
+    /// The last thing before something happens. Counts it, and stops an agent that's out of control.
+    fn begin(&self, caller: &Caller, permits: &[Permit], digest: &str) -> Result<(), Stop> {
+        let mut state = self.lock_state();
+        if permits.iter().any(|p| p.by_night) && !state.count_night_use() {
+            return stop("Night mode has just ended. Repeat the same request to ask the user.");
+        }
+        let mut reason = None;
+        for permit in permits.iter().filter(|p| !p.entry.id.is_empty()) {
+            reason = reason.or(state.too_much(caller.agent, &permit.entry, digest, permit.by_hand));
+        }
+        if let Some(reason) = reason.filter(|_| !state.stopped.contains_key(caller.agent)) {
+            let request = self.ask(&mut state, caller.agent, RequestKind::Brake { reason: reason.clone() }, format!("brake:{}", caller.agent));
+            state.record(caller.agent, "", "", &format!("Stopped by the brake. {reason}"), "Stopped");
+            state.stopped.insert(caller.agent.into(), brake::Stopped { reason, since: now(), request: request.unwrap_or_default() });
+            self.emit(Event::Changed);
+        }
+        self.wait_while_stopped(state, caller).map(|_| ())
+    }
+
     /// Waits until the agent may do this, asking the person if needed.
     fn authorize(&self, caller: &Caller, need: &Need) -> Result<Permit, Stop> {
         let agent = caller.agent;
@@ -166,6 +204,7 @@ impl Hub {
                 return stop(request.message.clone());
             }
             state = self.wait_for_unlock(state, caller, None)?;
+            state = self.wait_while_stopped(state, caller)?;
             // The person may rename the vault or the entry while this waits.
             let name = asked.as_ref().and_then(|id| state.name_now(id)).unwrap_or_else(|| need.entry.into());
             let (vault, entry, exists) = match state.find(&name, agent)? {
@@ -216,17 +255,20 @@ impl Hub {
                 Some(_) => !state.grants.iter().filter(exact).any(|g| g.capabilities.contains(c)),
                 None => !state.has_grant(agent, &vault, &entry, *c, need.digest),
             });
-            if to_ask.is_empty() {
+            let by_night = !to_ask.is_empty() && new_host.is_none() && to_ask.iter().all(|c| state.night_covers(&entry, *c));
+            if to_ask.is_empty() || by_night {
                 if !(caller.is_connected)() {
                     return stop("The agent stopped waiting.");
                 }
-                return Ok(Permit { vault, entry });
+                let by_hand = state.grants.iter().any(|g| exact(&g));
+                return Ok(Permit { vault, entry, by_hand, by_night });
             }
             if let Some((_, _, message)) = state.refusals.iter().find(|(d, until, _)| d == need.digest && *until > now()) {
                 return stop(message.clone());
             }
             let kind = RequestKind::Access {
                 vault_name: contents_name(&state, &vault),
+                allowed: state.allowed(agent, &entry.id),
                 vault,
                 entry: exists.then(|| entry.id.clone()),
                 entry_name: entry.name.clone(),
@@ -248,6 +290,9 @@ impl Hub {
         state.grants.retain(|g| !(g.agent == caller.agent && g.digest.as_deref() == Some(digest)));
         for permit in permits {
             state.record(caller.agent, &permit.vault, &permit.entry.name, action, outcome);
+            if !permit.entry.id.is_empty() {
+                state.note_use(caller.agent, &permit.entry.id);
+            }
         }
         drop(state);
         self.emit(Event::Changed);
@@ -309,6 +354,7 @@ impl Hub {
         let check = |entry: &Entry| http::prepare(&request, entry, false).map(|ready| (!ready.host_allowed).then_some(ready.host));
         let need = Need { entry: name, capabilities, action: &action, directory: None, may_create: false, digest: &digest, check: &check };
         let mut permit = self.authorize(caller, &need)?;
+        self.begin(caller, std::slice::from_ref(&permit), &digest)?;
         permit.entry = self.fresh(&permit.vault, permit.entry)?;
         let ready = http::prepare(&request, &permit.entry, false)?;
         let result = http::send(&ready);
@@ -404,6 +450,7 @@ impl Hub {
             field.name = reference.name.clone();
             add(field)?;
         }
+        self.begin(caller, &permits, &digest)?;
         for permit in &permits {
             let is_whole = entries.iter().any(|name| name.rsplit('/').next().is_some_and(|n| n.trim().eq_ignore_ascii_case(&permit.entry.name)));
             self.spend_codes(&permit.vault, &permit.entry, |name| is_whole || references.iter().any(|r| r.field == name))?;
@@ -442,6 +489,7 @@ impl Hub {
         };
         let need = Need { entry: name, capabilities: vec![capability], action: &action, directory: None, may_create: false, digest: &digest, check: &check };
         let mut permit = self.authorize(caller, &need)?;
+        self.begin(caller, std::slice::from_ref(&permit), &digest)?;
         permit.entry = self.fresh(&permit.vault, permit.entry)?;
         let field = find(&permit.entry)?;
         let mut reply = Reply { values: Some(vec![field.usable()?]), ..Default::default() };
@@ -488,6 +536,7 @@ impl Hub {
             check: &|_| Ok(None),
         };
         let permit = self.authorize(caller, &need)?;
+        self.begin(caller, std::slice::from_ref(&permit), &digest)?;
         self.store(&permit, &[Field::new(&field, &value, kind).until(expires)])?;
         let message = format!("Saved {field} in “{}”.", permit.entry.name);
         self.used(caller, &[permit], &action, &digest, "Allowed");
@@ -558,6 +607,7 @@ impl Hub {
         capabilities.dedup();
         let need = Need { entry: name, capabilities, action: &action, directory: None, may_create: true, digest: &digest, check: &check };
         let permit = self.authorize(caller, &need)?;
+        self.begin(caller, std::slice::from_ref(&permit), &digest)?;
         self.lock_state().vault(&permit.vault)?.change(&self.backups(), |contents| {
             let entry = contents.entries.iter().find(|e| e.id == permit.entry.id).cloned();
             contents.put(applied(&entry.unwrap_or_else(|| Entry::new(&permit.entry.name))))
@@ -572,7 +622,8 @@ impl Hub {
     fn test_for(&self, caller: &Caller, names: &[String]) -> Result<Reply, Stop> {
         let mut entries = Vec::new();
         {
-            let mut state = self.wait_for_unlock(self.lock_state(), caller, None)?;
+            let state = self.wait_for_unlock(self.lock_state(), caller, None)?;
+            let mut state = self.wait_while_stopped(state, caller)?;
             for name in names {
                 match state.find(name, caller.agent)? {
                     Found::Entry { vault, entry } => entries.push((vault, *entry)),
@@ -606,6 +657,7 @@ impl Hub {
         let check = |entry: &Entry| if entry.renew.is_some() { Ok(None) } else { bail!("“{}” has no way to renew itself.", entry.name) };
         let need = Need { entry: name, capabilities: vec![Capability::Change], action, directory: None, may_create: false, digest: &digest, check: &check };
         let permit = self.authorize(caller, &need)?;
+        self.begin(caller, std::slice::from_ref(&permit), &digest)?;
         self.renew(&permit.vault, &permit.entry.id)?;
         let message = format!("“{}” has a new token.", permit.entry.name);
         self.used(caller, &[permit], action, &digest, "Allowed");
@@ -656,6 +708,102 @@ impl Hub {
         Ok(Reply { outcomes: Some(outcomes), ..Default::default() })
     }
 
+    /// Needs no permission: it says where the copies are, never what they are. An entry the agent can't use has no name.
+    fn leaks_for(&self, caller: &Caller, paths: Vec<PathBuf>, pieces: &[Piece], is_commit: bool) -> Result<Reply, Stop> {
+        let mut state = self.lock_state();
+        if is_commit && (state.paused || state.keyring.is_none()) {
+            return Ok(Reply { message: Some("Agent Key Vault is locked.".into()), ..Default::default() });
+        }
+        state = self.wait_for_unlock(state, caller, None)?;
+        if paths.is_empty() && pieces.is_empty() && !is_commit || paths.iter().any(|p| !p.exists()) {
+            return stop("Name a file or a folder that exists.");
+        }
+        let mut message = None;
+        let found = if paths.is_empty() {
+            pieces.iter().flat_map(|p| self.leaks_in_text(&state, &p.path, p.line, &p.text)).collect()
+        } else {
+            drop(state);
+            let is_everything = paths.iter().any(|p| *p == self.user || fs::canonicalize(&self.user).is_ok_and(|user| *p == user));
+            let is_whole = if is_everything {
+                self.look_for_leaks(false).map(|()| true)?
+            } else {
+                self.look_in(&paths, &|| (caller.is_connected)() && Instant::now() < caller.deadline)?
+            };
+            if !is_whole {
+                message = Some("There was too much to read, so it stopped early. Name a smaller folder.".into());
+            }
+            state = self.lock_state();
+            self.leaks_in(&state, if is_everything { &[] } else { &paths })
+        };
+        let mut sightings = Vec::new();
+        for leak in found {
+            let Some((vault, entry)) = state.entry(&leak.entry) else { continue };
+            let contents = &vault.open.as_ref().expect("it has entries").contents;
+            let is_visible = state.is_visible(contents, entry, caller.agent);
+            let (entry, field) = if is_visible { (format!("{}/{}", contents.name, entry.name), leak.field) } else { Default::default() };
+            sightings.push(Sighting { entry, field, path: leak.path, line: leak.line, count: leak.count, place: leak.place, is_old: leak.is_old });
+        }
+        let what = match (is_commit, paths.first()) {
+            (true, _) if sightings.is_empty() => String::new(), // Every commit would be too much to read.
+            (true, _) => "Stopped a commit with a key in it".into(),
+            (_, Some(first)) => format!("Looked for keys in plain text in {}", scan::short(first, &self.user)),
+            _ => "Looked for keys in what's about to be committed".into(),
+        };
+        if !what.is_empty() {
+            state.record(caller.agent, "", "", &what, "Allowed");
+        }
+        Ok(Reply { leaks: Some(sightings), message, ..Default::default() })
+    }
+
+    fn clean_for(&self, caller: &Caller, path: &Path, vault: Option<&str>) -> Result<Reply, Stop> {
+        if !path.is_absolute() {
+            return stop("Give the whole path of the file.");
+        }
+        let plan = {
+            let state = self.wait_for_unlock(self.lock_state(), caller, None)?;
+            self.wait_while_stopped(state, caller)?.plan(path, &self.user, caller.agent)?
+        };
+        let hidden = plan.hidden().join(", ");
+        let Some((known_vault, title)) = plan.title() else {
+            return stop(if hidden.is_empty() {
+                "There are no keys in plain text in that file.".into()
+            } else {
+                format!("The keys in that file belong to entries you can't use: {hidden}.")
+            });
+        };
+        let usual = self.lock_state().usual_vault_name();
+        let vault = known_vault.or(vault.map(String::from)).or(usual);
+        let name = vault.map_or(title.clone(), |v| format!("{v}/{title}"));
+        let short = scan::short(path, &self.user);
+        let action = format!("Move the keys in {short} to the vault, and leave links in their place:\n{}", guard::list(&plan.names()));
+        let digest = digest(&(caller.agent, "clean", path, &name, plan.names()));
+        let need = Need {
+            entry: &name,
+            capabilities: vec![Capability::Change],
+            action: &action,
+            directory: None,
+            may_create: true,
+            digest: &digest,
+            check: &|_| Ok(None),
+        };
+        let permit = self.authorize(caller, &need)?;
+        self.begin(caller, std::slice::from_ref(&permit), &digest)?;
+        // The person may have taken a while, so look at the file again.
+        let plan = self.lock_state().plan(path, &self.user, caller.agent)?;
+        let cleaned = self.clean(plan, &permit.vault)?;
+        self.used(caller, &[permit], &action, &digest, "Saved");
+        let mut message = format!(
+            "{} moved to {}. {short} has links now, so start the program with `akv run --env-file {} -- COMMAND`. The user can undo it in the app.",
+            guard::list(&cleaned.names),
+            guard::list(&cleaned.entries),
+            path.file_name().unwrap_or_default().to_string_lossy()
+        );
+        if !hidden.is_empty() {
+            message += &format!(" Still in plain text, because they belong to entries you can't use: {hidden}.");
+        }
+        Ok(Reply { message: Some(message), ..Default::default() })
+    }
+
     fn request(&self, caller: &Caller, mut wanted: CredentialRequest) -> Result<Reply, Stop> {
         let name = wanted.entry.rsplit('/').next().unwrap_or_default().trim().to_string();
         if name.is_empty() || wanted.fields.is_empty() || wanted.fields.len() > 50 {
@@ -669,7 +817,8 @@ impl Hub {
             return stop("The link must start with https://.");
         }
         let digest = digest(&(caller.agent, "request", &wanted.entry, &wanted.fields));
-        let mut state = self.wait_for_unlock(self.lock_state(), caller, None)?;
+        let state = self.wait_for_unlock(self.lock_state(), caller, None)?;
+        let mut state = self.wait_while_stopped(state, caller)?;
         let (vault, entry) = loop {
             match state.find(&wanted.entry, caller.agent)? {
                 Found::Entry { vault, entry } => break (Some(vault), Some(entry.id)),

@@ -28,14 +28,7 @@ impl Hub {
         self.lock_state().vault(vault)?.change(&self.backups(), |contents| {
             for (item, outcome) in chosen.iter().filter_map(|i| Some((found.get(*i)?, *i))) {
                 let outcome = &mut outcomes[outcome];
-                let mut entry = Entry::new(&free_name(contents, item));
-                entry.fields = item.fields.clone();
-                entry.description = format!("Found in {}.", item.sources.join(", "));
-                if let Some(service) = item.known_service() {
-                    entry.hosts = service.hosts.iter().map(|h| h.to_string()).collect();
-                    entry.docs = vec![service.docs.into()];
-                    entry.icon = service.icon();
-                }
+                let mut entry = entry_for(contents, item);
                 if outcome.verdict != Verdict::Unsure {
                     entry.tested = Some(Tested { time: now(), verdict: outcome.verdict, detail: outcome.detail.clone() });
                 }
@@ -60,6 +53,19 @@ impl State {
             Some(format!("{}/{}", open.contents.name, entry.name))
         })
     }
+}
+
+/// A new entry with what was found and what's known of its service.
+pub(super) fn entry_for(contents: &Contents, item: &Found) -> Entry {
+    let mut entry = Entry::new(&free_name(contents, item));
+    entry.fields = item.fields.clone();
+    entry.description = format!("Found in {}.", item.sources.join(", "));
+    if let Some(service) = item.known_service() {
+        entry.hosts = service.hosts.iter().map(|h| h.to_string()).collect();
+        entry.docs = vec![service.docs.into()];
+        entry.icon = service.icon();
+    }
+    entry
 }
 
 /// `Stripe`, `Stripe (shop)` or `Stripe 2`.

@@ -14,7 +14,7 @@ mod windows;
 use std::{
     path::PathBuf,
     sync::{Arc, mpsc::channel},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use akv_core::{
@@ -73,6 +73,22 @@ fn main() {
     });
 }
 
+const TEN_MINUTES: Duration = Duration::from_secs(10 * 60);
+
+/// Does something again and again, but never spends more than a hundredth of the time on it.
+fn every(pause: Duration, hub: &Arc<Hub>, job: fn(&Hub)) {
+    let hub = hub.clone();
+    std::thread::spawn(move || {
+        let mut took = Duration::ZERO;
+        loop {
+            std::thread::sleep(pause.max(took * 100));
+            let start = Instant::now();
+            job(&hub);
+            took = start.elapsed();
+        }
+    });
+}
+
 fn start(app: &AppHandle) -> akv_core::Result<()> {
     let (sender, events) = channel();
     let home = paths::home();
@@ -95,20 +111,11 @@ fn start(app: &AppHandle) -> akv_core::Result<()> {
             react(&handle, event);
         }
     });
-    let watched = hub.clone();
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(Duration::from_secs(2));
-            watched.refresh();
-        }
-    });
-    let tested = hub.clone();
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(Duration::from_secs(10 * 60));
-            tested.test_due();
-        }
-    });
+    every(Duration::from_secs(2), &hub, Hub::refresh);
+    every(TEN_MINUTES, &hub, Hub::test_due);
+    every(TEN_MINUTES, &hub, Hub::guard_due);
+    every(TEN_MINUTES, &hub, Hub::revoke_due);
+    every(Duration::from_secs(60), &hub, Hub::watch);
     if std::env::args().any(|a| a == "--hidden") {
         windows::hide_from_dock(app);
     } else {
@@ -136,15 +143,19 @@ fn react(app: &AppHandle, event: Event) {
                 RequestKind::Access { entry_name, action, .. } => {
                     (format!("{} wants to use {entry_name}", request.agent), action.lines().next().unwrap_or_default().to_string())
                 }
+                RequestKind::Brake { reason } => (format!("{} was stopped", request.agent), reason.clone()),
                 RequestKind::Credentials { request: wanted, .. } => (format!("{} needs {}", request.agent, wanted.entry), wanted.reason.clone()),
             };
             // A new host deserves a proper look, and confirming needs the window.
             let is_simple = matches!(&request.kind, RequestKind::Access { new_host: None, .. }) && !settings.confirm;
+            // Whoever is asleep will see it on the icon.
+            if hub.is_quiet() {
+                return;
+            }
             if settings.alert != Alert::Quiet {
-                alerts::show(
-                    app,
-                    alerts::Notice { id: request.id.clone(), title, text: text.chars().take(200).collect(), sound: settings.sound, can_allow: is_simple },
-                );
+                let text = text.chars().take(200).collect();
+                let about = alerts::About::Request { id: request.id.clone(), can_allow: is_simple };
+                alerts::show(app, alerts::Notice { about, title, text, sound: settings.sound });
             }
             // Without notifications, a small window is the only way to be noticed.
             if settings.alert == Alert::Window || settings.alert == Alert::Notification && alerts::are_blocked() {
@@ -152,10 +163,11 @@ fn react(app: &AppHandle, event: Event) {
             }
         }
         Event::Settled(id) => alerts::remove(&id),
-        Event::Notice { title, text } => {
+        Event::Notice(notice) => {
             let settings = hub.settings();
             if settings.alert != Alert::Quiet {
-                alerts::show(app, alerts::Notice { id: String::new(), title, text, sound: settings.sound, can_allow: false });
+                let about = alerts::About::News { page: notice.page, link: notice.link };
+                alerts::show(app, alerts::Notice { about, title: notice.title, text: notice.text, sound: settings.sound });
             }
         }
     }

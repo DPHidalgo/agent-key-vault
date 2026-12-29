@@ -3,6 +3,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    path::PathBuf,
     sync::Mutex,
 };
 
@@ -20,7 +21,7 @@ use objc2_quartz_core::{
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, window::Color};
 
-use super::Notice;
+use super::{About, Notice};
 use crate::windows::{FAR_AWAY, REQUESTS, is_ours, is_test};
 
 const WIDTH: f64 = 348.0;
@@ -37,6 +38,8 @@ const SHADOWS: [(f32, f64, f64); 3] = [(0.42, 30.0, 22.0), (0.16, 9.0, 6.0), (0.
 pub struct News {
     title: String,
     text: String,
+    page: &'static str,
+    link: Option<PathBuf>,
 }
 
 static NEWS: Mutex<Vec<News>> = Mutex::new(Vec::new());
@@ -79,8 +82,8 @@ thread_local! {
 pub fn start(_: &AppHandle) {}
 
 pub fn show(app: &AppHandle, notice: Notice) {
-    if notice.id.is_empty() {
-        NEWS.lock().unwrap_or_else(|p| p.into_inner()).push(News { title: notice.title, text: notice.text });
+    if let About::News { page, link } = notice.about {
+        NEWS.lock().unwrap_or_else(|p| p.into_inner()).push(News { title: notice.title, text: notice.text, page, link });
     }
     if notice.sound && !is_test() {
         let _ = app.run_on_main_thread(|| {

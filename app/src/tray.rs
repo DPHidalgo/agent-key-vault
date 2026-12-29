@@ -16,16 +16,19 @@ struct Items {
     requests: MenuItem<Wry>,
     pause: CheckMenuItem<Wry>,
     lock: MenuItem<Wry>,
+    night: MenuItem<Wry>,
 }
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let requests = MenuItem::with_id(app, "requests", "No requests", false, None::<&str>)?;
     let pause = CheckMenuItem::with_id(app, "pause", "Pause Agents", true, false, None::<&str>)?;
     let lock = MenuItem::with_id(app, "lock", "Lock Everything", false, None::<&str>)?;
+    let night = MenuItem::with_id(app, "night", "Night Mode…", false, None::<&str>)?;
     let menu = MenuBuilder::new(app)
         .item(&requests)
         .separator()
         .text("open", "Open Agent Key Vault")
+        .item(&night)
         .item(&pause)
         .item(&lock)
         .separator()
@@ -40,6 +43,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             match event.id().as_ref() {
                 "requests" => windows::show_requests(app, true),
                 "open" => windows::show_main(app),
+                "night" if hub.view().night.is_some() => _ = hub.stop_night(),
+                "night" => windows::show_page(app, Some("night")),
                 "pause" => hub.set_paused(!hub.view().paused),
                 "lock" => hub.lock(),
                 "quit" => app.exit(0),
@@ -47,7 +52,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             }
         })
         .build(app)?;
-    app.manage(Items { requests, pause, lock });
+    app.manage(Items { requests, pause, lock, night });
     update(app);
     Ok(())
 }
@@ -66,6 +71,8 @@ pub fn update(app: &AppHandle) {
         let _ = items.requests.set_enabled(count > 0);
         let _ = items.pause.set_checked(view.paused);
         let _ = items.lock.set_enabled(is_open);
+        let _ = items.night.set_enabled(is_open);
+        let _ = items.night.set_text(view.night.map_or("Night Mode…".into(), |night| format!("Stop Night Mode ({})", night.choice.hour)));
         let _ = tray.set_icon_templated(Some(icon(is_open && !view.paused)));
         let _ = tray.set_title((count > 0).then(|| count.to_string()));
         let state = if view.paused {
