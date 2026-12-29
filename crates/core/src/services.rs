@@ -165,7 +165,67 @@ const fn const_get(url: &'static str, headers: &'static [(&'static str, &'static
     Test { method: "GET", url, headers, body: "", works: "", limited: "" }
 }
 
+/// Where the person makes a key and revokes it, for the services where it's always the same page.
+const KEYS_PAGES: &[(&str, &str)] = &[
+    ("Anthropic", "https://console.anthropic.com/settings/keys"),
+    ("OpenRouter", "https://openrouter.ai/settings/keys"),
+    ("OpenAI", "https://platform.openai.com/api-keys"),
+    ("ElevenLabs", "https://elevenlabs.io/app/settings/api-keys"),
+    ("Stripe", "https://dashboard.stripe.com/apikeys"),
+    ("GitHub", "https://github.com/settings/tokens"),
+    ("GitLab", "https://gitlab.com/-/user_settings/personal_access_tokens"),
+    ("Cloudflare", "https://dash.cloudflare.com/profile/api-tokens"),
+    ("Google Gemini", "https://aistudio.google.com/apikey"),
+    ("Groq", "https://console.groq.com/keys"),
+    ("Mistral", "https://console.mistral.ai/api-keys"),
+    ("DeepSeek", "https://platform.deepseek.com/api_keys"),
+    ("xAI", "https://console.x.ai"),
+    ("Cohere", "https://dashboard.cohere.com/api-keys"),
+    ("Together", "https://api.together.ai/settings/api-keys"),
+    ("Perplexity", "https://www.perplexity.ai/settings/api"),
+    ("Replicate", "https://replicate.com/account/api-tokens"),
+    ("fal", "https://fal.ai/dashboard/keys"),
+    ("Hugging Face", "https://huggingface.co/settings/tokens"),
+    ("Deepgram", "https://console.deepgram.com"),
+    ("AssemblyAI", "https://www.assemblyai.com/app/api-keys"),
+    ("Pinecone", "https://app.pinecone.io"),
+    ("Tavily", "https://app.tavily.com"),
+    ("Exa", "https://dashboard.exa.ai/api-keys"),
+    ("Brave Search", "https://api-dashboard.search.brave.com/app/keys"),
+    ("RevenueCat", "https://app.revenuecat.com"),
+    ("Resend", "https://resend.com/api-keys"),
+    ("SendGrid", "https://app.sendgrid.com/settings/api_keys"),
+    ("Slack", "https://api.slack.com/apps"),
+    ("Notion", "https://www.notion.so/profile/integrations"),
+    ("Linear", "https://linear.app/settings/account/security"),
+    ("Figma", "https://www.figma.com/settings"),
+    ("Airtable", "https://airtable.com/create/tokens"),
+    ("Vercel", "https://vercel.com/account/settings/tokens"),
+    ("Netlify", "https://app.netlify.com/user/applications"),
+    ("Supabase", "https://supabase.com/dashboard/account/tokens"),
+    ("DigitalOcean", "https://cloud.digitalocean.com/account/api/tokens"),
+    ("npm", "https://www.npmjs.com/settings/~/tokens"),
+    ("Telegram", "https://t.me/BotFather"),
+    ("Discord", "https://discord.com/developers/applications"),
+    ("DataForSEO", "https://app.dataforseo.com/api-access"),
+    ("App Store Connect", "https://appstoreconnect.apple.com/access/integrations/api"),
+    ("Apple In-App Purchase", "https://appstoreconnect.apple.com/access/integrations/api"),
+    ("Meta app", "https://developers.facebook.com/apps"),
+    ("Meta", "https://business.facebook.com/settings/system-users"),
+    ("TikTok Ads", "https://business-api.tiktok.com/portal/apps"),
+    ("Reddit", "https://www.reddit.com/prefs/apps"),
+    ("Google OAuth", "https://console.cloud.google.com/apis/credentials"),
+    ("Paddle sandbox", "https://sandbox-vendors.paddle.com/authentication-v2"),
+    ("Paddle", "https://vendors.paddle.com/authentication-v2"),
+    ("AWS", "https://console.aws.amazon.com/iam/home#/security_credentials"),
+];
+
 impl Service {
+    /// The page with its keys, or its documentation.
+    pub fn keys_page(&self) -> &'static str {
+        KEYS_PAGES.iter().find(|(name, _)| *name == self.name).map_or(self.docs, |(_, page)| page)
+    }
+
     pub fn icon(&self) -> Icon {
         Icon { symbol: String::new(), color: self.color.into(), image: None }
     }
@@ -272,7 +332,7 @@ mod tests {
         for service in SERVICES {
             let entry = entry(service);
             assert!(entry.clone().clean().is_ok(), "{}", service.name);
-            assert!(url::Url::parse(service.docs).is_ok_and(|u| u.scheme() == "https"));
+            assert!([service.docs, service.keys_page()].iter().all(|page| url::Url::parse(page).is_ok_and(|u| u.scheme() == "https")));
             if service.test.is_some() {
                 let request = service.test_for(&entry.fields).unwrap();
                 let ready = http::prepare(&request.http(), &entry, false).unwrap();
@@ -282,6 +342,7 @@ mod tests {
             assert_eq!(recognize(value, &format!("{}_KEY", service.words[0])).unwrap().name, service.name);
             assert_eq!(of_entry(&entry).unwrap().name, service.name);
         }
+        assert!(KEYS_PAGES.iter().all(|(name, _)| named(name).is_some()));
         assert!(recognize("0123456789abcdef", "SOMETHING_ELSE").is_none());
         let webhook = [Field::new("PADDLE_WEBHOOK_SECRET", "0123456789abcdef0123", FieldKind::Secret)];
         assert!(named("Paddle").unwrap().test_for(&webhook).is_none());

@@ -22,6 +22,8 @@ pub const FORMAT: &str = "agent-key-vault";
 const EXTENSION: &str = "akv";
 const BACKUPS_KEPT: usize = 10;
 
+/// When the password and each rescue sheet were last changed.
+type Changes = (u64, Vec<(String, u64)>);
 type Stamp = (Option<SystemTime>, u64);
 
 pub struct Open {
@@ -70,7 +72,7 @@ impl Vault {
         let before = (self.open.as_ref().map(|o| o.contents.clone()), self.file.clone(), self.problem.clone());
         self.problem = None;
         let mut foreign = Vec::new();
-        let mut on_disk: HashMap<PathBuf, (Contents, u64)> = HashMap::new();
+        let mut on_disk: HashMap<PathBuf, (Contents, Changes)> = HashMap::new();
         for path in self.paths.clone() {
             let now = match stamp(&path) {
                 Some(stamp) => stamp,
@@ -103,7 +105,7 @@ impl Vault {
                     Ok(contents) => {
                         self.file.adopt_password(&file);
                         open.contents.merge(contents.clone());
-                        on_disk.insert(path.clone(), (contents, file.password_changed));
+                        on_disk.insert(path.clone(), (contents, changes(&file)));
                     }
                     Err(error) => {
                         self.problem = Some(error.to_string());
@@ -127,8 +129,8 @@ impl Vault {
                     continue; // Unreadable or missing just now: don't overwrite it.
                 }
                 let is_current = match on_disk.get(path) {
-                    Some((contents, password)) => *contents == open.contents && *password == self.file.password_changed,
-                    None => before.0.as_ref() == Some(&open.contents) && before.1.password_changed == self.file.password_changed,
+                    Some((contents, opened_by)) => *contents == open.contents && *opened_by == changes(&self.file),
+                    None => before.0.as_ref() == Some(&open.contents) && changes(&before.1) == changes(&self.file),
                 };
                 if !is_current {
                     stale.push(path.clone());
@@ -186,6 +188,15 @@ impl Vault {
         let Some(open) = &self.open else { bail!("Unlock the vault first.") };
         let old = self.file.clone();
         self.file.set_password(password, &open.key)?;
+        self.write(&self.paths.clone()).inspect_err(|_| self.file = old)
+    }
+
+    /// Lets the code of a rescue sheet open it, or stops it.
+    pub fn set_rescue(&mut self, sheet: &str, code: Option<&str>, backups: &Path) -> Result<()> {
+        self.sync(backups);
+        let Some(open) = &self.open else { bail!("Unlock the vault first.") };
+        let old = self.file.clone();
+        self.file.set_rescue(sheet, code, &open.key)?;
         self.write(&self.paths.clone()).inspect_err(|_| self.file = old)
     }
 
@@ -260,6 +271,10 @@ impl Vault {
     }
 }
 
+fn changes(file: &LockedFile) -> Changes {
+    (file.password_changed, file.rescues())
+}
+
 /// Every vault file in these folders.
 pub fn find_files(folders: &[PathBuf]) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = folders
@@ -319,6 +334,20 @@ fn is_downloading(_: &Path) -> bool {
 
 /// Replaces a file in one step, so a crash or a sync service never sees half of it.
 pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace(path, bytes, None)
+}
+
+/// The same for a file that isn't ours: whoever could read it still can, and a link still points at it.
+pub fn rewrite(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let path = fs::canonicalize(path)?;
+    let permissions = fs::metadata(&path)?.permissions();
+    if permissions.readonly() {
+        return Err(std::io::Error::other("the file can only be read"));
+    }
+    replace(&path, bytes, Some(permissions))
+}
+
+fn replace(path: &Path, bytes: &[u8], permissions: Option<fs::Permissions>) -> std::io::Result<()> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temporary = path.with_file_name(format!(".{name}.{}.tmp", &crate::new_id()[..8]));
     let mut options = fs::OpenOptions::new();
@@ -327,6 +356,9 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let result = options.open(&temporary).and_then(|mut file| {
         file.write_all(bytes)?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
         file.sync_all()?;
         fs::rename(&temporary, path)
     });
@@ -376,6 +408,14 @@ mod tests {
         add(&mut two, &backups, "Later");
         let fresh = Vault::load(&path).unwrap();
         assert!(fresh.file.unlock("another long one").is_ok() && fresh.file.unlock(PASSWORD).is_err());
+
+        // A copy from before the rescue sheet, such as one written by an older version, gets it back.
+        let old = fs::read(&path).unwrap();
+        let code = crate::crypto::new_code();
+        one.set_rescue("mac", Some(&code), &backups).unwrap();
+        fs::write(&path, old).unwrap();
+        one.sync(&backups);
+        assert!(Vault::load(&path).unwrap().file.unlock_with_code(&code).is_ok());
     }
 
     #[test]

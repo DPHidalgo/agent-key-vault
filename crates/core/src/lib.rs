@@ -7,6 +7,7 @@ pub mod dotenv;
 pub mod http;
 pub mod hub;
 pub mod ipc;
+pub mod leaks;
 pub mod model;
 pub mod otp;
 pub mod paths;

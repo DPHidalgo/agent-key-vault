@@ -3,6 +3,10 @@
 //! A random 256-bit key encrypts the contents with XChaCha20-Poly1305. That key is itself encrypted
 //! with a key derived from the password with Argon2id. Changing the password only replaces the
 //! second part, so other devices that already know the first key keep working.
+//!
+//! The first key can also be encrypted a second time with the code of a rescue sheet, which the person prints.
+
+use std::collections::BTreeMap;
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
@@ -93,6 +97,17 @@ impl Kdf {
     }
 }
 
+/// The key again, for the code in a rescue sheet. Older versions of the app don't write it, and the next one that does
+/// puts it back.
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq)]
+#[serde(default)]
+struct Rescue {
+    kdf: Option<Kdf>,
+    /// Empty once the sheet no longer works, so another copy of the file doesn't bring it back.
+    key: String,
+    changed: u64,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LockedFile {
@@ -105,7 +120,35 @@ pub struct LockedFile {
     kdf: Kdf,
     pub password_changed: u64,
     key: String,
+    /// One for each computer that made a sheet, by the ID of its keyring.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    rescue: BTreeMap<String, Rescue>,
     data: String,
+}
+
+/// Without letters that look like digits, and none of the ones that make words.
+const CODE_LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const CODE_LENGTH: usize = 25;
+
+/// The code of a rescue sheet: 125 random bits, as `7K3QM-…` in five groups.
+pub fn new_code() -> Zeroizing<String> {
+    let letters: String = random::<CODE_LENGTH>().iter().map(|b| CODE_LETTERS[(b % 32) as usize] as char).collect();
+    let groups: Vec<_> = letters.as_bytes().chunks(5).map(|g| std::str::from_utf8(g).expect("plain letters")).collect();
+    Zeroizing::new(groups.join("-"))
+}
+
+/// Forgives what people do when they copy from paper.
+fn clean_code(text: &str) -> Result<Zeroizing<String>> {
+    let letters = text.chars().filter(|c| c.is_alphanumeric()).map(|c| match c.to_ascii_uppercase() {
+        'O' => '0',
+        'I' | 'L' => '1',
+        other => other,
+    });
+    let code = Zeroizing::new(letters.collect::<String>());
+    if code.len() != CODE_LENGTH || !code.bytes().all(|b| CODE_LETTERS.contains(&b)) {
+        bail!("The code has {CODE_LENGTH} letters and numbers, in five groups. Check that none is missing.");
+    }
+    Ok(code)
 }
 
 impl LockedFile {
@@ -120,6 +163,7 @@ impl LockedFile {
             kdf: Kdf::new(),
             password_changed: 0,
             key: String::new(),
+            rescue: BTreeMap::new(),
             data: String::new(),
         };
         file.set_password(password, &key)?;
@@ -159,8 +203,58 @@ impl LockedFile {
         Ok(())
     }
 
-    /// Takes the password from another copy of the same file if it was changed there more recently.
+    /// Lets the code of a rescue sheet open it. It takes the place of any earlier one from the same computer, which `sheet`
+    /// names. Nil only takes that one away.
+    pub fn set_rescue(&mut self, sheet: &str, code: Option<&str>, key: &Key) -> Result<()> {
+        let changed = crate::now().max(self.rescue_changed(sheet) + 1);
+        let rescue = match code {
+            Some(code) => {
+                let kdf = Kdf::new();
+                let sealed = kdf.derive(&clean_code(code)?)?.seal(key.bytes(), &self.rescue_context(sheet, &kdf, changed));
+                Rescue { kdf: Some(kdf), key: BASE64.encode(sealed), changed }
+            }
+            None => Rescue { changed, ..Default::default() },
+        };
+        self.rescue.insert(sheet.into(), rescue);
+        Ok(())
+    }
+
+    /// When that computer's sheet was made or taken away. 0 if there never was one.
+    pub fn rescue_changed(&self, sheet: &str) -> u64 {
+        self.rescue.get(sheet).map_or(0, |r| r.changed)
+    }
+
+    /// Whether there's a sheet whose code opens it.
+    pub fn can_be_rescued(&self) -> bool {
+        self.rescue.values().any(|r| r.kdf.is_some())
+    }
+
+    pub fn rescues(&self) -> Vec<(String, u64)> {
+        self.rescue.iter().map(|(sheet, r)| (sheet.clone(), r.changed)).collect()
+    }
+
+    pub fn unlock_with_code(&self, code: &str) -> Result<Key> {
+        let code = clean_code(code)?;
+        let mut sheets = self.rescue.iter().filter_map(|(sheet, r)| Some((sheet, r, r.kdf.as_ref()?))).peekable();
+        if sheets.peek().is_none() {
+            bail!("There's no rescue sheet for this one.");
+        }
+        for (sheet, rescue, kdf) in sheets {
+            let sealed = BASE64.decode(&rescue.key).map_err(|_| Error("This file is damaged.".into()))?;
+            if let Some(key) = kdf.derive(&code)?.open(&sealed, &self.rescue_context(sheet, kdf, rescue.changed)) {
+                return Key::from_bytes(&key);
+            }
+        }
+        bail!("That code doesn't open it. Check each letter, and that it's the newest sheet.")
+    }
+
+    /// Takes the password and the rescue sheets from another copy of the same file if they were changed there more recently.
     pub fn adopt_password(&mut self, other: &LockedFile) {
+        for (sheet, theirs) in &other.rescue {
+            if theirs.changed > self.rescue_changed(sheet) {
+                self.rescue.insert(sheet.clone(), theirs.clone());
+            }
+        }
         if other.password_changed > self.password_changed {
             self.kdf = other.kdf.clone();
             self.password_changed = other.password_changed;
@@ -182,6 +276,11 @@ impl LockedFile {
     fn key_context(&self) -> String {
         let Kdf { algorithm, memory_kib, iterations, salt } = &self.kdf;
         format!("{}:{}:{}:key:{algorithm}:{memory_kib}:{iterations}:{salt}:{}", self.format, self.version, self.id, self.password_changed)
+    }
+
+    fn rescue_context(&self, sheet: &str, kdf: &Kdf, changed: u64) -> String {
+        let Kdf { algorithm, memory_kib, iterations, salt } = kdf;
+        format!("{}:{}:{}:rescue:{sheet}:{algorithm}:{memory_kib}:{iterations}:{salt}:{changed}", self.format, self.version, self.id)
     }
 
     fn data_context(&self) -> String {
@@ -219,6 +318,37 @@ mod tests {
         assert!(stale.unlock("contraseña nueva").is_ok());
         file.adopt_password(&old);
         assert!(file.unlock("contraseña nueva").is_ok(), "an older password never comes back");
+    }
+
+    #[test]
+    fn a_rescue_sheet_opens_it_too() {
+        let (mut file, key) = LockedFile::create("test", PASSWORD).unwrap();
+        file.write(&key, &1);
+        let old = file.clone();
+        let error = |file: &LockedFile, code: &str| file.unlock_with_code(code).err().unwrap().0;
+        assert!(!String::from_utf8(file.to_bytes()).unwrap().contains("rescue"), "nothing new in files without a sheet");
+        let code = new_code();
+        assert_eq!((code.len(), code.matches('-').count()), (29, 4));
+        assert!(error(&file, &code).contains("no rescue sheet"));
+        file.set_rescue("mac", Some(&code), &key).unwrap();
+        let file = LockedFile::parse(&file.to_bytes(), "test").unwrap();
+        let typed = code.to_lowercase().replace('-', " ").replace('0', "o").replace('1', "l");
+        assert_eq!(file.read::<u8>(&file.unlock_with_code(&typed).unwrap()).unwrap(), 1);
+        assert!(error(&file, &new_code()).contains("doesn't open it"));
+        assert!(error(&file, "ABCDE").contains("25"));
+
+        let mut renamed = file.clone();
+        renamed.set_password("another password", &key).unwrap();
+        assert!(renamed.unlock_with_code(&code).is_ok(), "it still works with a new password");
+        // Two computers with a sheet each don't undo the other's.
+        let (mut other, theirs) = (old.clone(), new_code());
+        other.set_rescue("pc", Some(&theirs), &key).unwrap();
+        other.adopt_password(&file);
+        assert!(other.unlock_with_code(&code).is_ok() && other.unlock_with_code(&theirs).is_ok() && other.unlock(PASSWORD).is_ok());
+        other.set_rescue("mac", None, &key).unwrap();
+        other.adopt_password(&file);
+        assert!(other.unlock_with_code(&code).is_err(), "an old copy doesn't bring a sheet back");
+        assert!(other.unlock_with_code(&theirs).is_ok());
     }
 
     #[test]

@@ -88,7 +88,7 @@ pub fn redact_text(text: &str, fields: &[Field], derived: &[String]) -> String {
 }
 
 /// The ways a value commonly shows up in output.
-fn forms(value: &str) -> Vec<String> {
+pub fn forms(value: &str) -> Vec<String> {
     let json = serde_json::to_string(value).unwrap_or_default();
     let json = json.get(1..json.len().saturating_sub(1)).unwrap_or_default().to_string();
     vec![value.into(), value.trim().into(), percent_encoded(value), BASE64.encode(value), json.replace('/', "\\/"), json]

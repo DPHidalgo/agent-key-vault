@@ -1,30 +1,74 @@
-//! Reads `.env` files, including `akv://` links that point at a vault instead of holding the value.
+//! Reads `.env` files, including `akv://` links that point at a vault instead of holding the value, and swaps one for
+//! the other without touching the rest of the file.
+
+use std::ops::Range;
 
 use crate::{model::field_name, proto::Reference};
 
-pub fn parse(text: &str) -> Vec<(String, String)> {
+/// One `NAME=value` and where its value is.
+struct Assignment {
+    name: String,
+    value: String,
+    /// Without the quotes.
+    span: Range<usize>,
+    quote: Option<char>,
+}
+
+fn assignments(text: &str) -> Vec<Assignment> {
     let mut found = Vec::new();
-    let mut rest = text;
-    while !rest.is_empty() {
-        let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
-        let all = std::mem::replace(&mut rest, after);
+    let mut at = 0;
+    while at < text.len() {
+        let rest = &text[at..];
+        let line = rest.split('\n').next().unwrap_or_default();
+        let start_of_line = at;
+        at += line.len() + 1;
         let trimmed = line.trim_start();
         let Some((name, value)) = trimmed.strip_prefix("export ").unwrap_or(trimmed).split_once('=').filter(|_| !trimmed.starts_with('#')) else { continue };
         let name = field_name(name);
         let value = value.trim_start();
-        let start = line.len() - value.len();
+        let start = start_of_line + line.len() - value.len();
         // A quoted value can go on for several lines, such as a private key.
-        let value = if let Some((value, end)) = quoted(&all[start..]) {
-            rest = all[start + end..].split_once('\n').map_or("", |(_, after)| after);
-            value
+        let (value, span, quote) = if let Some((value, end)) = quoted(&text[start..]) {
+            at = text[start + end..].find('\n').map_or(text.len(), |n| start + end + n + 1);
+            (value, start + 1..start + end - 1, text[start..].chars().next())
         } else {
-            value.split(" #").next().unwrap_or_default().trim().into()
+            let value = value.split(" #").next().unwrap_or_default().trim();
+            (value.into(), start..start + value.len(), None)
         };
         if !name.is_empty() {
-            found.push((name, value));
+            found.push(Assignment { name, value, span, quote });
         }
     }
     found
+}
+
+pub fn parse(text: &str) -> Vec<(String, String)> {
+    assignments(text).into_iter().map(|a| (a.name, a.value)).collect()
+}
+
+/// Gives some variables another value. Everything else in the file, such as comments and quotes, stays as it was.
+pub fn replace(text: &str, mut new: impl FnMut(&str, &str) -> Option<String>) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut copied = 0;
+    for Assignment { name, value, span, quote } in assignments(text) {
+        let Some(new) = new(&name, &value) else { continue };
+        let is_plain = new.chars().all(|c| !c.is_whitespace() && !"\"'#\\".contains(c));
+        // Single quotes can't have one inside, so they become double ones.
+        let (span, new) = match quote {
+            Some('\'') if new.contains('\'') => (span.start - 1..span.end + 1, format!("\"{}\"", escaped(&new))),
+            Some('"') => (span, escaped(&new)),
+            None if !is_plain => (span, format!("\"{}\"", escaped(&new))),
+            _ => (span, new),
+        };
+        output += &text[copied..span.start];
+        output += &new;
+        copied = span.end;
+    }
+    output + &text[copied..]
+}
+
+fn escaped(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
 }
 
 /// What's between the quotes, and where the closing one ends.
@@ -55,6 +99,15 @@ pub fn reference(name: &str, value: &str) -> Option<Reference> {
     Some(Reference { name: name.into(), entry: entry.into(), field: field.into() })
 }
 
+/// The link that [`reference`] reads.
+pub fn link(vault: &str, entry: &str, field: &str) -> String {
+    let encoded = |text: &str| -> String {
+        let is_plain = |c: char| !c.is_whitespace() && !c.is_control() && !"%\"'#\\".contains(c);
+        text.chars().map(|c| if is_plain(c) { c.to_string() } else { c.to_string().bytes().map(|b| format!("%{b:02X}")).collect() }).collect()
+    };
+    format!("akv://{}/{}/{}", encoded(vault), encoded(entry), encoded(field))
+}
+
 fn percent_decoded(text: &str) -> String {
     let bytes = text.as_bytes();
     let (mut output, mut index) = (Vec::new(), 0);
@@ -75,18 +128,39 @@ fn percent_decoded(text: &str) -> String {
 mod tests {
     use super::*;
 
+    const TEXT: &str = "# note\nexport A=1\nB=\"x y\\nz\"\nC='q=1'\nD=2 # why\nnothing\nE=\nF=\"it's\" # quoted\nG=\"one\ntwo=2\"\nH=\"open\n";
+
     #[test]
     fn reads_common_forms() {
-        let lines = parse("# note\nexport A=1\nB=\"x y\\nz\"\nC='q=1'\nD=2 # why\nnothing\nE=\nF=\"it's\" # quoted\nG=\"one\ntwo=2\"\nH=\"open\n");
+        let lines = parse(TEXT);
         let pairs: Vec<_> = lines.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
         assert_eq!(pairs, [("A", "1"), ("B", "x y\nz"), ("C", "q=1"), ("D", "2"), ("E", ""), ("F", "it's"), ("G", "one\ntwo=2"), ("H", "\"open")]);
+        assert_eq!(parse("A=1\r\nB='2'\r\n"), [("A".into(), "1".into()), ("B".into(), "2".into())]);
     }
 
     #[test]
-    fn reads_links() {
-        let link = reference("KEY", "akv://Work/My%20API/TOKEN").unwrap();
-        assert_eq!((link.entry.as_str(), link.field.as_str()), ("Work/My API", "TOKEN"));
+    fn swaps_values_and_nothing_else() {
+        assert_eq!(replace(TEXT, |_, _| None), TEXT);
+        let linked = replace(TEXT, |name, _| ["A", "B", "C", "D", "F"].contains(&name).then(|| format!("akv://V/{name}")));
+        assert_eq!(
+            linked,
+            "# note\nexport A=akv://V/A\nB=\"akv://V/B\"\nC='akv://V/C'\nD=akv://V/D # why\nnothing\nE=\nF=\"akv://V/F\" # quoted\nG=\"one\ntwo=2\"\nH=\"open\n"
+        );
+        let before = parse(TEXT);
+        let back = replace(&linked, |name, value| value.starts_with("akv://").then(|| before.iter().find(|(n, _)| n == name).unwrap().1.clone()));
+        assert_eq!(back, TEXT);
+        assert_eq!(replace("K=akv://a/b\r\nL=1\r\n", |n, _| (n == "K").then(|| "a #b".into())), "K=\"a #b\"\r\nL=1\r\n");
+        assert_eq!(parse(&replace("K='x'", |_, _| Some("it's \"\\\"\nso".into()))), [("K".into(), "it's \"\\\"\nso".into())]);
+    }
+
+    #[test]
+    fn reads_and_writes_links() {
+        let link_of = reference("KEY", "akv://Work/My%20API/TOKEN").unwrap();
+        assert_eq!((link_of.entry.as_str(), link_of.field.as_str()), ("Work/My API", "TOKEN"));
         assert!(reference("KEY", "https://x/y").is_none());
         assert!(reference("KEY", "akv://nothing").is_none());
+        let text = link("Mi bóveda", "50% \"off\" #1", "KEY");
+        assert_eq!(text, "akv://Mi%20bóveda/50%25%20%22off%22%20%231/KEY");
+        assert_eq!(reference("X", &text).unwrap().entry, "Mi bóveda/50% \"off\" #1");
     }
 }

@@ -96,6 +96,10 @@ impl Log {
         (found.iter().take(limit).map(|r| (*r).clone()).collect(), found.len())
     }
 
+    pub fn since(&self, time: u64) -> Vec<Record> {
+        self.records[self.records.partition_point(|r| r.time < time)..].to_vec()
+    }
+
     pub fn agents(&self) -> Vec<String> {
         let mut agents: Vec<_> = self.records.iter().map(|r| r.agent.clone()).collect();
         agents.sort();

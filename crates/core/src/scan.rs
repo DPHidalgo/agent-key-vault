@@ -15,7 +15,7 @@ use crate::{
     services::{self, Service, recognize},
 };
 
-const LARGEST_FILE: u64 = 256 * 1024;
+pub(crate) const LARGEST_FILE: u64 = 256 * 1024;
 const LONGEST_LOOK: Duration = Duration::from_secs(25);
 const DEEPEST: usize = 7;
 
@@ -45,16 +45,7 @@ pub fn look(paths: &[PathBuf], home: &Path, environment: impl Iterator<Item = (S
         for folder in [".config", ".appstoreconnect", ".private_keys", "private_keys"] {
             walk.folder(&home.join(folder), DEEPEST - 3, true);
         }
-        walk.folder(&home.join(".t3/projects"), DEEPEST, false);
-        for folder in subfolders(home) {
-            let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            if ASKED_ABOUT.contains(&name.as_str()) {
-                skipped.push(short(&folder, home));
-            } else if !name.starts_with('.') && !IGNORED.contains(&name.as_str()) {
-                walk.folder(&folder, DEEPEST, false);
-            }
-        }
-        walk.files.extend(direct_files(home).filter(|p| is_interesting(p)));
+        skipped = walk.projects(home);
     }
     for path in paths {
         // A file named by the person is read whatever it's called.
@@ -86,6 +77,21 @@ pub fn look(paths: &[PathBuf], home: &Path, environment: impl Iterator<Item = (S
     Looked { found: groups.finish(), skipped, ran_out_of_time: walk.late }
 }
 
+/// The `.env` files in the person's projects.
+pub(crate) fn env_files(home: &Path) -> Vec<PathBuf> {
+    let mut walk = Walk { files: vec![], deadline: Instant::now() + LONGEST_LOOK, late: false };
+    walk.projects(home);
+    walk.files.retain(|path| is_env_file(path) && path.to_str().is_some());
+    walk.files
+}
+
+/// The credentials in one file that has already been read.
+pub(crate) fn in_text(path: &Path, text: &str, home: &Path) -> Vec<Found> {
+    let mut groups = Groups::default();
+    read(path, text, home, &mut groups);
+    groups.finish()
+}
+
 /// What agents and editors tell the programs they start. They look like keys, but only work for that session.
 fn is_of_a_session(name: &str) -> bool {
     ["CLAUDE_CODE_", "CODEX_", "CURSOR_", "VSCODE_"].iter().any(|start| name.starts_with(start)) && !name.ends_with("API_KEY")
@@ -115,8 +121,8 @@ const PROFILES: &[&str] = &[
     ".claude/settings.json",
 ];
 /// macOS asks the person before a program may look in these.
-const ASKED_ABOUT: &[&str] = if cfg!(target_os = "macos") { &["Desktop", "Documents", "Downloads"] } else { &[] };
-const IGNORED: &[&str] = &[
+pub(crate) const ASKED_ABOUT: &[&str] = if cfg!(target_os = "macos") { &["Desktop", "Documents", "Downloads"] } else { &[] };
+pub(crate) const IGNORED: &[&str] = &[
     "node_modules",
     "target",
     "build",
@@ -149,6 +155,22 @@ struct Walk {
 }
 
 impl Walk {
+    /// Every folder where the person may have projects. Returns the ones left out.
+    fn projects(&mut self, home: &Path) -> Vec<String> {
+        let mut skipped = Vec::new();
+        self.folder(&home.join(".t3/projects"), DEEPEST, false);
+        for folder in subfolders(home) {
+            let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if ASKED_ABOUT.contains(&name.as_str()) {
+                skipped.push(short(&folder, home));
+            } else if !name.starts_with('.') && !IGNORED.contains(&name.as_str()) {
+                self.folder(&folder, DEEPEST, false);
+            }
+        }
+        self.files.extend(direct_files(home).filter(|p| is_interesting(p)));
+        skipped
+    }
+
     fn folder(&mut self, folder: &Path, depth: usize, every_file: bool) {
         if Instant::now() > self.deadline {
             self.late = true;
@@ -180,11 +202,11 @@ fn listing(folder: &Path, folders: bool) -> impl Iterator<Item = PathBuf> {
     paths.into_iter()
 }
 
-fn subfolders(folder: &Path) -> impl Iterator<Item = PathBuf> {
+pub(crate) fn subfolders(folder: &Path) -> impl Iterator<Item = PathBuf> {
     listing(folder, true)
 }
 
-fn direct_files(folder: &Path) -> impl Iterator<Item = PathBuf> {
+pub(crate) fn direct_files(folder: &Path) -> impl Iterator<Item = PathBuf> {
     listing(folder, false)
 }
 
@@ -198,13 +220,19 @@ fn is_interesting(path: &Path) -> bool {
     name == ".env" || name.starts_with(".env.") || name.ends_with(".env") || name.ends_with(".p8") || is_secrets || exact.contains(&&*name)
 }
 
+/// Where a link can take the place of a value, because `akv run` reads them.
+pub(crate) fn is_env_file(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    is_interesting(path) && (name == ".env" || name.starts_with(".env.") || name.ends_with(".env"))
+}
+
 /// Its names look like credentials, but the values are in some other place.
 fn is_code(path: &Path) -> bool {
     const CODE: &[&str] = &["py", "js", "mjs", "cjs", "ts", "rb", "go", "rs", "php", "swift", "lua", "md", "html", "css", "log"];
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| CODE.contains(&e))
 }
 
-fn short(path: &Path, home: &Path) -> String {
+pub(crate) fn short(path: &Path, home: &Path) -> String {
     path.strip_prefix(home)
         .map_or_else(|_| path.display().to_string(), |rest| format!("~/{}", rest.display().to_string().replace(std::path::MAIN_SEPARATOR, "/")))
 }

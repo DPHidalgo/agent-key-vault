@@ -10,6 +10,7 @@ use crate::{Error, Result, bail, now, otp::Otp, proto::HttpRequest};
 
 /// How many earlier versions of an entry are kept, in case a new value turns out wrong.
 const VERSIONS_KEPT: usize = 10;
+const NAMES_KEPT: usize = 10;
 const LARGEST_IMAGE: usize = 64 * 1024;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -191,6 +192,9 @@ pub struct Tested {
 pub struct Entry {
     pub id: String,
     pub name: String,
+    /// What it was called before, so links to it keep working.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub former: Vec<String>,
     /// What it's for, so agents find the right one.
     pub description: String,
     /// How agents should use it.
@@ -358,6 +362,14 @@ impl Scopes {
     }
 }
 
+fn keep_name(former: &mut Vec<String>, old: &str, new: &str) {
+    former.retain(|n| !n.eq_ignore_ascii_case(new) && !n.eq_ignore_ascii_case(old));
+    if !old.eq_ignore_ascii_case(new) {
+        former.insert(0, old.into());
+    }
+    former.truncate(NAMES_KEPT);
+}
+
 /// Turns "App ID" into a name that works as an environment variable: `APP_ID`.
 pub fn field_name(text: &str) -> String {
     let mut name = String::new();
@@ -378,6 +390,8 @@ pub fn field_name(text: &str) -> String {
 #[serde(default, rename_all = "camelCase")]
 pub struct Contents {
     pub name: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub former: Vec<String>,
     pub icon: Icon,
     /// What agents may do with entries that don't say otherwise.
     pub access: Access,
@@ -401,6 +415,8 @@ impl Contents {
         if let Some(position) = self.entries.iter().position(|e| e.id == entry.id) {
             let old = self.entries.remove(position);
             entry.previous = old.previous.clone();
+            entry.former = old.former.clone();
+            keep_name(&mut entry.former, &old.name, &entry.name);
             entry.changed = now().max(old.changed + 1);
             // What was checked is no longer true of new values.
             let is_same = entry.test == old.test && entry.fields.iter().map(|f| &f.value).eq(old.fields.iter().map(|f| &f.value));
@@ -409,6 +425,7 @@ impl Contents {
         } else {
             entry.changed = now().max(self.deleted.remove(&entry.id).unwrap_or(0) + 1);
             entry.previous.clear();
+            entry.former.clear();
         }
         self.entries.push(entry);
         self.sort();
@@ -432,6 +449,11 @@ impl Contents {
         }
     }
 
+    pub fn rename(&mut self, name: &str) {
+        let old = std::mem::replace(&mut self.name, name.into());
+        keep_name(&mut self.former, &old, name);
+    }
+
     pub fn touch_info(&mut self) {
         self.info_changed = now().max(self.info_changed + 1);
     }
@@ -440,9 +462,10 @@ impl Contents {
     /// the values it replaces are kept as an earlier version. Both devices reach the same result.
     pub fn merge(&mut self, other: Contents) {
         let newer = |a: u64, b: u64, a_text: &str, b_text: &str| (a, a_text) >= (b, b_text);
-        let info = |c: &Contents| serde_json::to_string(&(&c.name, &c.icon, &c.access, &c.agents)).unwrap_or_default();
+        let info = |c: &Contents| serde_json::to_string(&(&c.name, &c.former, &c.icon, &c.access, &c.agents)).unwrap_or_default();
         if !newer(self.info_changed, other.info_changed, &info(self), &info(&other)) {
             self.name = other.name.clone();
+            self.former = other.former.clone();
             self.icon = other.icon.clone();
             self.access = other.access.clone();
             self.agents = other.agents.clone();

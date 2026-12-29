@@ -13,6 +13,12 @@ pub fn user_home() -> PathBuf {
     std::env::home_dir().unwrap_or_default()
 }
 
+/// The person's own folder, for an app that keeps its things in `home`. Tests have one of their own, so they never look
+/// through real files.
+pub fn user_of(home: &Path) -> PathBuf {
+    if overridden().is_none() && home == self::home() { user_home() } else { home.join("user") }
+}
+
 /// Settings, the activity log and backups. Vaults can be anywhere.
 pub fn home() -> PathBuf {
     overridden().unwrap_or_else(|| {
@@ -49,7 +55,7 @@ pub struct Suggestion {
 
 /// Folders worth offering for a vault: synced ones that exist here, then this computer only.
 pub fn suggested_folders(home: &Path) -> Vec<Suggestion> {
-    let user = if overridden().is_some() { home.join("user") } else { user_home() };
+    let user = user_of(home);
     let mut found = Vec::new();
     let mut add = |name: &str, root: PathBuf| {
         if root.is_dir() && !found.iter().any(|s: &Suggestion| s.name == name) {
