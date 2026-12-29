@@ -1,15 +1,24 @@
 # Agent Key Vault
 
-I was sick of keeping API keys in plain text files and of having no way to share them between my devices. So this is an encrypted vault for credentials of any kind, which coding agents can use without seeing what's inside.
+**Your API keys are in a file called `.env.old.GOOD`. We both know it.**
 
-You type one password. After that, Claude Code, Codex, Cursor and anything else that runs commands can call APIs, run deploys and log in with your credentials, as freely or as strictly as you decide for each one.
+Mine were too. I'm so lazy that I didn't even look for them myself, I made my agent do it. It found 16 that still worked, all in plain text, lying around like dirty socks.
+
+So I built them somewhere to live: an encrypted vault that coding agents can use without seeing what's inside.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/entry-dark.png">
-  <img src="assets/entry-light.png" width="860" alt="The list of entries, and one of them open with its values, instructions for agents, scopes and permissions">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/notice-dark.png">
+  <img src="assets/notice-light.png" width="460" alt="A notice under the menu bar icon with four requests. Each one can be refused or allowed, and so can all of them">
 </picture>
 
-It runs on macOS, Windows and Linux. It's young and nobody has audited it.
+## How it works
+
+1. **Your agent finds your keys, because you won't.** The app goes through your files, checks which keys still work and encrypts them. The agent only gets their names.
+2. **It asks when it needs one.** A notice drops from the menu bar and you say yes, no or always. On Windows and Linux it's a notification.
+3. **The app does the part with the key.** It calls the API itself and gives the agent only the answer. If a command needs the key, the command gets it and the app hides it from the output.
+4. **It's all in one encrypted file.** Put it in iCloud, Dropbox or any other folder and your other computers have it too. One password, no account, no server.
+
+It works with Claude Code, Codex, Cursor and anything else that runs commands, on macOS, Windows and Linux.
 
 ## Install
 
@@ -25,13 +34,18 @@ Apple and Microsoft don't know this app yet, so your computer stops it the first
 
 Choose a password, and click **Connect** next to your agent in Settings. Any other agent can use the `akv` command or its MCP server, `akv mcp`.
 
-Then tell your agent:
+Then tell your agent, from the sofa:
 
 > Save every key you find on this computer that still works in Agent Key Vault.
 
 It looks in `.env` files, shell profiles, `~/.config` and the settings of common tools, checks each key with its own service, and saves the ones that work. It only gets names and places, never values. Your files stay as they are. You can do the same yourself with **Find credentials**.
 
 ## What an entry can hold
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/entry-dark.png">
+  <img src="assets/entry-light.png" width="860" alt="The list of entries, and one of them open with its values, instructions for agents, scopes and permissions">
+</picture>
 
 - **As many lines as you need**: keys, passwords, user names, whole files, one-time codes.
 - **Where it can be sent**: one or more hosts, such as `api.stripe.com` or `*.example.com`.
@@ -60,28 +74,23 @@ One-time codes can be based on time or on a counter, and Steam's work too. Paste
 
 `akv help` has the rest. The MCP server offers the same things as tools, except running commands and reading values.
 
-### Things worth automating
+### Go to sleep, it's got this
 
-- **Leave it working overnight.** Set an entry to *Don't ask* and list where it can be sent. The agent gets on with it, and anywhere new still waits for you.
+- **Leave it working overnight.** The vault doesn't lock itself at 3am and leave your agent staring at a password prompt until breakfast, unless you ask it to. Set an entry to *Don't ask* and list where it can be sent. The agent gets on with it, and anywhere new still waits for you.
 - **Commit your `.env`.** Write `STRIPE_KEY=akv://Stripe/API_KEY` instead of the key, and start with `akv run --env-file .env -- npm start`. It works on every computer that has the vault.
 - **Answer when you can.** If you take too long, the agent gets an ID. It can leave `akv wait ID` running in the background and carry on with something else.
 - **Rotate a key end to end.** Create it through the API with `--save`, deploy it with `akv run`, delete the old one.
 - **Hear about a dead key before you need it.** Have everything checked every day, week or month.
 
-## When it needs you
+## It asks. Politely.
 
 On a Mac, a notice drops from the menu bar icon and stays until you answer. You can approve, fill in a key or unlock right there, without leaving what you're doing. On Windows and Linux you get a notification, and a small window in the corner if you want it.
 
 Nothing takes the keyboard or opens under your pointer, and buttons ignore clicks for a moment after they appear, so you can't approve something by accident. If you'd rather have silence, only the number on the icon changes.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/notice-dark.png">
-  <img src="assets/notice-light.png" width="460" alt="A notice under the menu bar icon with four requests. Each one can be refused or allowed, and so can all of them">
-</picture>
-
 Allow it once, for an hour, until you lock the vault, or always. For that entry, or for the whole vault. You can send the agent a message with your answer. If several requests are waiting, answer them one by one or all together.
 
-## As strict as you like
+## From "whatever" to paranoid
 
 Settings has three levels, and everything in them can be changed one by one:
 
@@ -117,6 +126,8 @@ On another computer, install the app, choose **Open…**, pick the folder, and t
 
 ## How safe is it?
 
+A stranger on the internet wants you to put your keys in their app. Be suspicious. It's young, nobody has audited it, and all the code is here. No jokes in this part.
+
 - Files use XChaCha20-Poly1305, with the key wrapped by your password through Argon2id (128 MiB). Names and values are encrypted. A vault's own name and icon aren't, so you can tell which one is locked.
 - There's no server, no account and no telemetry. The app connects to what your agents ask for, and to a credential's own service to check or renew it.
 - Only the `akv` that came with the app can talk to it, and only as your user. On macOS that's checked by its code signature. On Linux and Windows it's checked by its file, which is weaker.
@@ -134,6 +145,8 @@ What it can't do:
 Found a hole? Please [report it privately](https://github.com/DPHidalgo/agent-key-vault/security/advisories/new).
 
 ## Development
+
+Windows and Linux are tested by machines, but no human has spent a day with them yet. If you're the first, [tell me how it went](https://github.com/DPHidalgo/agent-key-vault/issues).
 
 You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org), and on Linux [Tauri's packages](https://tauri.app/start/prerequisites/).
 
