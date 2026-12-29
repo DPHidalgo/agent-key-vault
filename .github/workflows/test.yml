@@ -28,11 +28,14 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev xvfb dbus-x11
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test
+      # The rest still runs if one of them fails, to see everything at once.
+      - run: cargo test --no-fail-fast
         timeout-minutes: 15
-      - if: runner.os == 'Linux'
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: xvfb-run --auto-servernum dbus-run-session -- cargo xtask test-app
-      - if: runner.os != 'Linux'
+        timeout-minutes: 15
+      - if: ${{ !cancelled() && runner.os != 'Linux' }}
         run: cargo xtask test-app
         timeout-minutes: 15
-      - run: cargo clippy --workspace --all-targets --features tauri/custom-protocol -- -D warnings
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --workspace --all-targets --features tauri/custom-protocol -- -D warnings
