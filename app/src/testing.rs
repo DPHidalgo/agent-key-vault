@@ -15,6 +15,12 @@ pub fn start(app: &AppHandle) {
     });
 }
 
+/// Runs a script in the notice, which has its own page.
+#[tauri::command]
+pub fn test_in_notice(app: AppHandle, script: String) -> Result<(), String> {
+    app.get_webview_window(crate::windows::REQUESTS).ok_or("There's no notice.")?.eval(script).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn test_log(text: String) {
     println!("{text}");

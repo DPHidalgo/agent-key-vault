@@ -1,0 +1,324 @@
+// On a Mac, what agents wait for hangs from the menu bar icon. Each request can be answered on its own or with the rest,
+// and stays in its place until all of them are, so nothing moves under the pointer.
+
+import { CAPABILITIES } from './access.js';
+import { button, call, h, icon, iconButton, passwordInput, place, plural, say, toggle, valueInput } from './dom.js';
+import { emblem, glyph } from './glyphs.js';
+import { fillIn, hostOf } from './requests.js';
+
+const SETTLES_AFTER = 800;
+const SAYS_SO_FOR = 1300;
+const LASTS = [['once', 'Once', 'Allowed once'], ['hour', '1 hour', 'Allowed for 1 hour'], ['always', 'Always', 'Always allowed']];
+const REFUSED = 'Refused';
+/** What each kind of use is called when there's little room, its drawing, and its name where there's no host. */
+const USES = {
+  fetch: ['Read', 'globe'], send: ['Change', 'globe'], run: ['Command', 'terminal', 'Run a command'], code: ['Code', 'clock', 'Read the current code'], change: ['Edit', 'edit', 'Change the entry'], see: ['Shows it', 'show', 'See the values'], elsewhere: ['New place', 'globe'],
+};
+
+const card = h('section', { class: 'notice', role: 'dialog', 'aria-label': 'Agent Key Vault' });
+let view;
+/** Something to read that isn't a request. */
+let news = [];
+/** The requests on the notice, by their ID, with how each one ended. */
+const rows = new Map();
+/** The one that's open, if there are several. */
+let chosen = null;
+let lasts = 'once';
+/** Whether the notice should be out. It goes away once it's answered, and comes back with the next request. */
+let isWanted = true;
+let isAnswering = false;
+let leaving;
+
+const waiting = () => [...rows.values()].filter(({ outcome }) => !outcome);
+const uses = (list) => list.filter(({ request }) => request.kind === 'access');
+
+let settle;
+/** Ignores clicks for a moment after something moves, so nobody approves by accident. */
+function pause() {
+  card.classList.add('settling');
+  clearTimeout(settle);
+  settle = setTimeout(() => card.classList.remove('settling'), SETTLES_AFTER);
+}
+
+function draw() {
+  if (!isWanted || isAnswering) return;
+  const arrived = view.requests.filter(({ id }) => !rows.has(id));
+  const open = waiting();
+  if (arrived.length && !open.length) rows.clear();
+  // A form that's being filled in stays while others arrive.
+  else if (arrived.length && !chosen && open.length === 1 && open[0].request.kind !== 'access') chosen = open[0].request.id;
+  for (const request of arrived) rows.set(request.id, { request });
+  for (const row of waiting()) if (!view.requests.some(({ id }) => id === row.request.id)) row.outcome = 'Not needed now';
+
+  const left = waiting();
+  if (!left.some(({ request }) => request.id === chosen)) chosen = null;
+  if (!left.length) return news.length ? show(['news', news], newsCard) : goodbye();
+  clearTimeout(leaving);
+  leaving = null;
+  // Not part of the key, so what's typed stays when more requests arrive.
+  card.classList.toggle('several', rows.size > 1 && view.phase === 'open');
+  if (view.phase !== 'open') return show(['unlock'], () => unlockCard(left.filter(({ request }) => request.kind === 'unlock')));
+  const one = chosen ? rows.get(chosen) : rows.size === 1 && left[0];
+  if (one) return show([one.request.id], () => cards[one.request.kind](one));
+  return show(['list', [...rows.values()].map(({ request, outcome }) => [request.id, outcome])], listCard, arrived.length > 0);
+}
+
+/** Draws it if it's different, and tells the app how much room it needs. */
+function show(key, build, hasMoved = false) {
+  if (hasMoved || card.dataset.page !== key[0]) pause();
+  card.dataset.page = key[0];
+  place(card, key, () => {
+    queueMicrotask(() => card.querySelector('input, textarea')?.focus({ preventScroll: true }));
+    return build();
+  });
+  fit();
+}
+
+function fit() {
+  const { width, height } = card.getBoundingClientRect();
+  if (isWanted) call('fit_notice', { width: Math.ceil(width), height: Math.ceil(height), hasFields: Boolean(card.querySelector('input, textarea')) });
+}
+
+/** Says how it went and leaves. If somebody else took care of it, it just leaves. */
+function goodbye() {
+  if (leaving) return;
+  const said = [...new Set([...rows.values()].filter(({ isMine }) => isMine).map(({ outcome }) => outcome))];
+  if (!said.length) return close();
+  const isNo = said.length === 1 && said[0] === REFUSED;
+  show(['said'], () => [h('span', { class: isNo ? 'no' : '' }, glyph(isNo ? 'close' : 'check')), said.length === 1 ? said[0] : 'All answered']);
+  leaving = setTimeout(close, SAYS_SO_FOR);
+}
+
+function close() {
+  clearTimeout(leaving);
+  leaving = null;
+  isWanted = false;
+  chosen = null;
+  lasts = 'once';
+  rows.clear();
+  return call('close_notice');
+}
+
+/** Draws again once `action` is over, with whatever arrived meanwhile. */
+async function answer(action) {
+  isAnswering = true;
+  try {
+    await action();
+  } finally {
+    isAnswering = false;
+    await update();
+  }
+}
+
+const ended = (row, outcome) => Object.assign(row, { outcome, isMine: true });
+
+/** The same answer for each one, unless its agent has stopped waiting. */
+const answerEach = (list, reply) => answer(async () => {
+  for (const row of list) {
+    if (!view.requests.some(({ id }) => id === row.request.id)) continue;
+    const [outcome, details] = reply(row.request);
+    await call('answer', { request: row.request.id, answer: details });
+    ended(row, outcome);
+  }
+});
+const refuse = (list) => answerEach(list, () => [REFUSED, { allow: false }]);
+const allow = (list) => answerEach(list, ({ entry }) => {
+  // There's nowhere to keep a rule for something that doesn't exist yet.
+  const [key, , outcome] = LASTS.find(([name]) => name === (entry ? lasts : 'once'));
+  return [outcome, { allow: true, lasts: key }];
+});
+
+// Pieces
+
+const openApp = () => call('show_waiting').then(close);
+const goBack = async () => {
+  chosen = null;
+  draw();
+};
+const head = (image, title, about) => h('header', {}, iconButton('back', 'All requests', goBack, { class: 'bare back' }), image,
+  h('div', {}, h('h2', {}, title), about && h('p', {}, about)), iconButton('expand', 'Open in the app', openApp));
+const actions = (no, yes) => h('menu', {}, no, yes);
+const badge = (image, name) => icon(image, name, 'large');
+const hint = (...text) => h('p', { class: 'hint' }, text);
+
+function duration() {
+  const thumb = h('div', { class: 'lasts', role: 'group', 'aria-label': 'For how long' }, LASTS.map(([key, label], index) =>
+    h('button', { type: 'button', 'aria-pressed': String(key === lasts), onclick: ({ currentTarget }) => {
+      lasts = key;
+      thumb.style.setProperty('--at', index);
+      for (const other of thumb.children) other.setAttribute('aria-pressed', String(other === currentTarget));
+    } }, label)));
+  thumb.style.setProperty('--at', LASTS.findIndex(([key]) => key === lasts));
+  return thumb;
+}
+
+/** The host of a link that's only shown if it's certain, because it's what people decide on. */
+function splitLink(link) {
+  try {
+    const { host, protocol } = new URL(link);
+    const start = `${protocol}//${host}`;
+    return link.startsWith(start) && /^($|[/?#])/.test(link.slice(start.length)) ? { host, rest: link.slice(start.length) || '/' } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What an agent wants to do, in one place and one line. */
+function describe({ action, capabilities, newHost }) {
+  const main = ['see', 'run', 'send', 'fetch', 'code', 'change'].find((key) => capabilities.includes(key)) ?? capabilities[0];
+  const [short, drawing, name] = USES[main];
+  const [, method, link] = /^(\S+) (https?:\/\/\S+)/.exec(action) ?? [];
+  const parts = link && ['fetch', 'send'].includes(main) && splitLink(link);
+  return {
+    drawing, tag: newHost ? 'New place' : short, isRisky: Boolean(newHost) || main === 'see',
+    title: newHost ?? parts?.host ?? name ?? CAPABILITIES[main][0],
+    text: parts ? `${method} ${parts.rest}${action.slice(method.length + 1 + link.length)}` : action,
+    line: newHost ?? (parts ? `${main === 'fetch' ? 'Read from' : 'Change something on'} ${parts.host}` : action.split('\n')[0]),
+    warning: newHost ? null : ['see', 'run'].includes(main) && CAPABILITIES[main][1],
+  };
+}
+
+const cards = {
+  access(row) {
+    const { agent, icon: image, entry, entryName, vaultName, newHost, directory } = row.request;
+    const { drawing, tag, isRisky, title, text, warning } = describe(row.request);
+    return [
+      head(badge(image, entryName), `${agent} wants to use ${entryName}`, vaultName),
+      h('div', { class: 'what' }, h('div', {}, glyph(drawing), h('strong', {}, title), h('span', { class: isRisky ? 'tag risky' : 'tag' }, tag)),
+        h('pre', {}, text), directory && h('p', { class: 'path' }, `in ${directory}`)),
+      newHost && hint(`${entryName} has never been sent there. Allow it only if you recognize it.`),
+      warning && hint(warning),
+      entry && duration(),
+      actions(button('Refuse', () => refuse([row])), button('Allow', () => allow([row]), { class: 'primary' })),
+    ];
+  },
+
+  unlock: (row) => unlockCard([row], view.vaults.find(({ id }) => id === row.request.vault)),
+
+  credentials(row) {
+    const { agent, request: wanted } = row.request;
+    const vaults = view.vaults.filter((vault) => vault.isOpen && (!row.request.vault || vault.id === row.request.vault));
+    const existing = vaults.flatMap((vault) => vault.entries).find(({ id }) => id === row.request.entry);
+    const name = existing?.name ?? wanted.entry.split('/').pop();
+    const top = head(badge(existing?.icon, name), `${agent} needs ${name}`, wanted.reason);
+    const later = button('Not now', () => refuse([row]));
+    if (!vaults.length) return [top, hint('It needs an open vault to keep it in.'), actions(later, button('Open the app', openApp, { class: 'primary' }))];
+
+    const vault = vaults.find((item) => item.entries.includes(existing)) ?? vaults[0];
+    const hosts = [...new Set([...(existing?.hosts ?? []), ...wanted.hosts])];
+    const fields = wanted.fields.map(({ name: field, kind, hint: help }) => {
+      const value = valueInput(kind, '', help ? { placeholder: help } : {});
+      return { name: field, kind, value, row: h('label', {}, h('span', {}, field), h('div', {}, value.input, value.show)) };
+    });
+    return h('form', { onsubmit: submitted(async () => {
+      await fillIn(row.request, vault.id, existing, fields.map(({ name: field, kind, value }) => ({ name: field, kind, value: value.input.value })), { name, hosts });
+      ended(row, 'Saved');
+    }) }, top, h('div', { class: 'fields' }, fields.map(({ row: line }) => line)),
+      hint(`Saved in ${vault.name}. ${agent} never sees it${hosts.length ? `, and it can only be sent to ${hosts.join(', ')}` : ''}. `,
+        wanted.url && button(`Get it at ${hostOf(wanted.url)}`, () => call('open_link', { url: wanted.url }), { class: 'link' })),
+      actions(later, h('button', { type: 'submit', class: 'primary' }, 'Save')));
+  },
+};
+
+/** The whole app, or one vault that has its own password. */
+function unlockCard(list, vault) {
+  const agents = [...new Set(list.map(({ request }) => request.agent))];
+  const password = passwordInput(vault ? `Password of ${vault.name}` : 'Main password', { placeholder: vault ? 'Its password' : 'Main password' });
+  const link = toggle('The main password opens it from now on', true);
+  return h('form', { onsubmit: submitted(async () => {
+    if (vault) await call('unlock_vault', { vault: vault.id, password: password.value, link: link.input.checked });
+    else await call('unlock', { password: password.value });
+    list.forEach((row) => ended(row, 'Unlocked'));
+  }) }, head(vault ? badge(vault.icon, vault.name) : emblem(), vault ? `Unlock ${vault.name}` : 'Unlock to continue', agents.length > 0 && `${agents.join(' and ')} ${agents.length > 1 ? 'are' : 'is'} waiting`),
+    h('div', { class: 'fields' }, password.input), vault && link.row, actions(button('Not now', () => refuse(list)), h('button', { type: 'submit', class: 'primary' }, 'Unlock')));
+}
+
+const submitted = (action) => async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector('[type=submit]');
+  form.querySelector('.problem')?.remove();
+  submit.disabled = true;
+  try {
+    await answer(action);
+  } catch (error) {
+    if (error !== 'cancelled') form.querySelector('menu').before(h('p', { class: 'problem', role: 'alert' }, String(error)));
+    form.querySelector('input[type=password]')?.select();
+  } finally {
+    submit.disabled = false;
+  }
+};
+
+function listCard() {
+  const all = [...rows.values()];
+  const left = waiting();
+  const allowed = uses(left);
+  const agents = [...new Set(all.map(({ request }) => request.agent))];
+  return [
+    head(h('span', { class: 'icon large many' }, left.length), `${plural(left.length, 'request')} from ${agents.length > 2 ? `${agents.length} agents` : agents.join(' and ')}`, left.length > 1 ? 'Answer each one, or all together' : 'The last one'),
+    h('ul', {}, all.map((row) => {
+      const { request, outcome } = row;
+      const vault = view.vaults.find(({ id }) => id === request.vault);
+      const { name, image, line, isRisky, tag, drawing, step } = {
+        access: () => ({ name: request.entryName, image: request.icon, ...describe(request) }),
+        credentials: () => ({ name: request.request.entry.split('/').pop(), line: 'Needs you to fill it in', drawing: 'edit', step: 'Fill in' }),
+        unlock: () => ({ name: vault?.name ?? 'Agent Key Vault', image: vault?.icon, line: 'Is locked', drawing: 'open', step: 'Unlock' }),
+      }[request.kind]();
+      const open = async () => {
+        chosen = request.id;
+        draw();
+      };
+      const isUse = request.kind === 'access';
+      return h('li', { class: outcome ? 'answered' : '' }, icon(image, name, 'medium'),
+        h('button', { type: 'button', class: 'about', title: 'See everything', disabled: Boolean(outcome), onclick: open }, h('strong', {}, name, isRisky && h('span', { class: 'tag risky' }, tag)), h('small', {}, line)),
+        outcome ? h('span', { class: 'outcome' }, outcome) : [
+          iconButton('close', `Refuse ${name}`, () => refuse([row]), { class: 'round' }),
+          isUse ? iconButton('check', `Allow ${name}`, () => allow([row]), { class: 'round primary' }) : iconButton(drawing, `${step} ${name}`, open, { class: 'round primary' })]);
+    })),
+    allowed.length > 0 && duration(),
+    actions(button(left.length > 1 ? 'Refuse all' : 'Refuse', () => refuse(left)),
+      allowed.length > 0 && button(allowed.length === 1 ? `Allow ${allowed[0].request.entryName}` : allowed.length === left.length ? `Allow all ${allowed.length}` : `Allow ${allowed.length}`, () => allow(allowed), { class: 'primary' })),
+  ];
+}
+
+const newsCard = () => [
+  head(emblem(), news[0].title, news[0].text),
+  actions(button('Open the app', async () => {
+    news = [];
+    await call('show_main');
+    draw();
+  }), button('OK', async () => {
+    news = news.slice(1);
+    draw();
+  }, { class: 'primary' })),
+];
+
+let isBusy = false;
+let isStale = false;
+/** One refresh at a time; anything that happens meanwhile needs just one more. */
+async function update() {
+  isStale = true;
+  if (isBusy) return;
+  isBusy = true;
+  while (isStale) {
+    isStale = false;
+    try {
+      news.push(...await call('take_news'));
+      view = await call('view');
+      draw();
+    } catch (error) {
+      say(error);
+    }
+  }
+  isBusy = false;
+}
+
+document.body.append(card);
+// Boxes grow with what's typed in them.
+new ResizeObserver(fit).observe(card);
+window.__TAURI__.event.listen('changed', () => isWanted && update());
+window.__TAURI__.event.listen('notice', () => {
+  isWanted = true;
+  update();
+});
+update();

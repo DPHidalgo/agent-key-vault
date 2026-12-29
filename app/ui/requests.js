@@ -124,16 +124,8 @@ const cards = {
       event.preventDefault();
       submit.disabled = true;
       try {
-        const filled = [...fields.map(({ name, kind, value }) => ({ name, kind, value: value.input.value })), ...extra.read()].filter(({ value }) => value);
-        if (!filled.length) throw 'Fill in at least one line.';
-        const entry = existing ? await call('reveal', { vault: target.value, entry: existing.id }) : { name: name.value, icon: {}, fields: [], agents: {}, docs: [], scopes: { columns: [], rows: [] } };
-        const names = new Set(filled.map(({ name }) => name.toUpperCase()));
-        await call('fill', { request: request.id, vault: target.value, message: message.value, entry: {
-          ...entry,
-          fields: [...entry.fields.filter(({ name }) => !names.has(name.toUpperCase())), ...filled],
-          hosts: readHosts(hosts),
-          agents: free.input.checked ? { ...entry.agents, [agent]: PRESETS.free } : entry.agents,
-        } });
+        const filled = [...fields.map(({ name, kind, value }) => ({ name, kind, value: value.input.value })), ...extra.read()];
+        await fillIn(request, target.value, existing, filled, { name: name.value, hosts: readHosts(hosts), message: message.value, agents: free.input.checked ? { [agent]: PRESETS.free } : {} });
       } catch (error) {
         if (error !== 'cancelled') say(error);
       } finally {
@@ -149,7 +141,17 @@ const cards = {
   },
 };
 
-function hostOf(url) {
+/** Saves what the person typed for an agent, next to what the entry already had. */
+export async function fillIn(request, vault, existing, typed, { name, hosts, message = '', agents = {} }) {
+  const filled = typed.filter(({ value }) => value);
+  if (!filled.length) throw 'Fill in at least one line.';
+  const entry = existing ? await call('reveal', { vault, entry: existing.id }) : { name, icon: {}, fields: [], agents: {}, docs: [], scopes: { columns: [], rows: [] } };
+  const names = new Set(filled.map((field) => field.name.toUpperCase()));
+  const fields = [...entry.fields.filter((field) => !names.has(field.name.toUpperCase())), ...filled];
+  await call('fill', { request: request.id, vault, message, entry: { ...entry, fields, hosts, agents: { ...entry.agents, ...agents } } });
+}
+
+export function hostOf(url) {
   try {
     return new URL(url).host;
   } catch {

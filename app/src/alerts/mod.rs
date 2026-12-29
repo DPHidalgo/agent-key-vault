@@ -1,21 +1,26 @@
-//! System notifications. They make a sound and wait in the corner; nothing appears under the pointer.
+//! How the app calls for the person: a notice under the menu bar icon on a Mac, and the system's notifications elsewhere.
+//! Nothing appears under the pointer.
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
-mod macos;
+pub mod notice;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(not(target_os = "macos"))]
 use std::sync::Arc;
 
+#[cfg(not(target_os = "macos"))]
 use akv_core::hub::{Answer, Hub, Lasts};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
+#[cfg(not(target_os = "macos"))]
+use tauri::Manager;
 
 #[cfg(target_os = "linux")]
 use linux as platform;
 #[cfg(target_os = "macos")]
-use macos as platform;
+use notice as platform;
 #[cfg(windows)]
 use windows as platform;
 
@@ -25,7 +30,8 @@ pub struct Notice {
     pub title: String,
     pub text: String,
     pub sound: bool,
-    /// Offers “Allow Once” and “Refuse” in the notification itself.
+    /// Offers “Allow Once” and “Refuse” in the notification itself. The notice on a Mac always does.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub can_allow: bool,
 }
 
@@ -47,6 +53,7 @@ pub fn are_blocked() -> bool {
     platform::are_blocked()
 }
 
+#[cfg(not(target_os = "macos"))]
 /// What happens when a notification is clicked. `action` is `allow`, `refuse` or anything else to open it.
 fn clicked(app: &AppHandle, id: &str, action: &str) {
     let answer = |allow| Answer { allow, lasts: Lasts::Once, whole_vault: false, message: String::new() };

@@ -11,7 +11,7 @@ import { folderPicker, newVault, openExisting, vaultPage } from './vault.js';
 const isRequestsWindow = location.hash === '#requests';
 let view;
 /** `entry` is the one that's open, in the pages that have a list. */
-let page = { name: 'all' };
+let page = { name: location.search === '?requests' ? 'requests' : 'all' };
 let search = '';
 /** Goes up when something that isn't in the view may be different. */
 let version = 0;
@@ -227,4 +227,5 @@ window.__TAURI__.event.listen('changed', () => {
   if (page.name === 'activity') version += 1;
   update();
 });
+window.__TAURI__.event.listen('go', ({ payload }) => go({ name: payload }));
 update();

@@ -88,6 +88,20 @@ pub fn run() -> Result {
         }
         Ok(())
     })?;
+
+    if cfg!(target_os = "macos") {
+        until(&lines, "ONE BY ONE")?;
+        thread::scope(|scope| -> Result {
+            let edits = [["Echo", "three.example.com", "Changed"], ["Weekly", "four.example.com", "said no"]];
+            let edits = edits.map(|[entry, host, answer]| (scope.spawn(move || akv(&["--wait", "20", "edit", entry, "--host", host])), answer));
+            until(&lines, "on its own in the notice")?;
+            for (edit, answer) in edits {
+                let (_, text) = edit.join().expect("it ran")?;
+                check(text.contains(answer), &format!("Its agent hears “{answer}”"), &text)?;
+            }
+            Ok(())
+        })?;
+    }
     until(&lines, "DONE")?;
 
     for file in files(&app.home).into_iter().filter(|f| !f.ends_with("ui.js")) {

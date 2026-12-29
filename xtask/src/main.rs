@@ -8,6 +8,8 @@ use std::{
     process::{Command, ExitCode},
 };
 
+const DISTRIBUTION: &str = "Developer ID Application";
+
 type Result<T = ()> = std::result::Result<T, String>;
 
 const USAGE: &str = "\
@@ -22,7 +24,8 @@ fn main() -> ExitCode {
     let task = arguments.next().unwrap_or_default();
     let rest: Vec<_> = arguments.collect();
     let result = match task.as_str() {
-        "build" => build(&rest),
+        // A development certificate has the name of its owner, so it isn't for sharing.
+        "build" => build(&rest, &[DISTRIBUTION]),
         "install" => install(),
         "test" => cargo(&["test"]).and_then(|()| test_app::run()),
         "test-app" => test_app::run(),
@@ -57,7 +60,7 @@ fn prepare(profile: &str, target: Option<&str>) -> Result {
         arguments.push("--release");
     }
     arguments.extend(target.into_iter().flat_map(|t| ["--target", t]));
-    cargo(&arguments)?;
+    run(anonymous(Command::new(env!("CARGO")).args(arguments).current_dir(root())))?;
     let version = Command::new("rustc").arg("-vV").output().map_err(|e| e.to_string())?;
     let version = String::from_utf8_lossy(&version.stdout).into_owned();
     let computer = target.or_else(|| version.lines().find_map(|l| l.strip_prefix("host: "))).ok_or("rustc didn't say which computer this is.")?;
@@ -69,25 +72,34 @@ fn prepare(profile: &str, target: Option<&str>) -> Result {
     Ok(())
 }
 
-fn build(arguments: &[String]) -> Result {
+/// Leaves the folders of this computer, and so the name of whoever builds it, out of the program.
+fn anonymous(command: &mut Command) -> &mut Command {
+    let home = env::home_dir().unwrap_or_default();
+    let libraries = env::var_os("CARGO_HOME").map_or(home.join(".cargo"), PathBuf::from);
+    // The last one that matches wins.
+    let names = [(home, "home"), (libraries, "cargo"), (root(), "agent-key-vault")];
+    let flags: Vec<_> = names.iter().map(|(folder, name)| format!("--remap-path-prefix={}={name}", folder.display())).collect();
+    command.env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"))
+}
+
+fn build(arguments: &[String], certificates: &[&str]) -> Result {
     let target = arguments.iter().position(|a| a == "--target").and_then(|i| arguments.get(i + 1));
     prepare("release", target.map(String::as_str))?;
     let mut command = Command::new(if cfg!(windows) { "npx.cmd" } else { "npx" });
     command.args(["--yes", "@tauri-apps/cli@2", "build"]).args(arguments).current_dir(root().join("app"));
     if cfg!(target_os = "macos") && env::var_os("APPLE_SIGNING_IDENTITY").is_none() {
-        let identity = signing_identity();
+        let identity = signing_identity(certificates);
         println!("Signing with {}", if identity == "-" { "no certificate" } else { &identity });
         command.env("APPLE_SIGNING_IDENTITY", identity);
     }
-    run(&mut command)
+    run(anonymous(&mut command))
 }
 
-/// A real certificate keeps the keychain and notification permissions between builds.
-fn signing_identity() -> String {
+fn signing_identity(certificates: &[&str]) -> String {
     let output = Command::new("security").args(["find-identity", "-v", "-p", "codesigning"]).output();
     let text = output.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     let names: Vec<_> = text.lines().filter_map(|l| l.split('"').nth(1)).collect();
-    let found = ["Developer ID Application", "Apple Development"].iter().find_map(|kind| names.iter().find(|n| n.starts_with(kind)));
+    let found = certificates.iter().find_map(|kind| names.iter().find(|n| n.starts_with(*kind)));
     found.map_or("-".into(), |n| n.to_string())
 }
 
@@ -95,7 +107,8 @@ fn install() -> Result {
     if !cfg!(target_os = "macos") {
         return Err("Run `cargo xtask build` and open the installer in target/release/bundle.".into());
     }
-    build(&["--bundles".into(), "app".into()])?;
+    // Any certificate lets macOS know it's the same app after an update, so it doesn't ask again for the key it remembers.
+    build(&["--bundles".into(), "app".into()], &[DISTRIBUTION, "Apple Development"])?;
     let _ = Command::new("osascript").args(["-e", "quit app id \"com.dphidalgo.agent-key-vault\""]).output();
     let app = "/Applications/Agent Key Vault.app";
     if Path::new(app).exists() {

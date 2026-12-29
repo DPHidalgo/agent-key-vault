@@ -99,11 +99,12 @@ const tabs = {
   notices(view) {
     const { settings, platform } = view;
     const save = saver(view);
-    const system = platform === 'macos' ? 'System Settings › Notifications' : 'your system’s settings';
+    const isMac = platform === 'macos';
+    const ways = isMac ? [['notification', 'A notice under the icon'], ['quiet', 'Only the icon']] : [['notification', 'A notification'], ['window', 'A notification and a small window'], ['quiet', 'Only the icon']];
     return [
-      view.notificationsBlocked && settings.alert !== 'quiet' && h('p', { class: 'banner' }, `Notifications are off, so requests open a small window in the corner instead. Turn them on in ${system}.`),
+      view.notificationsBlocked && settings.alert !== 'quiet' && h('p', { class: 'banner' }, `Notifications are off, so requests open a small window in the corner instead. Turn them on in your system’s settings.`),
       h('div', { class: 'card' },
-        setting('When an agent needs you', 'Nothing takes the keyboard or appears under your pointer.', select([['notification', 'A notification'], ['window', 'A notification and a small window'], ['quiet', 'Only the icon']], settings.alert, (alert) => save({ alert }))),
+        setting('When an agent needs you', 'Nothing takes the keyboard or appears under your pointer.', select(ways, isMac && settings.alert === 'window' ? 'notification' : settings.alert, (alert) => save({ alert }))),
         toggle('Play a sound', settings.sound, (sound) => save({ sound })).row,
         setting('Refuse by itself after', 'In minutes. The agent is told you didn’t answer.', number(settings.requestMinutes, (requestMinutes) => save({ requestMinutes }), { fallback: 15, max: 1440 }))),
       h('div', { class: 'card' },

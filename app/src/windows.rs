@@ -1,27 +1,39 @@
-//! The main window, and a small one for requests that never takes the keyboard by itself.
+//! The main window, and what shows the requests without taking the keyboard: a notice on a Mac, and a small window elsewhere.
 
 use akv_core::paths;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 const MAIN_SIZE: (f64, f64) = (1080.0, 720.0);
+#[cfg(not(target_os = "macos"))]
 const REQUESTS_SIZE: (f64, f64) = (420.0, 460.0);
 const TITLE_BAR: f64 = 32.0;
-const FAR_AWAY: f64 = -8000.0;
+pub const FAR_AWAY: f64 = -8000.0;
+pub const REQUESTS: &str = "requests";
 
 /// `cargo xtask test-app` uses the real windows, but away from whoever is working on this computer.
-fn is_test() -> bool {
+pub fn is_test() -> bool {
     cfg!(debug_assertions) && paths::overridden().is_some() && std::env::var_os("AKV_TEST_SCRIPT").is_some()
 }
 
 pub fn show_main(app: &AppHandle) {
+    show_page(app, None);
+}
+
+/// Opens the main window on one of its pages, or as it was.
+pub fn show_page(app: &AppHandle, page: Option<&'static str>) {
     let app = app.clone();
     let _ = app.clone().run_on_main_thread(move || {
         #[cfg(target_os = "macos")]
         if !is_test() {
             let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
         }
-        let window = app.get_webview_window("main").or_else(|| {
-            let mut builder = fixed(&app, "main", "index.html", MAIN_SIZE)
+        let existing = app.get_webview_window("main");
+        if existing.is_some() {
+            let _ = page.map(|page| app.emit_to("main", "go", page));
+        }
+        let window = existing.or_else(|| {
+            let url = page.map_or("index.html".into(), |page| format!("index.html?{page}"));
+            let mut builder = fixed(&app, "main", &url, MAIN_SIZE)
                 .title("Agent Key Vault")
                 // So a picture of a QR code can be dropped on the page.
                 .disable_drag_drop_handler()
@@ -48,13 +60,20 @@ pub fn show_main(app: &AppHandle) {
     });
 }
 
+/// `focus` is true only when the person asked for it, for example from the menu of the icon.
+#[cfg(target_os = "macos")]
+pub fn show_requests(app: &AppHandle, focus: bool) {
+    crate::alerts::notice::open(app, focus);
+}
+
 /// `focus` is true only when the person asked for it, for example by clicking a notification.
+#[cfg(not(target_os = "macos"))]
 pub fn show_requests(app: &AppHandle, focus: bool) {
     let app = app.clone();
     let _ = app.clone().run_on_main_thread(move || {
-        let existing = app.get_webview_window("requests");
+        let existing = app.get_webview_window(REQUESTS);
         let window = existing.or_else(|| {
-            let mut builder = fixed(&app, "requests", "index.html#requests", REQUESTS_SIZE)
+            let mut builder = fixed(&app, REQUESTS, "index.html#requests", REQUESTS_SIZE)
                 .title("Agent requests")
                 .always_on_top(true)
                 .visible_on_all_workspaces(true)
@@ -80,9 +99,12 @@ pub fn show_requests(app: &AppHandle, focus: bool) {
 }
 
 pub fn hide_requests(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("requests") {
+    // The notice leaves by itself, once it has said how it went.
+    #[cfg(not(target_os = "macos"))]
+    if let Some(window) = app.get_webview_window(REQUESTS) {
         let _ = window.hide();
     }
+    let _ = app;
 }
 
 /// Without windows it's only a menu bar app.
@@ -111,6 +133,7 @@ fn desk(app: &AppHandle) -> Option<(LogicalPosition<f64>, LogicalSize<f64>)> {
     Some((area.position.to_logical(scale), area.size.to_logical(scale)))
 }
 
+#[cfg(not(target_os = "macos"))]
 /// The bottom right corner, away from notifications and from most of what people click.
 fn corner(app: &AppHandle) -> Option<LogicalPosition<f64>> {
     if is_test() {
@@ -121,7 +144,7 @@ fn corner(app: &AppHandle) -> Option<LogicalPosition<f64>> {
 }
 
 /// The windows never leave the app's own page.
-fn is_ours(url: &tauri::Url) -> bool {
+pub fn is_ours(url: &tauri::Url) -> bool {
     url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost")
 }
 

@@ -105,6 +105,32 @@
     await until('the cards to go', () => !document.querySelector('article'));
     await log('ok   Several requests are approved together');
 
+    // One by one, in the notice of a Mac. It's another page, so a script of its own uses it.
+    if ((await invoke('view')).platform === 'macos') {
+      await log('ONE BY ONE');
+      await until('both requests', () => document.querySelector('#go-requests')?.textContent.includes('2 requests'));
+      const inNotice = (action) => invoke('test_in_notice', { script: `(async () => {
+        const log = (text) => window.__TAURI__.core.invoke('test_log', { text });
+        const find = async (what) => {
+          for (let turn = 0; turn < 200; turn += 1) {
+            const found = document.querySelector(what);
+            if (found && !found.disabled) return found;
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          throw new Error('the notice has no ' + what + '. It says: ' + document.body.innerText);
+        };
+        try { ${action} } catch (error) { log('FAIL ' + error.message); }
+      })()` });
+      await inNotice(`
+        (await find('[aria-label="Allow Echo"]')).click();
+        await find('.answered');
+        if (!document.querySelector('.answered').innerText.includes('Allowed once')) throw new Error('it doesn’t say how it went');
+        (await find('[aria-label="Refuse Weekly"]')).click();
+        await find('[data-page=said]');
+        await log('ok   Each request is answered on its own in the notice');`);
+      await until('nothing waiting', () => !document.querySelector('#go-requests'));
+    }
+
     // Access
     (await until('the entry in the list', () => [...document.querySelectorAll('.row-entry')].find((item) => item.textContent.includes('Echo')))).click();
     await title('Echo');

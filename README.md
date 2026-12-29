@@ -70,11 +70,13 @@ One-time codes can be based on time or on a counter, and Steam's work too. Paste
 
 ## When it needs you
 
-You get a notification with a sound, and a number on the menu bar or tray icon. Nothing takes the keyboard or opens under your pointer, and buttons ignore clicks for a moment after they appear, so you can't approve something by accident. You can also ask for a small window in the corner, or for silence.
+On a Mac, a notice drops from the menu bar icon and stays until you answer. You can approve, fill in a key or unlock right there, without leaving what you're doing. On Windows and Linux you get a notification, and a small window in the corner if you want it.
+
+Nothing takes the keyboard or opens under your pointer, and buttons ignore clicks for a moment after they appear, so you can't approve something by accident. If you'd rather have silence, only the number on the icon changes.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/ask-dark.png">
-  <img src="assets/ask-light.png" width="315" alt="Codex asks for RevenueCat credentials, with a line for each value and a reason">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/notice-dark.png">
+  <img src="assets/notice-light.png" width="460" alt="A notice under the menu bar icon with four requests. Each one can be refused or allowed, and so can all of them">
 </picture>
 
 Allow it once, for an hour, until you lock the vault, or always. For that entry, or for the whole vault. You can send the agent a message with your answer. If several requests are waiting, answer them one by one or all together.
@@ -144,6 +146,6 @@ cargo xtask test        # Those, and the real app on a throwaway vault
 
 `crates/core` has the vaults, the rules and everything that touches a key. `crates/cli` is `akv`. `app` is the window, built with [Tauri](https://tauri.app), and its interface is plain JavaScript with no dependencies. The known services are in `crates/core/src/services.rs`, one line each, if you want to add yours.
 
-To release, push a tag such as `v1.2.3`. GitHub makes a draft with the installers for Windows and Linux. On a Mac with the certificate, add the other two with `cargo xtask build --bundles dmg --target aarch64-apple-darwin`, the same for `x86_64-apple-darwin`, and `gh release upload`.
+To release, push a tag such as `v1.2.3`. GitHub makes a draft with the installers for Windows and Linux. On a Mac, add the other two with `cargo xtask build --bundles dmg --target aarch64-apple-darwin`, the same for `x86_64-apple-darwin`, and `gh release upload`. The programs don't have the folders of your computer in them, and they're only signed with your name if you have a Developer ID certificate.
 
 [MIT](LICENSE)

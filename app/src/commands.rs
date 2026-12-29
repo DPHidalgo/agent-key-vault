@@ -284,6 +284,30 @@ fn show_main(app: AppHandle) {
     windows::show_main(&app);
 }
 
+#[tauri::command]
+fn show_waiting(app: AppHandle) {
+    windows::show_page(&app, Some("requests"));
+}
+
+/// The notice says how big it is, and whether there's something to type in.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn fit_notice(app: AppHandle, width: f64, height: f64, has_fields: bool) {
+    alerts::notice::fit(&app, width, height, has_fields);
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn close_notice(app: AppHandle) {
+    alerts::notice::close(&app);
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn take_news() -> Vec<alerts::notice::News> {
+    alerts::notice::take_news()
+}
+
 pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         view,
@@ -331,7 +355,16 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         connect_agent,
         install_tool,
         show_main,
+        show_waiting,
+        #[cfg(target_os = "macos")]
+        fit_notice,
+        #[cfg(target_os = "macos")]
+        close_notice,
+        #[cfg(target_os = "macos")]
+        take_news,
         #[cfg(debug_assertions)]
         crate::testing::test_log,
+        #[cfg(debug_assertions)]
+        crate::testing::test_in_notice,
     ]
 }
