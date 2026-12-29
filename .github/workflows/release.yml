@@ -1,0 +1,76 @@
+# A tag like v1.2.3 makes a draft release with the installers for Windows and Linux. The ones for macOS come from a Mac
+# with the signing certificate, as the README explains. Run by hand, it only builds and tries them.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    steps:
+      - if: github.ref_type == 'tag'
+        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Agent Key Vault ${GITHUB_REF_NAME#v}" --generate-notes
+
+  build:
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Ubuntu, so that the packages also work on older systems.
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup update stable && rustup default stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf xvfb dbus-x11 rpm
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo xtask build
+
+      - name: Install them and try them
+        run: |
+          # Starts the app on an empty folder and waits until its akv reaches it.
+          cat > "$RUNNER_TEMP/try.sh" <<'END'
+          "$1" --hidden &
+          for _ in $(seq 60); do
+            answer=$("$2" list 2>&1)
+            if [[ $answer == *"set up yet"* ]]; then echo "ok   $1"; kill $!; exit 0; fi
+            sleep 1
+          done
+          echo "FAIL $1: $answer"
+          exit 1
+          END
+          cd target/release/bundle
+          if [ "$RUNNER_OS" = Windows ]; then
+            ./nsis/*-setup.exe //S
+            folder=$(cygpath "$LOCALAPPDATA")/Agent\ Key\ Vault
+            AKV_HOME="$RUNNER_TEMP\\installed" bash "$RUNNER_TEMP/try.sh" "$folder/agent-key-vault.exe" "$folder/akv.exe"
+          else
+            sudo apt-get install -y ./deb/*.deb
+            rpm -qlp rpm/*.rpm | grep -x /usr/bin/akv
+            export APPIMAGE_EXTRACT_AND_RUN=1
+            image=$(realpath appimage/*.AppImage)
+            AKV_HOME="$RUNNER_TEMP/deb" xvfb-run --auto-servernum dbus-run-session -- bash "$RUNNER_TEMP/try.sh" /usr/bin/agent-key-vault /usr/bin/akv
+            AKV_HOME="$RUNNER_TEMP/image" xvfb-run --auto-servernum dbus-run-session -- bash "$RUNNER_TEMP/try.sh" "$image" "$RUNNER_TEMP/image/akv"
+          fi
+
+      - if: github.ref_type == 'tag'
+        run: |
+          shopt -s nullglob
+          gh release upload "$GITHUB_REF_NAME" target/release/bundle/{nsis/*-setup.exe,deb/*.deb,rpm/*.rpm,appimage/*.AppImage}

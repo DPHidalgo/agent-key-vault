@@ -111,7 +111,8 @@ pub fn entry(entry: &Summary) -> String {
     let name = if entry.name.contains(' ') { format!("\"{}\"", entry.name) } else { entry.name.clone() };
     let mut examples = Vec::new();
     if let (Some(host), Some(secret)) = (entry.hosts.first(), entry.fields.iter().find(|f| f.kind == FieldKind::Secret)) {
-        examples.push(format!("akv http {name} GET https://{}/... -H 'Authorization: Bearer {{{{{}}}}}'", host.trim_start_matches("*."), secret.name));
+        let scheme = if host.starts_with("localhost") { "http" } else { "https" };
+        examples.push(format!("akv http {name} GET {scheme}://{}/... -H 'Authorization: Bearer {{{{{}}}}}'", host.trim_start_matches("*."), secret.name));
     }
     examples.push(format!("akv run -e {name} -- COMMAND"));
     if entry.fields.iter().any(|f| f.kind == FieldKind::Otp) {

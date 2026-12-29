@@ -58,7 +58,15 @@ pub fn look(paths: &[PathBuf], home: &Path, environment: impl Iterator<Item = (S
     }
     for path in paths {
         // A file named by the person is read whatever it's called.
-        if path.is_file() { walk.files.push(path.clone()) } else { walk.folder(path, DEEPEST, false) }
+        if path.is_file() {
+            walk.files.push(path.clone());
+            continue;
+        }
+        // Folders like ~/.config/stripe are only for settings, so any file in them may have a key.
+        let whole = std::path::absolute(path).unwrap_or_else(|_| path.clone());
+        let is_hidden = whole.strip_prefix(home).unwrap_or(&whole).components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
+        walk.files.extend(direct_files(path).filter(|p| matches!(p.extension().and_then(|e| e.to_str()), None | Some("txt" | "key" | "token"))));
+        walk.folder(path, DEEPEST, is_hidden);
     }
 
     let mut groups = Groups::default();
@@ -71,11 +79,16 @@ pub fn look(paths: &[PathBuf], home: &Path, environment: impl Iterator<Item = (S
         }
     }
     if paths.is_empty() {
-        for (name, value) in environment {
+        for (name, value) in environment.filter(|(name, _)| !is_of_a_session(name)) {
             groups.add(Pair { name, value, section: String::new(), words: String::new() }, "the environment", "");
         }
     }
     Looked { found: groups.finish(), skipped, ran_out_of_time: walk.late }
+}
+
+/// What agents and editors tell the programs they start. They look like keys, but only work for that session.
+fn is_of_a_session(name: &str) -> bool {
+    ["CLAUDE_CODE_", "CODEX_", "CURSOR_", "VSCODE_"].iter().any(|start| name.starts_with(start)) && !name.ends_with("API_KEY")
 }
 
 const PROFILES: &[&str] = &[
@@ -488,7 +501,11 @@ mod tests {
             write("Downloads/.env", "OPENAI_API_KEY=sk-proj-notHereEither1234567890");
         }
 
-        let environment = [("GITHUB_TOKEN".to_string(), "ghp_0123456789abcdefghijABCDEFGHIJ012345".to_string()), ("HOME".into(), "/Users/me".into())];
+        let environment = [
+            ("GITHUB_TOKEN".to_string(), "ghp_0123456789abcdefghijABCDEFGHIJ012345".to_string()),
+            ("HOME".into(), "/Users/me".into()),
+            ("CLAUDE_CODE_MESSAGING_TOKEN".into(), "0123456789abcdefghijk".into()),
+        ];
         let looked = look(&[], home, environment.into_iter());
         let line = |f: &Found| {
             format!(
@@ -521,5 +538,11 @@ mod tests {
 
         let only = look(&[home.join("code/other")], home, std::iter::empty());
         assert_eq!(only.found.len(), 1);
+        for folder in [".config/elevenlabs", ".config"] {
+            let named = look(&[home.join(folder)], home, std::iter::empty());
+            assert!(named.found.iter().any(|f| f.name == "ElevenLabs"), "{folder}");
+        }
+        write("keys/resend.txt", "re_0123456789abcdefghijABCDEFGHIJ");
+        assert_eq!(look(&[home.join("keys")], home, std::iter::empty()).found[0].name, "Resend");
     }
 }

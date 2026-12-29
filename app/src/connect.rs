@@ -23,6 +23,7 @@ pub fn agents() -> Vec<Agent> {
 
 /// Runs the agent's own setup command. Uses the person's shell, because apps don't get their PATH.
 pub fn connect(id: &str) -> Result<String> {
+    stays_put()?;
     let agent = agents().into_iter().find(|a| a.id == id && id != "other").ok_or_else(|| Error("Copy the command instead.".into()))?;
     let mut shell = if cfg!(windows) {
         let mut shell = Command::new("cmd");
@@ -45,12 +46,22 @@ pub fn connect(id: &str) -> Result<String> {
     bail!("{reason}")
 }
 
+/// macOS runs an app from a temporary copy until it's moved out of the disk image or Downloads.
+fn stays_put() -> Result<()> {
+    let path = crate::tool().to_string_lossy().into_owned();
+    if cfg!(target_os = "macos") && (path.contains("/AppTranslocation/") || path.starts_with("/Volumes/")) {
+        bail!("Move Agent Key Vault to Applications and open it from there first.")
+    }
+    Ok(())
+}
+
 fn quoted(path: &str) -> String {
     if cfg!(windows) { format!("\"{path}\"") } else { format!("'{}'", path.replace('\'', r"'\''")) }
 }
 
 #[cfg(unix)]
 pub fn install_tool() -> Result<String> {
+    stays_put()?;
     let folder = akv_core::paths::user_home().join(".local/bin");
     let link = folder.join("akv");
     std::fs::create_dir_all(&folder)?;

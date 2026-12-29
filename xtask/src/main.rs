@@ -11,7 +11,8 @@ use std::{
 type Result<T = ()> = std::result::Result<T, String>;
 
 const USAGE: &str = "\
-cargo xtask build [--bundles KINDS]   The app and its installers, in target/release/bundle
+cargo xtask build [--bundles KINDS] [--target TRIPLE]
+                                      The app and its installers, in target/release/bundle
 cargo xtask install                   Builds it and puts it in /Applications (macOS)
 cargo xtask test                      Every test, including the real app
 cargo xtask test-app                  Only the real app, on a throwaway vault";
@@ -50,22 +51,27 @@ fn cargo(arguments: &[&str]) -> Result {
 }
 
 /// The app carries `akv` inside, under a name that says which computer it's for.
-fn prepare(profile: &str) -> Result {
-    let release: &[&str] = if profile == "release" { &["--release"] } else { &[] };
-    cargo(&[&["build", "--package", "akv"], release].concat())?;
+fn prepare(profile: &str, target: Option<&str>) -> Result {
+    let mut arguments = vec!["build", "--package", "akv"];
+    if profile == "release" {
+        arguments.push("--release");
+    }
+    arguments.extend(target.into_iter().flat_map(|t| ["--target", t]));
+    cargo(&arguments)?;
     let version = Command::new("rustc").arg("-vV").output().map_err(|e| e.to_string())?;
     let version = String::from_utf8_lossy(&version.stdout).into_owned();
-    let computer = version.lines().find_map(|l| l.strip_prefix("host: ")).ok_or("rustc didn't say which computer this is.")?;
+    let computer = target.or_else(|| version.lines().find_map(|l| l.strip_prefix("host: "))).ok_or("rustc didn't say which computer this is.")?;
     let folder = root().join("app/binaries");
     let extension = env::consts::EXE_SUFFIX;
     fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    let built = root().join("target").join(profile).join(format!("akv{extension}"));
+    let built = root().join("target").join(target.unwrap_or_default()).join(profile).join(format!("akv{extension}"));
     fs::copy(built, folder.join(format!("akv-{computer}{extension}"))).map_err(|e| e.to_string())?;
     Ok(())
 }
 
 fn build(arguments: &[String]) -> Result {
-    prepare("release")?;
+    let target = arguments.iter().position(|a| a == "--target").and_then(|i| arguments.get(i + 1));
+    prepare("release", target.map(String::as_str))?;
     let mut command = Command::new(if cfg!(windows) { "npx.cmd" } else { "npx" });
     command.args(["--yes", "@tauri-apps/cli@2", "build"]).args(arguments).current_dir(root().join("app"));
     if cfg!(target_os = "macos") && env::var_os("APPLE_SIGNING_IDENTITY").is_none() {

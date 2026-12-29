@@ -36,7 +36,7 @@ fn plain(home: &Path) -> PathBuf {
 }
 
 pub fn run() -> Result {
-    prepare("debug")?;
+    prepare("debug", None)?;
     cargo(&["build", "--package", "agent-key-vault", "--features", "tauri/custom-protocol"])?;
 
     let (port, received) = echo().map_err(|e| e.to_string())?;

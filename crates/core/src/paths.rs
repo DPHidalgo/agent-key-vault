@@ -19,7 +19,8 @@ pub fn home() -> PathBuf {
         if cfg!(target_os = "macos") {
             user_home().join("Library/Application Support/Agent Key Vault")
         } else if cfg!(windows) {
-            std::env::var_os("LOCALAPPDATA").map_or_else(|| user_home().join("AppData/Local"), PathBuf::from).join("Agent Key Vault")
+            // Not in the local folder, which is where the installer puts the app itself.
+            std::env::var_os("APPDATA").map_or_else(|| user_home().join("AppData/Roaming"), PathBuf::from).join("Agent Key Vault")
         } else {
             std::env::var_os("XDG_DATA_HOME").map_or_else(|| user_home().join(".local/share"), PathBuf::from).join("agent-key-vault")
         }

@@ -27,7 +27,23 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent};
 /// The `akv` tool that came with this app.
 pub fn tool() -> PathBuf {
     let app = std::env::current_exe().unwrap_or_default();
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("APPDIR").is_some_and(|folder| app.starts_with(folder)) {
+        return paths::home().join("akv");
+    }
     app.with_file_name(format!("akv{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// An AppImage runs from a different temporary folder each time, and agents need a path that lasts.
+#[cfg(target_os = "linux")]
+fn keep_tool() -> std::io::Result<()> {
+    let (tool, bundled) = (tool(), std::env::current_exe()?.with_file_name("akv"));
+    if tool != bundled && std::fs::read(&tool).ok() != Some(std::fs::read(&bundled)?) {
+        let new = tool.with_extension("new");
+        std::fs::copy(&bundled, &new)?;
+        std::fs::rename(&new, &tool)?;
+    }
+    Ok(())
 }
 
 fn main() {
@@ -62,6 +78,8 @@ fn start(app: &AppHandle) -> akv_core::Result<()> {
     let home = paths::home();
     let hub = Arc::new(Hub::new(&home, sender)?);
     app.manage(hub.clone());
+    #[cfg(target_os = "linux")]
+    keep_tool()?;
     ipc::serve(&paths::endpoint(&home), hub.clone(), Verifier::new(&tool())?)?;
     tray::create(app).map_err(|e| akv_core::Error(e.to_string()))?;
     alerts::start(app);

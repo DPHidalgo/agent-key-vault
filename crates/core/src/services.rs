@@ -175,7 +175,7 @@ impl Service {
         if answer.status < 300 && !test.works.is_empty() && !text.contains(test.works) {
             return (Verdict::Fails, "The service refused it".into());
         }
-        if ["invalidToken\":true", "API key is invalid"].iter().any(|refusal| text.contains(refusal)) {
+        if ["invalidToken\":true", "API key is invalid", "\"invalid_api_key\""].iter().any(|refusal| text.contains(refusal)) {
             return judge(401);
         }
         // Google says 400 to a wrong key, and Telegram 404 to a wrong address with the key in it.

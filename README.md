@@ -13,16 +13,17 @@ It runs on macOS, Windows and Linux. It's young and nobody has audited it.
 
 ## Install
 
-There are no downloads yet. You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org), and on Linux [Tauri's packages](https://tauri.app/start/prerequisites/).
+Get it from [Releases](https://github.com/DPHidalgo/agent-key-vault/releases/latest):
 
-```sh
-git clone https://github.com/DPHidalgo/agent-key-vault
-cd agent-key-vault
-cargo xtask install     # macOS: builds it and puts it in /Applications
-cargo xtask build       # Windows and Linux: makes an installer in target/release/bundle
-```
+| | |
+| --- | --- |
+| **macOS 14 or later** | `aarch64.dmg` for Apple chips, `x64.dmg` for Intel. Drag it to Applications. |
+| **Windows** | `x64-setup.exe` |
+| **Linux** | `.deb`, `.rpm` or `.AppImage`, for 64-bit Intel and AMD |
 
-Open it, choose a password, and click **Connect** next to your agent in Settings. Any other agent can use the `akv` command or its MCP server, `akv mcp`.
+Apple and Microsoft don't know this app yet, so your computer stops it the first time. On macOS, open it, then go to System Settings › Privacy & Security and click **Open Anyway**. On Windows, click **More info** and **Run anyway**.
+
+Choose a password, and click **Connect** next to your agent in Settings. Any other agent can use the `akv` command or its MCP server, `akv mcp`.
 
 Then tell your agent:
 
@@ -132,11 +133,17 @@ Found a hole? Please [report it privately](https://github.com/DPHidalgo/agent-ke
 
 ## Development
 
+You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org), and on Linux [Tauri's packages](https://tauri.app/start/prerequisites/).
+
 ```sh
+cargo xtask install     # macOS: builds it and puts it in /Applications
+cargo xtask build       # Makes the installers, in target/release/bundle
 cargo test              # The core and akv
 cargo xtask test        # Those, and the real app on a throwaway vault
 ```
 
 `crates/core` has the vaults, the rules and everything that touches a key. `crates/cli` is `akv`. `app` is the window, built with [Tauri](https://tauri.app), and its interface is plain JavaScript with no dependencies. The known services are in `crates/core/src/services.rs`, one line each, if you want to add yours.
+
+To release, push a tag such as `v1.2.3`. GitHub makes a draft with the installers for Windows and Linux. On a Mac with the certificate, add the other two with `cargo xtask build --bundles dmg --target aarch64-apple-darwin`, the same for `x86_64-apple-darwin`, and `gh release upload`.
 
 [MIT](LICENSE)
