@@ -1,0 +1,279 @@
+//! Services this app knows: where their keys go, how to recognize them and how to check they still work
+//! with a request that changes nothing and costs nothing.
+
+use serde::Serialize;
+
+use crate::{
+    model::{Entry, Field, FieldKind, Icon, Verdict, WebRequest},
+    proto::HttpAnswer,
+};
+
+/// `KEY` in a test stands for the field with the key. `LOGIN` and `PASSWORD` stand for those fields.
+struct Test {
+    method: &'static str,
+    url: &'static str,
+    headers: &'static [(&'static str, &'static str)],
+    body: &'static str,
+    /// What a good answer contains, for services that answer 200 to everything.
+    works: &'static str,
+    /// What a refusal contains if the key is fine but can't do this one thing.
+    limited: &'static str,
+}
+
+#[derive(Serialize)]
+pub struct Service {
+    pub name: &'static str,
+    pub color: &'static str,
+    pub hosts: &'static [&'static str],
+    pub docs: &'static str,
+    /// Words that give it away in the name of a variable, a file or a folder.
+    #[serde(skip)]
+    words: &'static [&'static str],
+    /// How its keys start.
+    #[serde(skip)]
+    starts: &'static [&'static str],
+    #[serde(skip)]
+    test: Option<Test>,
+}
+
+const BEARER: &[(&str, &str)] = &[("Authorization", "Bearer {{KEY}}")];
+
+const fn get(url: &'static str, headers: &'static [(&'static str, &'static str)]) -> Option<Test> {
+    Some(Test { method: "GET", url, headers, body: "", works: "", limited: "" })
+}
+
+macro_rules! services {
+    ($($name:literal $color:literal [$($word:literal)*] [$($start:literal)*] [$($host:literal)*] $docs:literal $test:expr;)*) => {
+        pub static SERVICES: &[Service] = &[$(Service {
+            name: $name, color: $color, hosts: &[$($host),*], docs: $docs, words: &[$($word),*], starts: &[$($start),*], test: $test,
+        }),*];
+    };
+}
+
+services! {
+    "Anthropic" "#b5613c" ["anthropic" "claude"] ["sk-ant-"] ["api.anthropic.com"] "https://docs.anthropic.com/en/api"
+        get("https://api.anthropic.com/v1/models", &[("x-api-key", "{{KEY}}"), ("anthropic-version", "2023-06-01")]);
+    "OpenRouter" "#5d6664" ["openrouter"] ["sk-or-"] ["openrouter.ai"] "https://openrouter.ai/docs"
+        get("https://openrouter.ai/api/v1/key", BEARER);
+    "OpenAI" "#2f6f4f" ["openai"] ["sk-proj-" "sk-svcacct-" "sk-admin-"] ["api.openai.com"] "https://platform.openai.com/docs/api-reference"
+        Some(Test { limited: "insufficient permissions", ..const_get("https://api.openai.com/v1/models", BEARER) });
+    "ElevenLabs" "#17211f" ["elevenlabs" "eleven_labs"] [] ["api.elevenlabs.io"] "https://elevenlabs.io/docs/api-reference"
+        Some(Test { limited: "missing_permissions", ..const_get("https://api.elevenlabs.io/v1/user", &[("xi-api-key", "{{KEY}}")]) });
+    "Stripe" "#5b4a9c" ["stripe"] ["sk_live_" "sk_test_" "rk_live_" "rk_test_"] ["api.stripe.com" "files.stripe.com"] "https://docs.stripe.com/api"
+        get("https://api.stripe.com/v1/balance", BEARER);
+    "GitHub" "#24292f" ["github" "gh_token"] ["ghp_" "gho_" "ghs_" "ghu_" "github_pat_"] ["api.github.com" "uploads.github.com"] "https://docs.github.com/rest"
+        get("https://api.github.com/user", BEARER);
+    "GitLab" "#a8661f" ["gitlab"] ["glpat-"] ["gitlab.com"] "https://docs.gitlab.com/api/rest/"
+        get("https://gitlab.com/api/v4/user", &[("PRIVATE-TOKEN", "{{KEY}}")]);
+    "Cloudflare" "#a8661f" ["cloudflare" "cf_api"] ["cfut_"] ["api.cloudflare.com"] "https://developers.cloudflare.com/api/"
+        get("https://api.cloudflare.com/client/v4/user/tokens/verify", BEARER);
+    "Google Gemini" "#2d5d8a" ["gemini" "google_api" "google_generative"] ["AIza"] ["generativelanguage.googleapis.com"] "https://ai.google.dev/gemini-api/docs"
+        Some(Test { limited: "SERVICE_DISABLED", ..const_get("https://generativelanguage.googleapis.com/v1beta/models", &[("x-goog-api-key", "{{KEY}}")]) });
+    "Groq" "#b0483a" ["groq"] ["gsk_"] ["api.groq.com"] "https://console.groq.com/docs"
+        get("https://api.groq.com/openai/v1/models", BEARER);
+    "Mistral" "#a8661f" ["mistral"] [] ["api.mistral.ai"] "https://docs.mistral.ai/api/"
+        get("https://api.mistral.ai/v1/models", BEARER);
+    "DeepSeek" "#2d5d8a" ["deepseek"] [] ["api.deepseek.com"] "https://api-docs.deepseek.com"
+        get("https://api.deepseek.com/models", BEARER);
+    "xAI" "#17211f" ["xai_" "grok"] ["xai-"] ["api.x.ai"] "https://docs.x.ai"
+        get("https://api.x.ai/v1/models", BEARER);
+    "Cohere" "#2f6f4f" ["cohere" "co_api_key"] [] ["api.cohere.com"] "https://docs.cohere.com"
+        get("https://api.cohere.com/v1/models", BEARER);
+    "Together" "#2d5d8a" ["together"] [] ["api.together.xyz"] "https://docs.together.ai"
+        get("https://api.together.xyz/v1/models", BEARER);
+    "Perplexity" "#174540" ["perplexity" "pplx"] ["pplx-"] ["api.perplexity.ai"] "https://docs.perplexity.ai" None;
+    "Replicate" "#17211f" ["replicate"] ["r8_"] ["api.replicate.com"] "https://replicate.com/docs/reference/http"
+        get("https://api.replicate.com/v1/account", BEARER);
+    "fal" "#5b4a9c" ["fal_key" "fal_ai"] [] ["fal.run" "queue.fal.run" "rest.fal.ai"] "https://docs.fal.ai" None;
+    "Hugging Face" "#a8661f" ["huggingface" "hugging_face" "hf_token"] ["hf_"] ["huggingface.co" "*.huggingface.co"] "https://huggingface.co/docs/hub/api"
+        get("https://huggingface.co/api/whoami-v2", BEARER);
+    "Deepgram" "#2f6f4f" ["deepgram"] [] ["api.deepgram.com"] "https://developers.deepgram.com/reference"
+        get("https://api.deepgram.com/v1/projects", &[("Authorization", "Token {{KEY}}")]);
+    "AssemblyAI" "#2d5d8a" ["assemblyai"] [] ["api.assemblyai.com"] "https://www.assemblyai.com/docs"
+        get("https://api.assemblyai.com/v2/transcript?limit=1", &[("Authorization", "{{KEY}}")]);
+    "Pinecone" "#2d5d8a" ["pinecone"] ["pcsk_"] ["api.pinecone.io" "*.pinecone.io"] "https://docs.pinecone.io/reference/api"
+        get("https://api.pinecone.io/indexes", &[("Api-Key", "{{KEY}}")]);
+    "Tavily" "#2d5d8a" ["tavily"] ["tvly-"] ["api.tavily.com"] "https://docs.tavily.com"
+        get("https://api.tavily.com/usage", BEARER);
+    "Exa" "#2d5d8a" ["exa_api"] [] ["api.exa.ai"] "https://docs.exa.ai" None;
+    "Brave Search" "#b0483a" ["brave"] [] ["api.search.brave.com"] "https://api-dashboard.search.brave.com/app/documentation" None;
+    "RevenueCat" "#b0483a" ["revenuecat" "revenue_cat"] [] ["api.revenuecat.com"] "https://www.revenuecat.com/docs/api-v2"
+        Some(Test { limited: "authorization_error", ..const_get("https://api.revenuecat.com/v2/projects", BEARER) });
+    "Resend" "#17211f" ["resend"] ["re_"] ["api.resend.com"] "https://resend.com/docs/api-reference"
+        Some(Test { limited: "restricted_api_key", ..const_get("https://api.resend.com/domains", BEARER) });
+    "SendGrid" "#2d5d8a" ["sendgrid"] ["SG."] ["api.sendgrid.com"] "https://www.twilio.com/docs/sendgrid/api-reference"
+        get("https://api.sendgrid.com/v3/scopes", BEARER);
+    "Slack" "#5b4a9c" ["slack"] ["xoxb-" "xoxp-" "xapp-"] ["slack.com" "files.slack.com"] "https://docs.slack.dev"
+        Some(Test { method: "POST", works: "\"ok\":true", ..const_get("https://slack.com/api/auth.test", BEARER) });
+    "Notion" "#17211f" ["notion"] ["ntn_"] ["api.notion.com"] "https://developers.notion.com/reference"
+        get("https://api.notion.com/v1/users/me", &[("Authorization", "Bearer {{KEY}}"), ("Notion-Version", "2022-06-28")]);
+    "Linear" "#5b4a9c" ["linear"] ["lin_api_"] ["api.linear.app"] "https://linear.app/developers"
+        Some(Test { method: "POST", body: "{\"query\":\"{viewer{id}}\"}", works: "\"viewer\"",
+            ..const_get("https://api.linear.app/graphql", &[("Authorization", "{{KEY}}"), ("Content-Type", "application/json")]) });
+    "Figma" "#9c3f6e" ["figma"] ["figd_"] ["api.figma.com"] "https://developers.figma.com/docs/rest-api/"
+        Some(Test { limited: "scope", ..const_get("https://api.figma.com/v1/me", &[("X-Figma-Token", "{{KEY}}")]) });
+    "Airtable" "#a8661f" ["airtable"] [] ["api.airtable.com" "content.airtable.com"] "https://airtable.com/developers/web/api"
+        get("https://api.airtable.com/v0/meta/whoami", BEARER);
+    "Vercel" "#17211f" ["vercel"] ["vcp_"] ["api.vercel.com"] "https://vercel.com/docs/rest-api"
+        get("https://api.vercel.com/v2/user", BEARER);
+    "Netlify" "#174540" ["netlify"] ["nfp_"] ["api.netlify.com"] "https://docs.netlify.com/api/get-started/"
+        get("https://api.netlify.com/api/v1/user", BEARER);
+    "Supabase" "#2f6f4f" ["supabase"] ["sbp_"] ["api.supabase.com" "*.supabase.co"] "https://supabase.com/docs/reference/api" None;
+    "DigitalOcean" "#2d5d8a" ["digitalocean" "digital_ocean"] ["dop_v1_"] ["api.digitalocean.com"] "https://docs.digitalocean.com/reference/api/"
+        get("https://api.digitalocean.com/v2/account", BEARER);
+    "npm" "#b0483a" ["npm_token" "npmjs"] ["npm_"] ["registry.npmjs.org"] "https://github.com/npm/registry/blob/main/docs/REGISTRY-API.md"
+        get("https://registry.npmjs.org/-/whoami", BEARER);
+    "Telegram" "#2d5d8a" ["telegram"] [] ["api.telegram.org"] "https://core.telegram.org/bots/api"
+        get("https://api.telegram.org/bot{{KEY}}/getMe", &[]);
+    "Discord" "#5b4a9c" ["discord"] [] ["discord.com"] "https://discord.com/developers/docs"
+        get("https://discord.com/api/v10/users/@me", &[("Authorization", "Bot {{KEY}}")]);
+    "DataForSEO" "#2d5d8a" ["dataforseo"] [] ["api.dataforseo.com"] "https://docs.dataforseo.com/v3/"
+        get("https://api.dataforseo.com/v3/appendix/user_data", &[("Authorization", "Basic {{basic LOGIN:PASSWORD}}")]);
+    "App Store Connect" "#2d5d8a" ["appstoreconnect" "app_store_connect" "asc_"] [] ["api.appstoreconnect.apple.com"] "https://developer.apple.com/documentation/appstoreconnectapi" None;
+    "AWS" "#a8661f" ["aws_"] ["AKIA" "ASIA"] ["*.amazonaws.com"] "https://docs.aws.amazon.com" None;
+}
+
+const fn const_get(url: &'static str, headers: &'static [(&'static str, &'static str)]) -> Test {
+    Test { method: "GET", url, headers, body: "", works: "", limited: "" }
+}
+
+impl Service {
+    pub fn icon(&self) -> Icon {
+        Icon { symbol: String::new(), color: self.color.into(), image: None }
+    }
+
+    /// The field that holds the key, or the one that looks most like it.
+    fn key<'a>(&self, fields: &'a [Field]) -> Option<&'a str> {
+        let secrets = || fields.iter().filter(|f| f.kind == FieldKind::Secret);
+        let named = |word: &'static str| secrets().find(move |f| f.name.to_uppercase().contains(word));
+        let known = secrets().find(|f| self.starts.iter().any(|s| f.value.starts_with(s)));
+        known.or_else(|| named("API_KEY")).or_else(|| named("TOKEN")).or_else(|| named("KEY")).or_else(|| secrets().next()).map(|f| f.name.as_str())
+    }
+
+    /// Its test, with the entry's own field names.
+    pub fn test_for(&self, fields: &[Field]) -> Option<WebRequest> {
+        let test = self.test.as_ref()?;
+        let named = |words: &[&str]| fields.iter().find(|f| words.iter().any(|w| f.name.to_uppercase().contains(w))).map(|f| f.name.clone());
+        let needs_login = test.headers.iter().any(|(_, v)| v.contains("LOGIN"));
+        let (login, password) = if needs_login { (named(&["LOGIN", "USER"])?, named(&["PASSWORD"])?) } else { Default::default() };
+        let key = self.key(fields)?;
+        let named = |text: &str| text.replace("{{KEY}}", &format!("{{{{{key}}}}}")).replace("LOGIN:PASSWORD", &format!("{login}:{password}"));
+        Some(WebRequest {
+            method: test.method.into(),
+            url: named(test.url),
+            headers: test.headers.iter().map(|(name, value)| (name.to_string(), named(value))).collect(),
+            body: test.body.into(),
+        })
+    }
+
+    pub fn judge(&self, answer: &HttpAnswer) -> (Verdict, String) {
+        let text = String::from_utf8_lossy(&answer.body).replace("\": ", "\":");
+        let Some(test) = &self.test else { return judge(answer.status) };
+        if !test.limited.is_empty() && answer.status >= 400 && text.contains(test.limited) {
+            return (Verdict::Works, "Works, with limited permissions".into());
+        }
+        if answer.status < 300 && !test.works.is_empty() && !text.contains(test.works) {
+            return (Verdict::Fails, "The service refused it".into());
+        }
+        if ["invalidToken\":true", "API key is invalid"].iter().any(|refusal| text.contains(refusal)) {
+            return judge(401);
+        }
+        // Google says 400 to a wrong key, and Telegram 404 to a wrong address with the key in it.
+        let refusals: &[u16] = match self.name {
+            "Google Gemini" | "Cloudflare" | "Linear" | "xAI" => &[400],
+            "Telegram" => &[404],
+            _ => &[],
+        };
+        if refusals.contains(&answer.status) { judge(401) } else { judge(answer.status) }
+    }
+}
+
+pub fn judge(status: u16) -> (Verdict, String) {
+    match status {
+        200..=299 => (Verdict::Works, "Works".into()),
+        401 => (Verdict::Fails, "The service refused it".into()),
+        403 => (Verdict::Unsure, "The service knows it, but didn't allow the test (403)".into()),
+        429 => (Verdict::Unsure, "The service is receiving too many requests (429)".into()),
+        other => (Verdict::Unsure, format!("The service answered {other}")),
+    }
+}
+
+pub fn named(name: &str) -> Option<&'static Service> {
+    SERVICES.iter().find(|s| s.name.eq_ignore_ascii_case(name.trim()))
+}
+
+/// Which service a value belongs to. How it starts says more than what it's called.
+pub fn recognize(value: &str, words: &str) -> Option<&'static Service> {
+    let words = words.to_lowercase().replace('-', "_");
+    let by_start = |s: &&Service| s.starts.iter().any(|start| value.starts_with(start) && value.len() > start.len() + 12);
+    SERVICES.iter().find(by_start).or_else(|| SERVICES.iter().find(|s| s.words.iter().any(|word| words.contains(word))))
+}
+
+/// The service an entry is for, if its values go where that service lives.
+pub fn of_entry(entry: &Entry) -> Option<&'static Service> {
+    let goes_to = |s: &&Service| s.hosts.iter().any(|h| entry.hosts.iter().any(|e| e == h));
+    let start = |s: &&Service| entry.fields.iter().any(|f| f.kind == FieldKind::Secret && s.starts.iter().any(|start| f.value.starts_with(start)));
+    SERVICES.iter().filter(goes_to).find(start).or_else(|| SERVICES.iter().find(goes_to))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http;
+
+    fn entry(service: &Service) -> Entry {
+        let mut entry = Entry::new(service.name);
+        let start = service.starts.first().unwrap_or(&"");
+        entry.fields = vec![
+            Field::new("LOGIN", "someone@example.com", FieldKind::Text),
+            Field::new("PASSWORD", "0123456789abcdef0123", FieldKind::Secret),
+            Field::new("API_KEY", &format!("{start}0123456789abcdef0123456789abcdef"), FieldKind::Secret),
+        ];
+        entry.hosts = service.hosts.iter().map(|h| h.to_string()).collect();
+        entry
+    }
+
+    #[test]
+    fn every_service_is_consistent() {
+        for service in SERVICES {
+            let entry = entry(service);
+            assert!(entry.clone().clean().is_ok(), "{}", service.name);
+            assert!(url::Url::parse(service.docs).is_ok_and(|u| u.scheme() == "https"));
+            if service.test.is_some() {
+                let request = service.test_for(&entry.fields).unwrap();
+                let ready = http::prepare(&request.http(), &entry, false).unwrap();
+                assert!(ready.host_allowed, "{} is tested outside its own hosts", service.name);
+            }
+            let value = &entry.fields[2].value;
+            assert_eq!(recognize(value, &format!("{}_KEY", service.words[0])).unwrap().name, service.name);
+            assert_eq!(of_entry(&entry).unwrap().name, service.name);
+        }
+        assert!(recognize("0123456789abcdef", "SOMETHING_ELSE").is_none());
+    }
+
+    /// Needs the network: `cargo test -p akv-core fake_key -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn every_service_refuses_a_fake_key() {
+        let threads: Vec<_> = SERVICES
+            .iter()
+            .filter(|s| s.test.is_some())
+            .map(|service| {
+                std::thread::spawn(move || {
+                    let entry = entry(service);
+                    let request = service.test_for(&entry.fields).unwrap();
+                    let answer = http::prepare(&request.http(), &entry, false).and_then(|r| http::send(&r));
+                    match answer {
+                        Ok(answer) => {
+                            let body: String = String::from_utf8_lossy(&answer.body).chars().take(140).collect();
+                            (service.name, service.judge(&answer).0, format!("{} {body}", answer.status))
+                        }
+                        Err(error) => (service.name, Verdict::Unsure, error.0),
+                    }
+                })
+            })
+            .collect();
+        let wrong: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).filter(|(_, verdict, _)| *verdict != Verdict::Fails).collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+}

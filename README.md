@@ -1,12 +1,12 @@
 # Agent Key Vault
 
-I was sick of keeping API keys in plain text files and of having no way to share them between my devices. So this is an encrypted vault that coding agents can use without seeing what's inside.
+I was sick of keeping API keys in plain text files and of having no way to share them between my devices. So this is an encrypted vault for credentials of any kind, which coding agents can use without seeing what's inside.
 
-You type one password. After that, Claude Code, Codex, Cursor and anything else that runs commands can call APIs and run deploys with your keys, as freely or as strictly as you decide for each one.
+You type one password. After that, Claude Code, Codex, Cursor and anything else that runs commands can call APIs, run deploys and log in with your credentials, as freely or as strictly as you decide for each one.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/entry-dark.png">
-  <img src="assets/entry-light.png" width="645" alt="An entry with four lines, the places its values can be sent to, and what agents can do with it">
+  <img src="assets/entry-light.png" width="860" alt="The list of entries, and one of them open with its values, instructions for agents, scopes and permissions">
 </picture>
 
 It runs on macOS, Windows and Linux. It's young and nobody has audited it.
@@ -24,26 +24,48 @@ cargo xtask build       # Windows and Linux: makes an installer in target/releas
 
 Open it, choose a password, and click **Connect** next to your agent in Settings. Any other agent can use the `akv` command or its MCP server, `akv mcp`.
 
+Then tell your agent:
+
+> Save every key you find on this computer that still works in Agent Key Vault.
+
+It looks in `.env` files, shell profiles, `~/.config` and the settings of common tools, checks each key with its own service, and saves the ones that work. It only gets names and places, never values. Your files stay as they are. You can do the same yourself with **Find credentials**.
+
+## What an entry can hold
+
+- **As many lines as you need**: keys, passwords, user names, whole files, one-time codes.
+- **Where it can be sent**: one or more hosts, such as `api.stripe.com` or `*.example.com`.
+- **Help for agents**: a description to find the right one, instructions, and links to documentation.
+- **What it has access to**: an optional table of scopes, such as *Customers: read* and *Refunds: no access*.
+- **When it expires**: you're told in advance, and it can delete itself.
+- **How to check it**: a harmless request that says if it still works. It's filled in for more than 30 known services, and you can write your own.
+- **How to renew it**: for temporary tokens. The app gets a new one with the refresh token when the old one is about to expire.
+
+One-time codes can be based on time or on a counter, and Steam's work too. Paste the setup key or the `otpauth://` link, or drop a picture of the QR code. Exports from Google Authenticator are read as well.
+
 ## What agents can do
 
 | | |
 | --- | --- |
+| **Find the right one** | `akv list stripe refunds`, then `akv show Stripe`<br>Everything about it, except the values. |
 | **Call an API** | `akv http Stripe GET https://api.stripe.com/v1/balance -H 'Authorization: Bearer {{API_KEY}}'`<br>The app makes the request. The key never reaches the agent, even if the server repeats it. |
 | **Run a command** | `akv run -e Cloudflare -- npx wrangler deploy`<br>Each line of the entry becomes an environment variable, hidden in the output. |
+| **Log in with two factors** | `akv code GitHub`<br>The current code, never the setup key. |
 | **Ask you for credentials** | `akv request RevenueCat --field SECRET_KEY --reason 'For the weekly report'`<br>You get a form. The agent waits and hears when you've filled it in. |
-| **Save a new key** | `akv set Webhook SECRET --generate`<br>A random value nobody sees. Earlier values are kept. |
-| **Renew a token** | `akv http … --save ACCESS_TOKEN=access_token`<br>Keeps part of the answer without showing it. |
-| **Log in with two factors** | A line can be a one-time code. Agents get the current code, never the setup key. |
+| **Save a new one** | `akv set Webhook SECRET --generate`<br>A random value nobody sees. Earlier values are kept. |
+| **Describe it** | `akv edit Stripe --description 'Live account' --scope 'Customers=read' --expires 90d` |
+| **Check them all** | `akv test`<br>Which ones work, which were refused and which couldn't be checked. |
+| **Renew a token** | `akv renew Google`<br>It also happens by itself. |
+| **Move in from plain text** | `akv scan --save`<br>Finds, checks and saves what's lying around. |
 
-`akv help` has the rest. The MCP server offers the same things as tools, except running commands.
+`akv help` has the rest. The MCP server offers the same things as tools, except running commands and reading values.
 
 ### Things worth automating
 
-- **Leave it working overnight.** Set an entry to *Use without asking* and list where it can be sent. The agent gets on with it, and anywhere new still waits for you.
+- **Leave it working overnight.** Set an entry to *Don't ask* and list where it can be sent. The agent gets on with it, and anywhere new still waits for you.
 - **Commit your `.env`.** Write `STRIPE_KEY=akv://Stripe/API_KEY` instead of the key, and start with `akv run --env-file .env -- npm start`. It works on every computer that has the vault.
 - **Answer when you can.** If you take too long, the agent gets an ID. It can leave `akv wait ID` running in the background and carry on with something else.
 - **Rotate a key end to end.** Create it through the API with `--save`, deploy it with `akv run`, delete the old one.
-- **Never be surprised.** Give an entry an expiry date and you'll be told a week before.
+- **Hear about a dead key before you need it.** Have everything checked every day, week or month.
 
 ## When it needs you
 
@@ -56,21 +78,29 @@ You get a notification with a sound, and a number on the menu bar or tray icon. 
 
 Allow it once, for an hour, until you lock the vault, or always. For that entry, or for the whole vault. You can send the agent a message with your answer.
 
-## Who can do what
+## As strict as you like
 
-Each use can be *Ask*, *Always* or *Never*:
+Settings has three levels, and everything in them can be changed one by one:
+
+| | |
+| --- | --- |
+| **No safeguards** | Agents do anything without asking, even read the values. |
+| **Balanced** | You approve what agents use, once or for good. They never see the values. This is how it starts. |
+| **Maximum** | It also locks itself when nobody uses it, new places are refused, and only you can approve, with Touch ID or the main password. |
+
+Below that, each use can be *Ask*, *Allow* or *Never*:
 
 | | Who gets the value | At first |
 | --- | --- | --- |
 | Read from the web | Only the service | Ask |
-| Send to the web | Only the service | Ask |
+| Change things on the web | Only the service | Ask |
+| Use new places | A site that isn't on the entry's list | Ask |
 | Run commands | The command | Ask |
-| Save new values | Nobody | Ask |
+| Read one-time codes | The agent gets the current code | Ask |
+| Save and describe | Nobody | Ask |
 | See the values | The agent | Never |
 
-Set it for a vault, for one entry, or for one agent in either. The most exact choice wins. One click covers the usual cases: *Ask me first*, *Use without asking* and *No access*.
-
-Whatever you choose, web requests only go to the places listed in the entry. Anywhere else asks you first.
+Set it for everything, for a vault, for one entry, or for one agent in any of them. The most exact choice wins.
 
 ## Vaults
 
@@ -85,7 +115,7 @@ On another computer, install the app, choose **Open…**, pick the folder, and t
 ## How safe is it?
 
 - Files use XChaCha20-Poly1305, with the key wrapped by your password through Argon2id (128 MiB). Names and values are encrypted. A vault's own name and icon aren't, so you can tell which one is locked.
-- There's no server, no account and no telemetry. The app only connects to what your agents ask for.
+- There's no server, no account and no telemetry. The app connects to what your agents ask for, and to a credential's own service to check or renew it.
 - Only the `akv` that came with the app can talk to it, and only as your user. On macOS that's checked by its code signature. On Linux and Windows it's checked by its file, which is weaker.
 - Activity records who used what, never the values. It's encrypted too, and you decide how many records or days to keep.
 - You can ask for Touch ID, or the main password on Windows and Linux, before approving something or seeing a value.
@@ -94,6 +124,8 @@ What it can't do:
 
 - **A command you run has the values.** `akv run` hides them in what it prints, but a script could write them to a file or send them somewhere. Prefer `akv http` where you can.
 - **The agent's name is a guess**, from the program that started `akv`. Another program could pretend to be it. *Always* really means “anything running as me”.
+- **Scopes are notes.** They tell agents what a credential should be able to do. Only the service can limit it.
+- **Keys that were in plain text were in plain text.** Saving them here doesn't delete the originals, or the copies in your backups. If one may have leaked, get a new one.
 - **It doesn't protect a computer that's already compromised.** Someone who controls your user account can wait for you to unlock it.
 
 Found a hole? Please [report it privately](https://github.com/DPHidalgo/agent-key-vault/security/advisories/new).
@@ -105,6 +137,6 @@ cargo test              # The core and akv
 cargo xtask test        # Those, and the real app on a throwaway vault
 ```
 
-`crates/core` has the vaults, the rules and everything that touches a key. `crates/cli` is `akv`. `app` is the window, built with [Tauri](https://tauri.app), and its interface is plain JavaScript with no dependencies.
+`crates/core` has the vaults, the rules and everything that touches a key. `crates/cli` is `akv`. `app` is the window, built with [Tauri](https://tauri.app), and its interface is plain JavaScript with no dependencies. The known services are in `crates/core/src/services.rs`, one line each, if you want to add yours.
 
 [MIT](LICENSE)

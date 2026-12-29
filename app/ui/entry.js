@@ -1,144 +1,163 @@
-// One entry: looking at it, and changing it.
+// One entry: what it is, whether it still works and what agents can do with it.
 
-import { accessSections } from './access.js';
-import { ask, button, call, dialog, fold, h, icon, iconPicker, labeled, plural, say, select, toggle, valueInput } from './dom.js';
+import { above, accessEditor } from './access.js';
+import { ask, button, call, day, fold, fromNow, h, icon, iconButton, menuButton, plural, say } from './dom.js';
+import { edit } from './editor.js';
+import { glyph, ring } from './glyphs.js';
 
-const KINDS = [['secret', 'Secret'], ['text', 'Plain text'], ['totp', 'One-time code']];
-const SHOWN_FOR = 30_000;
+const DAY = 86_400_000;
+
+/** Everything worth a warning or a green light, most important first: `{ tone, glyph, text, short }`. */
+export function statusOf(entry, settings) {
+  const list = [];
+  const { expires, tested } = entry;
+  if (expires && expires <= Date.now()) list.push({ tone: 'bad', glyph: 'clock', text: `Expired ${fromNow(expires)}`, short: 'Expired' });
+  if (tested?.verdict === 'fails') list.push({ tone: 'bad', glyph: 'warning', text: `${tested.detail} ${fromNow(tested.time)}`, short: 'Doesn’t work' });
+  if (expires > Date.now()) {
+    const isSoon = expires - Date.now() < settings.expiryDays * DAY;
+    list.push({ tone: isSoon ? 'warn' : 'plain', glyph: 'clock', text: `Expires ${isSoon ? fromNow(expires) : `on ${day(expires)}`}`, short: isSoon ? fromNow(expires).replace('in ', '') : '' });
+  }
+  if (tested?.verdict === 'works') list.push({ tone: 'good', glyph: 'check', text: `${tested.detail}, checked ${fromNow(tested.time)}`, short: '' });
+  if (tested?.verdict === 'unsure') list.push({ tone: 'plain', glyph: 'warning', text: tested.detail, short: '' });
+  return list;
+}
+export const needsAttention = (entry, settings) => statusOf(entry, settings).some(({ tone }) => tone === 'bad' || tone === 'warn');
 
 export function entryPage(view, vault, entry, go) {
+  const { settings } = view;
+  const target = { vault: vault.id, entry: entry.id };
+  const whole = () => call('reveal', target);
+  const remove = () => ask(`Delete “${entry.name}”?`, 'Agents that use it will stop working. Daily backups of the vault keep it for a while.', 'Delete', async () => {
+    await call('delete_entry', target);
+    go({ ...view.page, entry: null });
+  });
+  const isOneRow = entry.scopes.columns.length === 1;
   return [
     h('header', { class: 'title' }, icon(entry.icon, entry.name, 'large'),
-      h('div', {}, h('h1', {}, entry.name), h('p', {}, 'In ', button(vault.name, () => go({ name: 'vault', vault: vault.id }), { class: 'link' }), expiry(entry))),
-      button('Edit', () => edit(view, vault, entry)),
-      button('Delete…', () => ask(`Delete “${entry.name}”?`, 'Agents that use it will stop working. Daily backups of the vault keep it for a while.', 'Delete', async () => {
-        await call('delete_entry', { vault: vault.id, entry: entry.id });
-        go({ name: 'vault', vault: vault.id });
-      }))),
-    h('section', {}, entry.fields.length ? h('div', { class: 'fields' }, entry.fields.map((field) => fieldRow(vault, entry, field))) : h('p', { class: 'hint' }, 'Nothing here yet.'),
-      entry.notes && h('p', { class: 'notes' }, entry.notes)),
+      h('div', {}, h('h1', {}, entry.name), h('p', {}, button(vault.name, () => go({ name: 'vault', vault: vault.id }), { class: 'link' }), entry.service && entry.service !== entry.name && ` · ${entry.service}`)),
+      entry.canTest && button([glyph('pulse'), 'Check'], async () => {
+        const [{ detail }] = await call('test_entries', { entries: [[vault.id, entry.id]] });
+        say(`${entry.name}: ${detail}`);
+      }, { title: 'Checks that it still works, with a harmless request to its own service' }),
+      button([glyph('edit'), 'Edit'], () => edit(view, vault, entry)),
+      menuButton('More', [
+        entry.renew && ['renew', 'Get a new token now', async () => {
+          await call('renew_entry', target);
+          say('It has a new token.');
+        }],
+        ['trash', 'Delete…', remove, true],
+      ])),
+    h('div', { class: 'chips' }, statusOf(entry, settings).map(({ tone, glyph: name, text }) => h('span', { class: `chip ${tone}` }, glyph(name), text)),
+      entry.deleteExpired && entry.expires > 0 && h('span', { class: 'chip plain' }, glyph('trash'), 'Then it’s deleted'),
+      entry.renew && h('span', { class: 'chip plain' }, glyph('renew'), 'Renews itself')),
+    entry.description && h('p', { class: 'description' }, entry.description),
+
+    entry.fields.length ? h('div', { class: 'card' }, entry.fields.map((field) => fieldRow(view, vault, entry, field)))
+      : h('p', { class: 'hint' }, 'Nothing here yet. An agent can ask you for its values, or add them with Edit.'),
+
+    (entry.instructions || entry.docs.length > 0) && h('section', {}, h('h2', {}, 'For agents'),
+      entry.instructions && h('p', { class: 'notes' }, entry.instructions),
+      entry.docs.map((url) => button([glyph('link'), url.replace(/^https?:\/\//, '')], () => call('open_link', { url }), { class: 'link with-glyph' }))),
+
+    entry.scopes.rows.length > 0 && h('section', {}, h('h2', {}, 'What it gives access to'),
+      isOneRow ? h('ul', { class: 'ticks' }, entry.scopes.rows.map((row) => h('li', { class: row.has.length ? 'yes' : 'no' }, glyph(row.has.length ? 'check' : 'close'), row.name)))
+        : h('div', { class: 'scroll' }, h('table', { class: 'scopes' }, h('thead', {}, h('tr', {}, h('th', {}), entry.scopes.columns.map((column) => h('th', { scope: 'col' }, column)))),
+          h('tbody', {}, entry.scopes.rows.map((row) => h('tr', {}, h('th', { scope: 'row' }, row.name),
+            entry.scopes.columns.map((column) => h('td', { class: row.has.includes(column) ? 'yes' : 'no', 'aria-label': row.has.includes(column) ? 'Yes' : 'No' }, row.has.includes(column) ? glyph('check') : '–')))))))),
+
+    h('section', {}, h('h2', {}, 'What agents can do'),
+      accessEditor(`entry-${entry.id}`, entry, above(settings, vault), 'Same as vault', view.agents, async (access, agents) => call('save_entry', { vault: vault.id, entry: { ...(await whole()), access, agents } }))),
+
     h('section', {}, h('h2', {}, 'Where web requests can send it'),
       entry.hosts.length ? h('p', { class: 'hosts' }, entry.hosts.map((host) => h('code', {}, host))) : h('p', { class: 'hint' }, 'Nowhere yet. The first time an agent needs a new place, you’ll be asked.')),
-    accessSections(`entry-${entry.id}`, entry, vault, view.agents, async (access, agents) => {
-      const whole = await call('reveal', { vault: vault.id, entry: entry.id });
-      await call('save_entry', { vault: vault.id, entry: { ...whole, access, agents } });
-    }),
-    h('section', {}, usage(vault, entry), entry.previous.length > 0 && versions(vault, entry)),
+
+    h('section', { class: 'folds' }, usage(vault, entry), entry.previous.length > 0 && versions(vault, entry, whole)),
   ];
 }
 
-export function expiry(entry) {
-  if (!entry.expires) return null;
-  const days = Math.ceil((new Date(`${entry.expires}T23:59:59`) - Date.now()) / 86_400_000);
-  const text = days <= 0 ? 'Expired' : days <= 30 ? `Expires in ${plural(days, 'day')}` : `Expires on ${new Date(`${entry.expires}T12:00`).toLocaleDateString()}`;
-  return h('span', { class: days <= 7 ? 'badge warning' : 'badge' }, text);
-}
-
-function fieldRow(vault, entry, field) {
-  const value = h('span', { class: 'shown' }, field.kind === 'text' ? field.value : field.kind === 'totp' ? 'Changes every 30 seconds' : '••••••••••••');
-  const hidden = value.textContent;
+function fieldRow(view, vault, entry, field) {
+  if (field.kind === 'otp') return codeRow(view, vault, entry, field);
+  const { showSeconds } = view.settings;
+  const hidden = field.kind === 'text' ? field.value : '••••••••••••';
+  const value = h('span', { class: 'shown' }, hidden);
   let timer;
   const hide = () => {
     clearTimeout(timer);
     value.textContent = hidden;
-    show.textContent = 'Show';
+    label('show', 'Show');
   };
-  const show = button('Show', async () => {
-    if (show.textContent === 'Hide') return hide();
+  const show = iconButton('show', 'Show', async () => {
+    if (show.title === 'Hide') return hide();
     const whole = await call('reveal', { vault: vault.id, entry: entry.id });
     value.textContent = whole.fields.find((other) => other.name === field.name)?.value ?? '';
-    show.textContent = 'Hide';
-    timer = setTimeout(hide, SHOWN_FOR);
-  }, { class: 'quiet', hidden: field.kind !== 'secret' });
-  const copy = button(field.kind === 'totp' ? 'Copy code' : 'Copy', async () => {
-    await call('copy_field', { vault: vault.id, entry: entry.id, field: field.name });
-    say('Copied. The clipboard is cleared in 30 seconds.');
+    label('hide', 'Hide');
+    if (showSeconds) timer = setTimeout(hide, showSeconds * 1000);
+  }, { class: 'bare', hidden: field.kind !== 'secret' });
+  const label = (name, text) => {
+    show.replaceChildren(glyph(name));
+    show.title = text;
+    show.setAttribute('aria-label', text);
+  };
+  return h('div', { class: 'field' }, h('code', {}, field.name), value,
+    field.expires > 0 && h('span', { class: field.expires < Date.now() ? 'badge bad' : 'badge' }, field.expires < Date.now() ? 'Expired' : `Until ${new Date(field.expires).toLocaleString('en', field.expires - Date.now() < DAY ? { timeStyle: 'short' } : { dateStyle: 'medium' })}`),
+    show, copyButton(view, vault, entry, field));
+}
+
+const copyButton = ({ settings }, vault, entry, field) => iconButton('copy', field.kind === 'otp' ? 'Copy code' : 'Copy', async () => {
+  await call('copy_field', { vault: vault.id, entry: entry.id, field: field.name });
+  say(settings.clipboardSeconds ? `Copied. The clipboard is cleared in ${settings.clipboardSeconds} seconds.` : 'Copied.');
+});
+
+const spaced = (code) => (/^\d{6,}$/.test(code) ? `${code.slice(0, Math.ceil(code.length / 2))} ${code.slice(Math.ceil(code.length / 2))}` : code);
+
+/** Shows the current code and a ring with the time it has left. A code that changes when it's used waits for a click. */
+function codeRow(view, vault, entry, field) {
+  const isCounter = entry.counters.includes(field.name);
+  const digits = h('span', { class: 'code' }, '––– –––');
+  const { node, set } = ring();
+  const load = async () => {
+    const { text, remaining, period } = await call('current_code', { vault: vault.id, entry: entry.id, field: field.name });
+    digits.textContent = spaced(text);
+    show.hidden = true;
+    if (remaining === null) return;
+    const end = Date.now() + remaining * 1000;
+    node.classList.add('running');
+    const tick = () => {
+      if (!digits.isConnected) return;
+      const left = (end - Date.now()) / 1000;
+      set(Math.max(0, left / period));
+      if (left > 0) setTimeout(tick, 250);
+      else if (document.hidden) setTimeout(tick, 1000);
+      else load().catch(() => (digits.textContent = '––– –––'));
+    };
+    tick();
+  };
+  const show = button(isCounter ? 'Next code' : 'Show code', async () => {
+    await load();
+    show.hidden = !isCounter;
   }, { class: 'quiet' });
-  return h('div', { class: 'field' }, h('code', {}, field.name), value, show, copy);
+  // With confirmation on, a code can't show up by itself.
+  if (!isCounter && !view.settings.confirm) load().catch(say);
+  return h('div', { class: 'field' }, h('code', {}, field.name), h('span', { class: 'shown' }, digits, !isCounter && node), show, copyButton(view, vault, entry, field));
 }
 
 function usage(vault, entry) {
   const encoded = (text) => text.replace(/[%\s"'#]/g, encodeURIComponent);
-  return fold(`usage-${entry.id}`, 'Use it from a script or a .env file', h('p', { class: 'hint' }, 'These links are safe to commit. Run your command with ', h('code', {}, 'akv run --env-file .env -- npm start'), '.'),
-    entry.fields.map(({ name }) => {
+  return fold(`usage-${entry.id}`, 'Use it from a script or a .env file', [
+    h('p', { class: 'hint' }, 'These links are safe to commit. Run your command with ', h('code', {}, 'akv run --env-file .env -- npm start'), '.'),
+    h('div', { class: 'card' }, entry.fields.map(({ name }) => {
       const line = `${name}=akv://${encoded(vault.name)}/${encoded(entry.name)}/${name}`;
-      return h('div', { class: 'field' }, h('code', { class: 'long' }, line), button('Copy', () => call('copy_text', { text: line }), { class: 'quiet' }));
-    }));
+      return h('div', { class: 'field' }, h('code', { class: 'long' }, line), iconButton('copy', `Copy the link to ${name}`, () => call('copy_text', { text: line })));
+    })),
+  ]);
 }
 
-const versions = (vault, entry) => fold(`versions-${entry.id}`, plural(entry.previous.length, 'earlier version'),
+const versions = (vault, entry, whole) => fold(`versions-${entry.id}`, plural(entry.previous.length, 'earlier version'), [h('div', { class: 'card' },
   entry.previous.map((version) => h('div', { class: 'field' },
-    h('span', {}, new Date(version.time).toLocaleString()), h('span', { class: 'shown' }, version.fields.map((field) => field.name).join(', ')),
+    h('span', { class: 'when' }, new Date(version.time).toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' })), h('span', { class: 'shown' }, version.fields.map((field) => field.name).join(', ')),
     button('Restore', async () => {
-      const whole = await call('reveal', { vault: vault.id, entry: entry.id });
-      const { fields } = whole.previous.find((other) => other.time === version.time);
-      await call('save_entry', { vault: vault.id, entry: { ...whole, fields } });
+      const now = await whole();
+      const { fields } = now.previous.find((other) => other.time === version.time);
+      await call('save_entry', { vault: vault.id, entry: { ...now, fields } });
       say('Restored. The values you had are now an earlier version.');
-    }, { class: 'quiet' }))));
-
-/** Lines with a name, a value and a kind. */
-export function lineEditor(fields) {
-  const lines = h('div', { class: 'lines' });
-  const add = (field = { name: '', value: '', kind: 'secret' }) => {
-    const name = h('input', { class: 'name', placeholder: 'API_KEY', 'aria-label': 'Name', spellcheck: false, autocapitalize: 'off', autocomplete: 'off', value: field.name });
-    const value = valueInput(field.kind, field.value, { 'aria-label': 'Value' });
-    const kind = select(KINDS, field.kind, null, { 'aria-label': 'Kind', onchange: () => value.setKind(kind.value) });
-    const line = h('div', { class: 'line' }, name, value.input, value.show, kind,
-      h('button', { type: 'button', class: 'quiet', 'aria-label': 'Remove line', onclick: () => line.remove() }, '✕'));
-    line.read = () => ({ name: name.value, value: value.input.value, kind: kind.value });
-    lines.append(line);
-    return name;
-  };
-  fields.forEach(add);
-  return {
-    node: lines,
-    add,
-    dropEmpty: () => [...lines.children].filter((line) => !line.read().name && !line.read().value).forEach((line) => line.remove()),
-    read: () => [...lines.children].map((line) => line.read()),
-  };
-}
-
-export const hostsBox = (hosts) => h('textarea', { rows: Math.max(2, hosts.length), spellcheck: false, autocapitalize: 'off', placeholder: 'api.example.com', value: hosts.join('\n') });
-export const readHosts = (box) => box.value.split(/[\s,]+/).filter(Boolean);
-
-/** Edits an entry, or makes a new one if `entry` is missing. */
-export async function edit(view, vault, entry, saved) {
-  const whole = entry ? await call('reveal', { vault: vault.id, entry: entry.id }) : { name: '', icon: {}, fields: [{ name: '', value: '', kind: 'secret' }], hosts: [], notes: '', expires: '', inBody: false };
-  const name = h('input', { required: true, placeholder: 'Stripe', value: whole.name, autofocus: !entry, oninput: () => picker.update() });
-  const picker = iconPicker(whole.icon, () => name.value);
-  const lines = lineEditor(whole.fields);
-  const hosts = hostsBox(whole.hosts);
-  const inBody = toggle('Also allow it in the body', whole.inBody, null, 'Needed by services that take keys in a form or in JSON. Otherwise only in the URL and headers.');
-  const expires = h('input', { type: 'date', value: whole.expires });
-  const notes = h('textarea', { rows: 2, value: whole.notes, placeholder: 'Agents can read this. Say what it’s for or which plan it has.' });
-  const vaults = view.vaults.filter((other) => other.isOpen);
-  const target = select(vaults.map((other) => [other.id, other.name]), vault.id);
-
-  dialog(entry ? `Edit ${entry.name}` : 'New entry', [
-    labeled('Name', name),
-    !entry && vaults.length > 1 && labeled('Vault', target),
-    picker.row,
-    h('fieldset', {}, h('legend', {}, 'Lines'), lines.node, h('div', { class: 'row' },
-      h('button', { type: 'button', onclick: () => lines.add().focus() }, 'Add line'),
-      h('button', { type: 'button', onclick: () => pasteEnv(lines) }, 'Paste a .env…'))),
-    labeled('Where web requests can send it', hosts, 'One per line. *.example.com covers every subdomain. A new place always asks you first.'),
-    inBody.row,
-    labeled('Expires', expires, 'You’ll get a reminder a week before.'),
-    labeled('Notes', notes),
-  ], 'Save', async () => {
-    const id = await call('save_entry', { vault: entry ? vault.id : target.value, entry: {
-      ...whole, name: name.value, icon: picker.value, fields: lines.read(), hosts: readHosts(hosts), inBody: inBody.input.checked, expires: expires.value, notes: notes.value,
-    } });
-    saved?.(entry ? vault.id : target.value, id);
-  }, { wide: true });
-}
-
-function pasteEnv(lines) {
-  const text = h('textarea', { rows: 8, required: true, spellcheck: false, class: 'value', placeholder: 'STRIPE_KEY=sk_live_…\nSTRIPE_WEBHOOK_SECRET=whsec_…' });
-  dialog('Paste a .env', labeled('Contents', text), 'Add lines', async () => {
-    const fields = await call('parse_env', { text: text.value });
-    if (!fields.length) throw 'There are no NAME=value lines there.';
-    lines.dropEmpty();
-    fields.forEach(lines.add);
-  });
-}
+    }, { class: 'quiet' }))))]);

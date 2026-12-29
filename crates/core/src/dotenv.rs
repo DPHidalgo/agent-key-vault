@@ -3,21 +3,48 @@
 use crate::{model::field_name, proto::Reference};
 
 pub fn parse(text: &str) -> Vec<(String, String)> {
-    text.lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            let line = line.strip_prefix("export ").unwrap_or(line);
-            let (name, value) = line.split_once('=').filter(|_| !line.starts_with('#'))?;
-            let (name, value) = (field_name(name), value.trim());
-            let quoted = |q: char| value.strip_prefix(q).and_then(|v| v.strip_suffix(q));
-            let value = match (quoted('"'), quoted('\'')) {
-                (Some(v), _) => v.replace("\\n", "\n").replace("\\\"", "\""),
-                (_, Some(v)) => v.into(),
-                _ => value.split(" #").next().unwrap_or_default().trim().into(),
-            };
-            (!name.is_empty()).then_some((name, value))
-        })
-        .collect()
+    let mut found = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+        let all = std::mem::replace(&mut rest, after);
+        let trimmed = line.trim_start();
+        let Some((name, value)) = trimmed.strip_prefix("export ").unwrap_or(trimmed).split_once('=').filter(|_| !trimmed.starts_with('#')) else { continue };
+        let name = field_name(name);
+        let value = value.trim_start();
+        let start = line.len() - value.len();
+        // A quoted value can go on for several lines, such as a private key.
+        let value = if let Some((value, end)) = quoted(&all[start..]) {
+            rest = all[start + end..].split_once('\n').map_or("", |(_, after)| after);
+            value
+        } else {
+            value.split(" #").next().unwrap_or_default().trim().into()
+        };
+        if !name.is_empty() {
+            found.push((name, value));
+        }
+    }
+    found
+}
+
+/// What's between the quotes, and where the closing one ends.
+fn quoted(text: &str) -> Option<(String, usize)> {
+    let quote = text.chars().next().filter(|c| ['"', '\''].contains(c))?;
+    let mut value = String::new();
+    let mut characters = text.char_indices().skip(1);
+    while let Some((position, c)) = characters.next() {
+        match c {
+            _ if c == quote => return Some((value, position + 1)),
+            '\\' if quote == '"' => match characters.next()?.1 {
+                'n' => value.push('\n'),
+                next @ ('"' | '\\') => value.push(next),
+                next => value.extend(['\\', next]),
+            },
+            '\r' => {}
+            _ => value.push(c),
+        }
+    }
+    None
 }
 
 /// `akv://Entry/FIELD` or `akv://Vault/Entry/FIELD`.
@@ -50,9 +77,9 @@ mod tests {
 
     #[test]
     fn reads_common_forms() {
-        let lines = parse("# note\nexport A=1\nB=\"x y\\nz\"\nC='q=1'\nD=2 # why\nnothing\nE=\n");
+        let lines = parse("# note\nexport A=1\nB=\"x y\\nz\"\nC='q=1'\nD=2 # why\nnothing\nE=\nF=\"it's\" # quoted\nG=\"one\ntwo=2\"\nH=\"open\n");
         let pairs: Vec<_> = lines.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
-        assert_eq!(pairs, [("A", "1"), ("B", "x y\nz"), ("C", "q=1"), ("D", "2"), ("E", "")]);
+        assert_eq!(pairs, [("A", "1"), ("B", "x y\nz"), ("C", "q=1"), ("D", "2"), ("E", ""), ("F", "it's"), ("G", "one\ntwo=2"), ("H", "\"open")]);
     }
 
     #[test]

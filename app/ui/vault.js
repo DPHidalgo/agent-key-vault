@@ -1,34 +1,40 @@
 // A vault: which one it is, where it's kept, how it opens and what agents can do with it.
 
-import { accessSections, saveVaultAccess } from './access.js';
-import { edit } from './entry.js';
-import { ask, button, call, dialog, h, icon, iconPicker, labeled, newPassword, passwordInput, plural, say, select, toggle } from './dom.js';
+import { above, accessEditor, saveVaultAccess } from './access.js';
+import { ask, button, call, dialog, h, icon, iconPicker, labeled, menuButton, newPassword, passwordInput, plural, say, select, setting, toggle } from './dom.js';
+import { edit } from './editor.js';
+import { glyph } from './glyphs.js';
 
 const OTHER = 'other';
 
 export function vaultPage(view, vault, go) {
+  const problem = vault.problem && h('p', { class: 'banner' }, vault.problem);
+  const show = vault.paths[0] && ['folder', 'Show its file', () => call('show_file', { path: vault.paths[0] })];
   const header = (...buttons) => h('header', { class: 'title' }, icon(vault.icon, vault.name, 'large'),
     h('div', {}, h('h1', {}, vault.name), h('p', {}, vault.isOpen ? `Vault with ${plural(vault.entries.length, 'entry', 'entries')}` : 'Locked vault')), buttons);
-  const problem = vault.problem && h('p', { class: 'banner' }, vault.problem);
-  if (!vault.isOpen) return [header(), problem, h('section', {}, unlockForm(vault)), place(vault)];
-  const openEditor = (id, entry) => go({ name: 'entry', vault: id, entry });
+  if (!vault.isOpen) return [header(show && menuButton('More', [show])), problem, h('section', { class: 'narrow' }, unlockForm(vault))];
+  const newEntry = () => edit(view, vault, null, (id, entry) => go({ name: 'vault', vault: id, entry }));
+  const remove = () => ask(`Delete “${vault.name}”?`, 'This deletes the file on every synced device. One last encrypted copy stays on this computer.', 'Delete vault', async () => {
+    say(`Deleted. The last copy is at ${await call('delete_vault', { vault: vault.id })}`);
+    go({ name: 'all' });
+  });
   return [
-    header(button('New entry', () => edit(view, vault, null, openEditor), { class: 'primary' }), button('Edit…', () => rename(vault))),
+    header(button([glyph('plus'), 'New entry'], newEntry, { class: 'primary' }), menuButton('More', [
+      ['edit', 'Name and icon…', () => rename(vault)],
+      show,
+      ['folder', 'Move to another folder…', () => move(view, vault)],
+      ['key', 'Change its password…', () => changePassword(vault)],
+      !vault.isLinked && ['lock', 'Lock it now', () => call('lock_vault', { vault: vault.id })],
+      ['trash', 'Delete vault…', remove, true],
+    ])),
     problem,
-    accessSections(`vault-${vault.id}`, vault, null, view.agents, saveVaultAccess(vault)),
-    h('section', {}, h('h2', {}, 'Password'),
+    h('section', {}, h('h2', {}, 'What agents can do with its entries'),
+      accessEditor(`vault-${vault.id}`, vault, above(view.settings), 'Same as Settings', view.agents, saveVaultAccess(vault))),
+    h('section', {}, h('div', { class: 'card' },
       toggle('The main password opens it', vault.isLinked, (link) => call('link_vault', { vault: vault.id, link }), 'Otherwise you type its own password each time you start the app.').row,
-      h('div', { class: 'row' }, button('Change its password…', () => changePassword(vault)), !vault.isLinked && button('Lock now', () => call('lock_vault', { vault: vault.id })))),
-    place(vault, view),
-    h('section', {}, button('Delete vault…', () => ask(`Delete “${vault.name}”?`, `This deletes the file on every synced device. One last encrypted copy stays on this computer.`, 'Delete vault', async () => {
-      say(`Deleted. The last copy is at ${await call('delete_vault', { vault: vault.id })}`);
-      go({ name: 'home' });
-    }), { class: 'danger' })),
+      vault.paths.map((path) => setting('Encrypted file', path, null)))),
   ];
 }
-
-const place = (vault, view) => h('section', {}, h('h2', {}, 'File'), vault.paths.map((path) => h('p', { class: 'path' }, path)),
-  h('div', { class: 'row' }, vault.paths[0] && button('Show in folder', () => call('show_file', { path: vault.paths[0] })), view && button('Move…', () => move(view, vault))));
 
 /** `others` go next to the button. */
 export function unlockForm(vault, autofocus = true, ...others) {

@@ -1,16 +1,26 @@
 //! What the windows can ask the app to do.
 
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use akv_core::{
     Error, Result,
     activity::Record,
     dotenv,
-    hub::{Answer, Hub, Settings, View},
-    model::{Access, Entry, Field, FieldKind, Icon},
+    hub::{Answer, Hub, Settings, View, random_text},
+    model::{Access, Entry, Field, FieldKind, Icon, Tested},
+    otp::Otp,
+    proto::Outcome,
+    scan::{self, Found},
+    services::{SERVICES, Service},
 };
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde::Serialize;
-use tauri::{AppHandle, State, ipc::Invoke};
+use tauri::{AppHandle, Manager, State, ipc::Invoke};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -19,8 +29,6 @@ use crate::{alerts, connect, identity, windows};
 
 type App<'a> = State<'a, Arc<Hub>>;
 type Reply<T = ()> = std::result::Result<T, String>;
-
-const CLIPBOARD_LASTS: Duration = Duration::from_secs(30);
 
 fn plain<T>(result: Result<T>) -> Reply<T> {
     result.map_err(|e| e.0)
@@ -31,6 +39,7 @@ macro_rules! commands {
         $(#[tauri::command(async)]
         fn $name(hub: App<'_>, $($argument: $type),*) -> Reply<commands!(@result $($result)?)> {
             let $hub = &hub;
+            $hub.touch();
             plain($body)
         })*
     };
@@ -57,12 +66,28 @@ commands! {
     save_entry(vault: String, entry: Entry) -> String { hub => hub.save_entry(&vault, entry) }
     delete_entry(vault: String, entry: String) { hub => hub.delete_entry(&vault, &entry) }
     reveal(vault: String, entry: String) -> Entry { hub => hub.reveal(&vault, &entry) }
+    test_entries(entries: Vec<(String, String)>) -> Vec<Tested> { hub => hub.test_all(&entries).into_iter().collect() }
+    renew_entry(vault: String, entry: String) { hub => hub.renew(&vault, &entry) }
     set_settings(settings: Settings) { hub => hub.set_settings(settings) }
     set_paused(paused: bool) { hub => { hub.set_paused(paused); Ok(()) } }
     activity(search: String, limit: usize) -> (Vec<Record>, usize) { hub => hub.activity(&search, limit) }
     clear_activity() { hub => hub.clear_activity() }
     answer(request: String, answer: Answer) { hub => hub.answer(&request, answer) }
     fill(request: String, vault: String, entry: Entry, message: String) { hub => hub.fill(&request, &vault, entry, &message) }
+}
+
+/// Doesn't count as someone using the app, because the window asks again every time the code changes.
+#[tauri::command(async)]
+fn current_code(hub: App<'_>, vault: String, entry: String, field: String) -> Reply<CurrentCode> {
+    plain(hub.code(&vault, &entry, &field)).map(|c| CurrentCode { text: c.text, remaining: c.remaining, period: c.period })
+}
+
+#[derive(Serialize)]
+struct CurrentCode {
+    text: String,
+    /// Seconds. Nil if it changes when it's used.
+    remaining: Option<u64>,
+    period: u64,
 }
 
 /// Everything a window shows, without secret values.
@@ -142,10 +167,15 @@ fn show_file(app: AppHandle, path: PathBuf) -> Reply {
 /// Copies a value, or the current one-time code, and clears it after a while.
 #[tauri::command(async)]
 fn copy_field(hub: App<'_>, vault: String, entry: String, field: String) -> Reply {
+    hub.touch();
     let field = plain(hub.reveal(&vault, &entry).and_then(|e| e.field(&field)?.usable()))?;
     plain(copy(field.value.clone()))?;
+    let lasts = hub.settings().clipboard_seconds;
+    if lasts == 0 {
+        return Ok(());
+    }
     std::thread::spawn(move || {
-        std::thread::sleep(CLIPBOARD_LASTS);
+        std::thread::sleep(Duration::from_secs(lasts.into()));
         if let Ok(mut clipboard) = arboard::Clipboard::new()
             && clipboard.get_text().is_ok_and(|text| text == field.value)
         {
@@ -179,6 +209,64 @@ fn copy(value: String) -> Result<()> {
 #[tauri::command(async)]
 fn parse_env(text: String) -> Vec<Field> {
     dotenv::parse(&text).iter().map(|(name, value)| Field::new(name, value, FieldKind::Secret)).collect()
+}
+
+#[derive(Serialize)]
+struct Setup {
+    label: String,
+    /// What gets saved. It has the secret in it.
+    link: String,
+}
+
+/// Reads the setup of one-time codes from a link, a key, or a picture as a `data:` URL.
+#[tauri::command(async)]
+fn read_setup(source: String) -> Reply<Vec<Setup>> {
+    let codes = match source.split_once(";base64,").filter(|_| source.starts_with("data:")) {
+        Some((_, picture)) => BASE64.decode(picture).map_err(|_| Error("Couldn't read that picture.".into())).and_then(|bytes| Otp::from_image(&bytes)),
+        None => Otp::parse_all(&source),
+    };
+    plain(codes).map(|codes| codes.into_iter().map(|c| Setup { link: c.link(), label: c.label }).collect())
+}
+
+#[tauri::command]
+fn services() -> &'static [Service] {
+    SERVICES
+}
+
+#[tauri::command]
+fn random_password(length: usize) -> String {
+    random_text(length.clamp(8, 1024))
+}
+
+/// What the last search of this computer found. The values stay here; the window only gets the outcomes.
+#[derive(Default)]
+pub struct LastSearch(Mutex<(Vec<Found>, Vec<Outcome>)>);
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Search {
+    outcomes: Vec<Outcome>,
+    skipped: Vec<String>,
+    ran_out_of_time: bool,
+}
+
+#[tauri::command(async)]
+fn find_credentials(app: AppHandle, hub: App<'_>, last: State<'_, LastSearch>, folder: Option<PathBuf>) -> Reply<Search> {
+    let home = app.path().home_dir().map_err(|e| e.to_string())?;
+    let folders: Vec<_> = folder.into_iter().collect();
+    let looked = scan::look(&folders, &home, std::env::vars());
+    let outcomes = hub.check_found(&looked.found);
+    *last.0.lock().unwrap_or_else(|p| p.into_inner()) = (looked.found, outcomes.clone());
+    Ok(Search { outcomes, skipped: looked.skipped, ran_out_of_time: looked.ran_out_of_time })
+}
+
+/// Saves the chosen ones, by their position in the last search.
+#[tauri::command(async)]
+fn save_found(hub: App<'_>, last: State<'_, LastSearch>, vault: String, chosen: Vec<usize>) -> Reply<Vec<Outcome>> {
+    let mut last = last.0.lock().unwrap_or_else(|p| p.into_inner());
+    let (found, outcomes) = &mut *last;
+    plain(hub.save_found(&vault, found, outcomes, &chosen))?;
+    Ok(outcomes.clone())
 }
 
 #[tauri::command(async)]
@@ -217,6 +305,14 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         save_entry,
         delete_entry,
         reveal,
+        test_entries,
+        renew_entry,
+        current_code,
+        read_setup,
+        services,
+        random_password,
+        find_credentials,
+        save_found,
         set_settings,
         set_paused,
         activity,

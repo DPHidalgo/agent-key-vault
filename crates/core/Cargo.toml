@@ -12,6 +12,8 @@ base64 = "0.22"
 chacha20poly1305 = "0.11"
 getrandom = "0.4"
 hmac = "0.13"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+rqrr = "0.11"
 serde.workspace = true
 serde_json.workspace = true
 sha1 = "0.11"
@@ -34,4 +36,5 @@ security-framework = "3"
 interprocess = "2"
 
 [dev-dependencies]
+qrcode = { version = "0.15", default-features = false }
 tempfile = "3"

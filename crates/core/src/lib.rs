@@ -8,14 +8,17 @@ pub mod http;
 pub mod hub;
 pub mod ipc;
 pub mod model;
+pub mod otp;
 pub mod paths;
 pub mod peer;
 pub mod policy;
 pub mod proto;
 pub mod redact;
+pub mod scan;
+pub mod services;
 pub mod template;
-pub mod totp;
 pub mod vault;
+pub mod when;
 
 /// An error with a message that is safe and useful to show to a person or an agent.
 #[derive(Debug, Clone, PartialEq, Eq)]

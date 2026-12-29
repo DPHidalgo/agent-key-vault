@@ -73,8 +73,9 @@ struct Kdf {
 
 impl Kdf {
     fn new() -> Self {
-        // About 0.2 seconds on a recent laptop.
-        Kdf { algorithm: "argon2id".into(), memory_kib: 128 * 1024, iterations: 3, salt: BASE64.encode(random::<16>()) }
+        // About 0.2 seconds on a recent laptop. The unit tests open too many vaults for that.
+        let (memory_kib, iterations) = if cfg!(test) { (19 * 1024, 1) } else { (128 * 1024, 3) };
+        Kdf { algorithm: "argon2id".into(), memory_kib, iterations, salt: BASE64.encode(random::<16>()) }
     }
 
     fn derive(&self, password: &str) -> Result<Key> {
@@ -228,7 +229,7 @@ mod tests {
         changed.id = "other".into();
         assert!(changed.unlock(PASSWORD).is_err() && changed.read::<u8>(&key).is_err());
         let mut changed = file.clone();
-        changed.kdf.iterations = 1;
+        changed.kdf.iterations += 1;
         assert!(changed.unlock(PASSWORD).is_err());
         changed.kdf.memory_kib = u32::MAX;
         assert!(changed.unlock(PASSWORD).is_err());

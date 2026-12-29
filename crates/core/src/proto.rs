@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Capability, Decision, Field, FieldKind};
+use crate::{
+    model::{Capability, Decision, Field, FieldKind, Renew, Scopes, Tested, Verdict, WebRequest},
+    scan::Found,
+};
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Call {
@@ -18,7 +21,11 @@ pub struct Call {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
-    List,
+    List {
+        /// Words to look for in names, descriptions, hosts and fields.
+        #[serde(default)]
+        search: String,
+    },
     Http {
         entry: String,
         request: HttpRequest,
@@ -45,6 +52,29 @@ pub enum Op {
         value: Option<String>,
         length: Option<usize>,
         kind: FieldKind,
+        /// When the value stops working, or 0.
+        #[serde(default)]
+        expires: u64,
+    },
+    /// Changes everything about an entry except its values.
+    Edit {
+        entry: String,
+        changes: Box<Changes>,
+    },
+    /// Checks that entries still work. All of them, if none are named.
+    Test {
+        #[serde(default)]
+        entries: Vec<String>,
+    },
+    /// Gets a new temporary token now.
+    Renew {
+        entry: String,
+    },
+    /// Checks credentials found on this computer, and saves them.
+    Import {
+        vault: Option<String>,
+        found: Vec<Found>,
+        save: Save,
     },
     /// Asks the person to fill something in.
     Request(CredentialRequest),
@@ -52,6 +82,58 @@ pub enum Op {
     Wait {
         id: String,
     },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Save {
+    /// Only look and check.
+    #[default]
+    Nothing,
+    /// The ones their service accepted.
+    Working,
+    /// Those, and the ones that can't be checked.
+    Unrefused,
+}
+
+/// Anything missing stays as it is.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Changes {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub docs: Option<Vec<String>>,
+    /// Added to the list.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delete_expired: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Scopes>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test: Option<WebRequest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub renew: Option<Renew>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Outcome {
+    /// `Vault/Entry`, or the name of something that was found.
+    pub name: String,
+    pub verdict: Verdict,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    /// Where it was saved, or where it already was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -119,6 +201,8 @@ pub struct Reply {
     pub values: Option<Vec<Field>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub http: Option<HttpAnswer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcomes: Option<Vec<Outcome>>,
 }
 
 /// What agents are told about an entry. Never includes values.
@@ -126,11 +210,24 @@ pub struct Reply {
 pub struct Summary {
     pub vault: String,
     pub name: String,
-    pub notes: String,
-    pub fields: Vec<String>,
+    pub description: String,
+    pub instructions: String,
+    pub docs: Vec<String>,
+    pub fields: Vec<FieldSummary>,
     pub hosts: Vec<String>,
-    pub expires: String,
+    pub scopes: Vec<String>,
+    /// Milliseconds since 1970, or 0.
+    pub expires: u64,
+    pub tested: Option<Tested>,
+    pub renews: bool,
     pub access: BTreeMap<Capability, Decision>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct FieldSummary {
+    pub name: String,
+    pub kind: FieldKind,
+    pub expires: u64,
 }
 
 mod base64_bytes {

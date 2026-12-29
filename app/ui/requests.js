@@ -1,8 +1,9 @@
 // What agents are waiting for. Cards stay as they are while others come and go, so nothing typed is lost.
 
 import { CAPABILITIES, PRESETS } from './access.js';
-import { lineEditor, hostsBox, readHosts } from './entry.js';
+import { lineEditor, hostsBox, readHosts } from './editor.js';
 import { button, call, h, icon, labeled, passwordInput, say, select, toggle, valueInput } from './dom.js';
+import { glyph } from './glyphs.js';
 import { unlockForm } from './vault.js';
 
 const SETTLES_AFTER = 800;
@@ -58,7 +59,7 @@ const cards = {
       h('h2', {}, icon(request.icon, entryName), h('span', {}, h('strong', {}, agent), ' wants to use ', h('strong', {}, entryName), ` in ${vaultName}`)),
       h('pre', {}, request.action),
       request.directory && h('p', { class: 'path' }, request.directory),
-      newHost && h('p', { class: 'banner' }, h('strong', {}, newHost), ' isn’t a place you allowed for this entry. Refuse if you don’t recognize it.'),
+      newHost && h('p', { class: 'banner' }, h('strong', {}, newHost), ' isn’t on the list of this entry. Refuse if you don’t recognize it.'),
       capabilities.map((key) => h('p', { class: 'hint' }, `${CAPABILITIES[key][0]}: ${CAPABILITIES[key][1]}`)),
       message,
       h('menu', {}, lasts, scope, refuse(request, message), button('Allow', () => call('answer', {
@@ -92,7 +93,7 @@ const cards = {
       try {
         const filled = [...fields.map(({ name, kind, value }) => ({ name, kind, value: value.input.value })), ...extra.read()].filter(({ value }) => value);
         if (!filled.length) throw 'Fill in at least one line.';
-        const entry = existing ? await call('reveal', { vault: target.value, entry: existing.id }) : { name: name.value, icon: {}, fields: [], agents: {} };
+        const entry = existing ? await call('reveal', { vault: target.value, entry: existing.id }) : { name: name.value, icon: {}, fields: [], agents: {}, docs: [], scopes: { columns: [], rows: [] } };
         const names = new Set(filled.map(({ name }) => name.toUpperCase()));
         await call('fill', { request: request.id, vault: target.value, message: message.value, entry: {
           ...entry,
@@ -108,7 +109,7 @@ const cards = {
     } }, title,
       wanted.url && h('p', {}, button(`Get it at ${hostOf(wanted.url)}`, () => call('open_link', { url: wanted.url }), { class: 'link' })),
       fields.map(({ row }) => row), extra.node,
-      h('div', {}, h('button', { type: 'button', class: 'quiet', onclick: () => extra.add().focus() }, 'Add line')),
+      h('div', {}, button([glyph('plus'), 'Line'], () => extra.add().focus(), { class: 'quiet' })),
       !existing && h('div', { class: 'row' }, labeled('Save as', name), vaults.length > 1 && labeled('Vault', target)),
       labeled('Where web requests can send it', hosts, 'Suggested by the agent. Leave only places you recognize.'),
       free.row, message, h('menu', {}, refuse(request, message), submit));

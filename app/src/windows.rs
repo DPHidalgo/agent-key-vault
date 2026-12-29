@@ -21,10 +21,16 @@ pub fn show_main(app: &AppHandle) {
         let window = app.get_webview_window("main").or_else(|| {
             let mut builder = WebviewWindowBuilder::new(&app, "main", WebviewUrl::App("index.html".into()))
                 .title("Agent Key Vault")
-                .inner_size(860.0, 600.0)
-                .min_inner_size(680.0, 440.0)
+                .inner_size(1080.0, 720.0)
+                .min_inner_size(860.0, 520.0)
                 .on_navigation(is_ours)
+                // So a picture of a QR code can be dropped on the page.
+                .disable_drag_drop_handler()
                 .focused(!is_test());
+            #[cfg(target_os = "macos")]
+            {
+                builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true).traffic_light_position(LogicalPosition::new(16.0, 20.0));
+            }
             if is_test() {
                 builder = builder.position(FAR_AWAY, 100.0);
             }

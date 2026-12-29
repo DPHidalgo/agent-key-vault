@@ -16,7 +16,7 @@
     "active": true,
     "targets": ["app", "dmg", "deb", "rpm", "appimage", "nsis"],
     "category": "DeveloperTool",
-    "shortDescription": "A vault for the API keys your coding agents use",
+    "shortDescription": "A vault for the credentials your coding agents use",
     "license": "MIT",
     "copyright": "Daniel Palacios",
     "externalBin": ["binaries/akv"],

@@ -1,89 +1,170 @@
 import { activityPage } from './activity.js';
-import { edit, entryPage, expiry } from './entry.js';
-import { ask, button, call, h, icon, labeled, newPassword, place, plural, say, toggle } from './dom.js';
+import { ask, button, call, h, icon, iconButton, labeled, menuButton, newPassword, place, plural, say, toggle } from './dom.js';
+import { edit } from './editor.js';
+import { entryPage, needsAttention, statusOf } from './entry.js';
+import { findPage } from './find.js';
+import { emblem, glyph } from './glyphs.js';
 import { mainUnlockForm, requestList } from './requests.js';
 import { settingsPage } from './settings.js';
 import { folderPicker, newVault, openExisting, vaultPage } from './vault.js';
 
 const isRequestsWindow = location.hash === '#requests';
 let view;
-let page = { name: 'home' };
+/** `entry` is the one that's open, in the pages that have a list. */
+let page = { name: 'all' };
 let search = '';
-/** Goes up when something in Activity may be different. */
-let activityCount = 0;
+/** Goes up when something that isn't in the view may be different. */
+let version = 0;
 
 const sidebar = h('nav', { 'aria-label': 'Vaults' });
+const list = h('aside', { 'aria-label': 'Entries' });
 const pane = h('main', {});
+/** The window has no title bar on a Mac, so its top edge moves it. */
+const handle = () => h('div', { class: 'handle', 'data-tauri-drag-region': '' });
 
 function go(next) {
   page = next;
   return refresh();
 }
 
+const redraw = () => {
+  version += 1;
+  draw();
+};
+
 async function refresh() {
   view = await call('view');
   draw();
 }
 
+/** What each list has. */
+const LISTS = {
+  all: ['All entries', 'all', () => true],
+  codes: ['One-time codes', 'clock', (entry) => entry.fields.some(({ kind }) => kind === 'otp')],
+  attention: ['Needs attention', 'warning', (entry) => needsAttention(entry, view.settings)],
+};
+const everything = () => view.vaults.flatMap((vault) => vault.entries.map((entry) => ({ vault, entry })));
+
+function listed() {
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  const text = ({ vault, entry }) => [entry.name, entry.description, vault.name, entry.service, ...entry.hosts, ...entry.fields.map(({ name }) => name)].join(' ').toLowerCase();
+  const isHere = page.name === 'vault' ? ({ vault }) => vault.id === page.vault : ({ entry }) => LISTS[page.name][2](entry);
+  return everything().filter((item) => isHere(item) && words.every((word) => text(item).includes(word)));
+}
+
 function draw() {
+  const os = view.platform === 'macos' ? ' macos' : '';
   if (isRequestsWindow) {
     document.body.className = 'small';
     return place(document.body, ['requests', view.requests.map(({ id }) => id)], () => h('main', {}, view.requests.length ? requestList(view) : h('p', { class: 'hint' }, 'Nothing is waiting.')));
   }
-  document.body.className = view.phase;
-  if (view.phase === 'new') return place(document.body, ['new', view.suggestedFolders], welcome);
-  if (view.phase === 'locked') return place(document.body, ['locked'], locked);
-  place(document.body, ['open'], () => [sidebar, pane]);
+  if (view.phase !== 'open') {
+    document.body.className = `closed${os}`;
+    return view.phase === 'new' ? place(document.body, ['new', view.suggestedFolders], welcome) : place(document.body, ['locked'], locked);
+  }
   settlePage();
-  place(sidebar, ['sidebar', view.vaults.map(({ id, name, icon, isOpen, entries }) => [id, name, icon, isOpen, entries.map((entry) => [entry.id, entry.name, entry.icon, entry.expires, entry.hosts])]), view.requests.length, view.paused, page, search], drawSidebar);
+  const hasList = page.name === 'vault' || page.name in LISTS;
+  const isEmpty = hasList && !everything().length && page.name !== 'vault';
+  document.body.className = `open${hasList && !isEmpty ? ' listed' : ''}${os}`;
+  place(document.body, ['open'], () => [sidebar, list, pane]);
   const { requests, ...rest } = view;
-  if (page.name === 'activity') place(pane, ['activity', activityCount], () => activityPage(() => { activityCount += 1; draw(); }));
-  else if (page.name === 'requests') place(pane, ['requests', requests.map(({ id }) => id)], () => [h('header', { class: 'title' }, h('div', {}, h('h1', {}, 'Requests'))), requestList(view)]);
-  else place(pane, [page, rest], () => pages[page.name]());
+  const { entry: _, ...where } = page;
+  place(sidebar, ['sidebar', rest, requests.length, where], drawSidebar);
+  if (hasList) place(list, [`list-${page.name}-${page.vault}`, rest, page, search], drawList);
+  const parts = { all: overview, codes: overview, attention: overview, vault: overview,
+    find: () => findPage(view, redraw), settings: () => settingsPage(view, redraw, go), activity: () => activityPage(redraw),
+    requests: () => [h('header', { class: 'title' }, h('div', {}, h('h1', {}, 'Requests'))), requestList(view)] };
+  const key = { activity: [version], requests: [requests.map(({ id }) => id)] }[page.name] ?? [rest, version];
+  place(pane, [`${page.name}-${page.vault}-${page.entry}`, ...key], () => [handle(), ...[parts[page.name]()].flat()]);
 }
 
 /** Moves somewhere sensible if what was open is gone. */
 function settlePage() {
-  const vault = view.vaults.find(({ id }) => id === page.vault);
-  if (page.name === 'requests' && !view.requests.length) page = { name: 'home' };
-  if (page.name === 'entry' && !vault?.entries.some(({ id }) => id === page.entry)) page = vault ? { name: 'vault', vault: vault.id } : { name: 'home' };
-  if (page.name === 'vault' && !vault) page = { name: 'home' };
-  if (page.name === 'home' && view.vaults.length) page = { name: 'vault', vault: view.vaults[0].id };
+  if (page.name === 'requests' && !view.requests.length) page = { name: 'all' };
+  if (page.name === 'vault' && !view.vaults.some(({ id }) => id === page.vault)) page = { name: 'all' };
+  if (page.name === 'attention' && !everything().some(({ entry }) => LISTS.attention[2](entry))) page = { name: 'all', entry: page.entry };
+  if (page.entry && !everything().some(({ entry }) => entry.id === page.entry)) page = { ...page, entry: null };
+  // A vault has its own page. The other lists open their first entry.
+  if (page.name in LISTS && !page.entry) page = { ...page, entry: listed()[0]?.entry.id ?? null };
 }
 
-const pages = {
-  home: () => h('section', { class: 'empty' }, h('h1', {}, 'No vaults yet'), h('p', {}, 'Create one, or open the ones you already have in a synced folder.'),
-    h('div', { class: 'row' }, button('New vault…', () => newVault(view, go), { class: 'primary' }), button('Open an existing one…', () => openExisting(view)))),
-  vault: () => vaultPage(view, view.vaults.find(({ id }) => id === page.vault), go),
-  entry: () => {
-    const vault = view.vaults.find(({ id }) => id === page.vault);
-    return entryPage(view, vault, vault.entries.find(({ id }) => id === page.entry), go);
-  },
-  settings: () => settingsPage(view),
-};
+function overview() {
+  const open = everything().find(({ entry }) => entry.id === page.entry);
+  if (open) return entryPage({ ...view, page }, open.vault, open.entry, go);
+  if (page.name === 'vault') return vaultPage(view, view.vaults.find(({ id }) => id === page.vault), go);
+  if (!view.vaults.length) {
+    return h('div', { class: 'empty' }, emblem(), h('h1', {}, 'No vaults yet'), h('p', {}, 'Create one, or open the ones you already have in a synced folder.'),
+      h('div', { class: 'row' }, button('New vault…', () => newVault(view, go), { class: 'primary' }), button('Open an existing one…', () => openExisting(view))));
+  }
+  if (everything().length) return h('div', { class: 'empty' }, h('p', { class: 'hint' }, 'Nothing matches.'));
+  const step = (drawing, title, text, label, action) => h('div', { class: 'setting' }, h('span', { class: 'tile' }, glyph(drawing)), h('span', {}, title, h('small', {}, text)), button(label, action));
+  return h('div', { class: 'empty start' }, h('h1', {}, 'Your vault is ready'),
+    h('div', { class: 'card' },
+      step('scan', 'Bring in the keys you already have', 'Finds the ones in plain text on this computer, and checks which still work.', 'Find…', () => go({ name: 'find' })),
+      step('key', 'Add one by hand', 'An API key, a login, a one-time code or several lines together.', 'New entry…', newEntry),
+      step('pulse', 'Connect your agents', 'Claude Code, Codex or any other that speaks MCP.', 'Connect…', async () => {
+        await go({ name: 'settings' });
+        document.querySelector('#settings-agents').click();
+      })));
+}
+
+function newEntry() {
+  const vault = view.vaults.find(({ id, isOpen }) => id === page.vault && isOpen) ?? view.vaults.find(({ isOpen }) => isOpen);
+  if (!vault) return say('Unlock or create a vault first.');
+  return edit(view, vault, null, (id, entry) => go(page.name === 'vault' ? { name: 'vault', vault: id, entry } : { name: 'all', entry }));
+}
 
 function drawSidebar() {
-  const item = (target, ...content) => h('button', { type: 'button', class: 'item', id: `go-${target.entry ?? target.vault ?? target.name}`,
-    'aria-current': target.name === page.name && target.vault === page.vault && target.entry === page.entry ? 'page' : undefined, onclick: () => go(target) }, content);
-  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
-  const matches = (entry, vault) => words.every((word) => [entry.name, vault.name, ...entry.hosts].join(' ').toLowerCase().includes(word));
+  const item = (target, ...content) => h('button', { type: 'button', class: 'item', id: `go-${target.vault ?? target.name}`,
+    'aria-current': target.name === page.name && target.vault === page.vault ? 'page' : undefined, onclick: () => go(target) }, content);
+  const lists = Object.entries(LISTS).map(([name, [label, drawing, isIn]]) => {
+    const count = everything().filter(({ entry }) => isIn(entry)).length;
+    return (name === 'all' || count > 0) && item({ name }, glyph(drawing), h('span', {}, label), h('span', { class: name === 'attention' ? 'count warn' : 'count' }, count));
+  });
   return [
-    h('input', { type: 'search', id: 'search', placeholder: 'Search', 'aria-label': 'Search entries', value: search, oninput: (event) => {
-      search = event.target.value;
-      draw();
-    } }),
-    view.requests.length > 0 && item({ name: 'requests' }, h('span', { class: 'waiting' }, `${plural(view.requests.length, 'request')} waiting`)),
-    h('div', { class: 'vaults' }, view.vaults.map((vault) => h('div', { class: 'vault' },
-      h('div', { class: 'vault-name' }, item({ name: 'vault', vault: vault.id }, icon(vault.icon, vault.name), h('span', {}, vault.name), !vault.isOpen && h('span', { class: 'badge' }, 'Locked')),
-        vault.isOpen && button('+', () => edit(view, vault, null, (id, entry) => go({ name: 'entry', vault: id, entry })), { class: 'quiet', 'aria-label': `New entry in ${vault.name}`, title: 'New entry' })),
-      vault.entries.filter((entry) => matches(entry, vault)).map((entry) =>
-        item({ name: 'entry', vault: vault.id, entry: entry.id }, icon(entry.icon, entry.name), h('span', {}, entry.name), expiry(entry)?.classList.contains('warning') && h('span', { class: 'badge warning' }, '!'))))),
-    view.vaults.length > 0 && h('div', { class: 'row more' }, button('New vault…', () => newVault(view, go), { class: 'quiet' }), button('Open…', () => openExisting(view), { class: 'quiet' }))),
-    h('footer', {},
-      toggle(view.paused ? 'Agents are paused' : 'Agents can connect', !view.paused, (on) => call('set_paused', { paused: !on })).row,
-      item({ name: 'activity' }, 'Activity'), item({ name: 'settings' }, 'Settings'),
-      button('Lock', () => call('lock'), { class: 'item' })),
+    handle(),
+    view.requests.length > 0 && h('div', { class: 'waiting' }, item({ name: 'requests' }, glyph('bell'), h('span', {}, `${plural(view.requests.length, 'request')} waiting`))),
+    view.vaults.length > 0 && lists,
+    h('div', { class: 'heading' }, h('h2', {}, 'Vaults'), menuButton('Add a vault', [['plus', 'New vault…', () => newVault(view, go)], ['folder', 'Open an existing one…', () => openExisting(view)]])),
+    h('div', { class: 'vaults' }, view.vaults.map((vault) => item({ name: 'vault', vault: vault.id }, icon(vault.icon, vault.name), h('span', {}, vault.name),
+      vault.isOpen ? h('span', { class: 'count' }, vault.entries.length) : h('span', { class: 'count', title: 'Locked' }, glyph('lock'))))),
+    item({ name: 'find' }, glyph('scan'), h('span', {}, 'Find credentials')),
+    item({ name: 'activity' }, glyph('pulse'), h('span', {}, 'Activity')),
+    item({ name: 'settings' }, glyph('sliders'), h('span', {}, 'Settings')),
+    h('footer', {}, toggle(view.paused ? 'Agents paused' : 'Agents allowed', !view.paused, (on) => call('set_paused', { paused: !on })).row,
+      iconButton('lock', 'Lock', () => call('lock'))),
   ];
+}
+
+function drawList() {
+  const items = listed();
+  const row = ({ vault, entry }) => {
+    const states = statusOf(entry, view.settings);
+    const first = states.find(({ short }) => short);
+    const good = states.find(({ tone }) => tone === 'good');
+    const about = entry.description.split('\n')[0] || entry.hosts[0] || (page.name === 'vault' ? entry.fields.map(({ name }) => name).join(', ') : vault.name);
+    return h('button', { type: 'button', class: 'row-entry', id: `entry-${entry.id}`, 'aria-current': entry.id === page.entry ? 'true' : undefined, onclick: () => go({ ...page, entry: entry.id }) },
+      icon(entry.icon, entry.name, 'medium'), h('span', {}, h('strong', {}, entry.name), h('small', {}, about)),
+      first ? h('span', { class: `mark ${first.tone}` }, first.short) : good && h('span', { class: 'dot', title: good.text }));
+  };
+  return [
+    handle(),
+    h('header', {}, h('div', { class: 'search' }, glyph('search'), h('input', { type: 'search', id: 'search', placeholder: 'Search', 'aria-label': 'Search entries', value: search, oninput: ({ target }) => {
+      search = target.value;
+      draw();
+    } })), iconButton('plus', 'New entry', newEntry)),
+    h('div', { class: 'rows', onkeydown: moveWithArrows }, items.length ? items.map(row) : h('p', { class: 'hint' }, search ? 'Nothing matches.' : 'Nothing here yet.')),
+  ];
+}
+
+function moveWithArrows(event) {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  const rows = [...list.querySelectorAll('.row-entry')];
+  const next = rows[rows.indexOf(document.activeElement) + step];
+  next?.focus();
+  next?.click();
 }
 
 function welcome() {
@@ -97,7 +178,7 @@ function welcome() {
     vault.disabled = vault.hidden;
   });
   const submit = h('button', { type: 'submit', class: 'primary' }, 'Start');
-  return h('form', { class: 'gate', onsubmit: async (event) => {
+  return [handle(), h('form', { class: 'gate', onsubmit: async (event) => {
     event.preventDefault();
     submit.disabled = true;
     try {
@@ -109,22 +190,24 @@ function welcome() {
     } finally {
       submit.disabled = false;
     }
-  } }, h('h1', {}, 'Agent Key Vault'), h('p', {}, 'Your agents use your keys without seeing them. Choose the password that opens the app. If you forget it, nobody can recover it.'),
-    password.rows, create.row, vault, submit);
+  } }, h('header', {}, emblem(), h('h1', {}, 'Agent Key Vault'), h('p', {}, 'Your agents use your credentials without seeing them. Choose the password that opens the app. If you forget it, nobody can recover it.')),
+    password.rows, h('div', { class: 'card' }, create.row), vault, submit)];
 }
 
-const locked = () => h('div', { class: 'gate' }, h('h1', {}, 'Agent Key Vault'), h('p', {}, 'Unlock it once. Agents can use your keys until you lock it or restart.'), mainUnlockForm(),
-  button('I forgot it…', () => ask('Start over on this computer?', 'You’ll choose a new main password. Your vaults stay where they are, and each one still opens with its own password.', 'Start over', () => call('reset')), { class: 'link' }));
+const locked = () => [handle(), h('div', { class: 'gate' }, h('header', {}, emblem(), h('h1', {}, 'Agent Key Vault'), h('p', {}, 'Unlock it once. Agents can use your credentials until you lock it or restart.')), mainUnlockForm(),
+  button('I forgot it…', () => ask('Start over on this computer?', 'You’ll choose a new main password. Your vaults stay where they are, and each one still opens with its own password.', 'Start over', () => call('reset')), { class: 'link' }))];
 
 addEventListener('keydown', (event) => {
   if (!(event.metaKey || event.ctrlKey) || view?.phase !== 'open' || isRequestsWindow || document.querySelector('dialog')) return;
-  const vault = view.vaults.find(({ id, isOpen }) => id === page.vault && isOpen);
-  const actions = { f: () => document.querySelector('#search')?.focus(), ',': () => go({ name: 'settings' }), n: () => vault && edit(view, vault, null, (id, entry) => go({ name: 'entry', vault: id, entry })) };
+  const focusSearch = () => document.querySelector('#search')?.focus();
+  const actions = { f: () => (document.querySelector('#search')?.offsetParent ? focusSearch() : go({ name: 'all' }).then(focusSearch)), ',': () => go({ name: 'settings' }), n: newEntry, l: () => call('lock') };
   if (actions[event.key]) {
     event.preventDefault();
     actions[event.key]();
   }
 });
+// A picture dropped outside the editor mustn't replace the page.
+for (const name of ['dragover', 'drop']) addEventListener(name, (event) => event.preventDefault());
 
 let isBusy = false;
 let isStale = false;
@@ -141,7 +224,7 @@ async function update() {
 }
 
 window.__TAURI__.event.listen('changed', () => {
-  activityCount += 1;
+  if (page.name === 'activity') version += 1;
   update();
 });
 update();

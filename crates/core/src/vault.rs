@@ -345,7 +345,7 @@ mod tests {
 
     fn add(vault: &mut Vault, backups: &Path, name: &str) {
         let mut entry = Entry::new(name);
-        entry.set("KEY", name, FieldKind::Secret);
+        entry.set("KEY", name, FieldKind::Secret, 0);
         vault.change(backups, |c| c.put(entry)).unwrap();
     }
 

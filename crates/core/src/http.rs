@@ -53,6 +53,10 @@ pub fn clean_host(text: &str) -> Result<String> {
     Ok(format!("{star}{host}{}", url.port().map(|p| format!(":{p}")).unwrap_or_default()))
 }
 
+pub fn is_allowed(rules: &[String], host: &str) -> bool {
+    rules.iter().any(|rule| allows(rule, host))
+}
+
 fn allows(rule: &str, host: &str) -> bool {
     match rule.strip_prefix('*') {
         Some(suffix) => host.len() > suffix.len() && host.ends_with(suffix),
@@ -61,7 +65,8 @@ fn allows(rule: &str, host: &str) -> bool {
 }
 
 /// Everything about where a value may go is decided here, after placeholders are filled.
-pub fn prepare(request: &HttpRequest, entry: &Entry) -> Result<Prepared> {
+/// `in_body` allows values in the body even if the entry doesn't.
+pub fn prepare(request: &HttpRequest, entry: &Entry, in_body: bool) -> Result<Prepared> {
     let fields = entry.usable_fields()?;
     let filled = fill(&request.url, &fields, false, percent_encoded)?;
     let mut derived = filled.derived;
@@ -99,14 +104,14 @@ pub fn prepare(request: &HttpRequest, entry: &Entry) -> Result<Prepared> {
     if let Ok(text) = std::str::from_utf8(&body) {
         let filled = fill(text, &fields, true, str::to_string)?;
         if filled.changed {
-            if !entry.in_body {
+            if !(entry.in_body || in_body) {
                 bail!("“{}” doesn't allow values in the body of a request. Use a header, or ask the user to turn it on.", entry.name);
             }
             derived.extend(filled.derived);
             body = filled.text.into_bytes();
         }
     }
-    Ok(Prepared { host_allowed: entry.hosts.iter().any(|rule| allows(rule, &host)), method, url, headers, body, host, fields, derived })
+    Ok(Prepared { host_allowed: is_allowed(&entry.hosts, &host), method, url, headers, body, host, fields, derived })
 }
 
 /// The raw answer, before anything is hidden.
@@ -126,8 +131,14 @@ pub fn send(request: &Prepared) -> Result<HttpAnswer> {
     for (name, value) in &request.headers {
         builder = builder.header(name, value);
     }
-    let message = builder.body(request.body.as_slice()).map_err(|e| hide(e.to_string()))?;
-    let answer = ureq::Agent::new_with_config(config).run(message).map_err(|e| hide(e.to_string()))?;
+    let agent = ureq::Agent::new_with_config(config);
+    // Some servers refuse a GET that has a body, even an empty one.
+    let answer = if request.body.is_empty() {
+        builder.body(()).map(|message| agent.run(message))
+    } else {
+        builder.body(request.body.as_slice()).map(|message| agent.run(message))
+    };
+    let answer = answer.map_err(|e| hide(e.to_string()))?.map_err(|e| hide(e.to_string()))?;
     let (parts, body) = answer.into_parts();
     let mut bytes = Vec::new();
     body.into_reader().take(LARGEST_ANSWER + 1).read_to_end(&mut bytes).map_err(|e| hide(e.to_string()))?;
@@ -176,7 +187,7 @@ mod tests {
     fn entry() -> Entry {
         let mut entry = Entry::new("Meta");
         for (name, value) in [("TOKEN", "to ken&1"), ("USER", "me"), ("BAD", "a\nb")] {
-            entry.set(name, value, FieldKind::Secret);
+            entry.set(name, value, FieldKind::Secret, 0);
         }
         entry.hosts = vec!["graph.example.com".into(), "*.cdn.example.com".into(), "localhost:8080".into()];
         entry
@@ -190,7 +201,7 @@ mod tests {
     #[test]
     fn fills_urls_and_headers() {
         let request = get("https://graph.example.com/me?t={{TOKEN}}", &[("A", "Bearer {{ TOKEN }}"), ("B", "Basic {{basic USER:TOKEN}}")]);
-        let ready = prepare(&request, &entry()).unwrap();
+        let ready = prepare(&request, &entry(), false).unwrap();
         assert!(ready.host_allowed);
         assert_eq!(ready.url.as_str(), "https://graph.example.com/me?t=to%20ken%261");
         assert_eq!(ready.headers[0].1, "Bearer to ken&1");
@@ -214,15 +225,15 @@ mod tests {
             ("https://evil.com\\@graph.example.com/", false),
             ("http://localhost:9090/", false),
         ] {
-            assert_eq!(prepare(&get(url, &[]), &entry()).unwrap().host_allowed, allowed, "{url}");
+            assert_eq!(prepare(&get(url, &[]), &entry(), false).unwrap().host_allowed, allowed, "{url}");
         }
         for url in
             ["http://graph.example.com/", "https://graph.example.com@evil.com/", "ftp://graph.example.com/", "nope", "https://graph.example.com/{{MISSING}}"]
         {
-            assert!(prepare(&get(url, &[]), &entry()).is_err(), "{url}");
+            assert!(prepare(&get(url, &[]), &entry(), false).is_err(), "{url}");
         }
         for header in [("Host", "evil.com"), ("X", "{{BAD}}"), ("X: y\r\nHost", "z"), ("", "x")] {
-            assert!(prepare(&get("https://graph.example.com/", &[header]), &entry()).is_err());
+            assert!(prepare(&get("https://graph.example.com/", &[header]), &entry(), false).is_err());
         }
     }
 
@@ -232,12 +243,12 @@ mod tests {
         request.method = "POST".into();
         request.body = br#"{"t":"{{TOKEN}}","x":{"y":{"z":1}},"u":"{{other}}"}"#.to_vec();
         let mut entry = entry();
-        assert!(prepare(&request, &entry).is_err());
+        assert!(prepare(&request, &entry, false).is_err());
         entry.in_body = true;
-        assert_eq!(prepare(&request, &entry).unwrap().body, br#"{"t":"to ken&1","x":{"y":{"z":1}},"u":"{{other}}"}"#);
+        assert_eq!(prepare(&request, &entry, false).unwrap().body, br#"{"t":"to ken&1","x":{"y":{"z":1}},"u":"{{other}}"}"#);
         request.body = br#"{"x":"{{other}}"}"#.to_vec();
         entry.in_body = false;
-        assert!(prepare(&request, &entry).is_ok());
+        assert!(prepare(&request, &entry, false).is_ok());
     }
 
     #[test]

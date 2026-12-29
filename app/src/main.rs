@@ -69,6 +69,8 @@ fn start(app: &AppHandle) -> akv_core::Result<()> {
         let _ = hub.unlock_with(key);
     }
 
+    app.manage(commands::LastSearch::default());
+
     let handle = app.clone();
     std::thread::spawn(move || {
         for event in events {
@@ -80,6 +82,13 @@ fn start(app: &AppHandle) -> akv_core::Result<()> {
         loop {
             std::thread::sleep(Duration::from_secs(2));
             watched.refresh();
+        }
+    });
+    let tested = hub.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(10 * 60));
+            tested.test_due();
         }
     });
     if std::env::args().any(|a| a == "--hidden") {
@@ -125,10 +134,10 @@ fn react(app: &AppHandle, event: Event) {
             }
         }
         Event::Settled(id) => alerts::remove(&id),
-        Event::Expiring(names) => {
-            if hub.settings().alert != Alert::Quiet {
-                let text = format!("{} will stop working within a week.", names.join(", "));
-                alerts::show(app, alerts::Notice { id: String::new(), title: "Keys expire soon".into(), text, sound: false, can_allow: false });
+        Event::Notice { title, text } => {
+            let settings = hub.settings();
+            if settings.alert != Alert::Quiet {
+                alerts::show(app, alerts::Notice { id: String::new(), title, text, sound: settings.sound, can_allow: false });
             }
         }
     }

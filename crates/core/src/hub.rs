@@ -2,12 +2,15 @@
 //!
 //! Agents come in through [`Hub::handle`]. The app calls the other methods and shows [`Hub::view`].
 
+mod agents;
+mod found;
+
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     sync::{Condvar, Mutex, MutexGuard, mpsc::Sender},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -19,11 +22,13 @@ use crate::{
     bail,
     crypto::{Key, LockedFile},
     http,
-    model::{Access, Capability, Contents, Decision, Entry, Field, FieldKind, Icon, field_name},
+    model::{Access, Capability, Contents, Decision, Entry, Field, FieldKind, Icon, Tested, Verdict, WebRequest, field_name},
     new_id, now,
+    otp::{Code, Otp},
     paths::{Suggestion, suggested_folders},
-    policy::{decide, is_visible},
-    proto::{Call, CredentialRequest, HttpRequest, Op, Reference, Reply, Summary},
+    policy::{Rules, is_visible},
+    proto::CredentialRequest,
+    services,
     vault::{Vault, find_files, write_private},
 };
 
@@ -44,8 +49,8 @@ pub enum Event {
     Asked(Box<Request>),
     /// A request no longer needs an answer.
     Settled(String),
-    /// These entries expire soon.
-    Expiring(Vec<String>),
+    /// Something worth knowing that needs no answer, such as a key that expires soon.
+    Notice { title: String, text: String },
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
@@ -70,11 +75,36 @@ pub struct Settings {
     pub activity: Limits,
     /// How long a request waits before it's refused by itself.
     pub request_minutes: u32,
+    /// What agents may do in vaults that don't say otherwise.
+    #[serde(flatten)]
+    pub rules: Rules,
+    /// Lock after this long without anyone using it.
+    pub lock_minutes: Option<u32>,
+    /// How long before an entry expires to say so.
+    pub expiry_days: u32,
+    /// Check every entry this often.
+    pub test_days: Option<u32>,
+    /// How long a copied value stays in the clipboard. 0 leaves it there.
+    pub clipboard_seconds: u32,
+    /// How long a value stays on screen.
+    pub show_seconds: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { confirm: false, alert: Alert::default(), sound: true, activity: Limits::default(), request_minutes: 15 }
+        Settings {
+            confirm: false,
+            alert: Alert::default(),
+            sound: true,
+            activity: Limits::default(),
+            request_minutes: 15,
+            rules: Rules::default(),
+            lock_minutes: None,
+            expiry_days: 7,
+            test_days: None,
+            clipboard_seconds: 30,
+            show_seconds: 30,
+        }
     }
 }
 
@@ -202,7 +232,9 @@ struct State {
     refusals: Vec<(String, u64, String)>,
     confirmed_until: u64,
     paused: bool,
-    expiry_checked: Option<time::Date>,
+    last_used: u64,
+    /// Entries the person already heard about: ID, expiry and whether it had passed.
+    warned: BTreeSet<(String, u64, bool)>,
 }
 
 pub struct Hub {
@@ -210,45 +242,8 @@ pub struct Hub {
     state: Mutex<State>,
     changed: Condvar,
     events: Mutex<Sender<Event>>,
-}
-
-/// Why an agent isn't getting what it asked for.
-enum Stop {
-    Error(Error),
-    Waiting { id: String, message: String },
-}
-
-impl From<Error> for Stop {
-    fn from(error: Error) -> Self {
-        Stop::Error(error)
-    }
-}
-
-fn stop<T>(message: impl Into<String>) -> Result<T, Stop> {
-    Err(Stop::Error(Error(message.into())))
-}
-
-/// One use of an entry that needs permission.
-struct Need<'a> {
-    entry: &'a str,
-    capabilities: Vec<Capability>,
-    action: &'a str,
-    directory: Option<&'a str>,
-    may_create: bool,
-    digest: &'a str,
-    /// Refuses what can never work, and returns a host that isn't on the entry's list.
-    check: &'a dyn Fn(&Entry) -> Result<Option<String>>,
-}
-
-struct Permit {
-    vault: String,
-    entry: Entry,
-}
-
-struct Caller<'a> {
-    agent: &'a str,
-    deadline: Instant,
-    is_connected: &'a dyn Fn() -> bool,
+    /// Held while getting a new token, because an old refresh token often works only once.
+    renewing: Mutex<()>,
 }
 
 enum Found {
@@ -289,7 +284,7 @@ impl State {
                 found.extend(open.contents.entries.iter().filter(|e| e.name.eq_ignore_ascii_case(entry_name)).map(|e| (vault, &open.contents, e)));
             }
         }
-        found.retain(|(_, contents, entry)| is_visible(contents, entry, agent));
+        found.retain(|(_, contents, entry)| self.is_visible(contents, entry, agent));
         match found[..] {
             [(vault, _, entry)] => Ok(Found::Entry { vault: vault.file.id.clone(), entry: Box::new(entry.clone()) }),
             [] => {
@@ -337,6 +332,17 @@ impl State {
         }
     }
 
+    fn decide(&self, contents: &Contents, entry: &Entry, agent: &str, capability: Capability) -> Decision {
+        let none = Rules::default();
+        let rules = self.keyring.as_ref().map_or(&none, |k| &k.contents.settings.rules);
+        crate::policy::decide(rules, contents, entry, agent, capability)
+    }
+
+    fn is_visible(&self, contents: &Contents, entry: &Entry, agent: &str) -> bool {
+        let none = Rules::default();
+        is_visible(self.keyring.as_ref().map_or(&none, |k| &k.contents.settings.rules), contents, entry, agent)
+    }
+
     fn needs_confirmation(&self) -> Result<()> {
         if self.settings().confirm && self.confirmed_until < now() { bail!("confirm") } else { Ok(()) }
     }
@@ -362,9 +368,10 @@ impl Hub {
             refusals: vec![],
             confirmed_until: 0,
             paused: false,
-            expiry_checked: None,
+            last_used: now(),
+            warned: BTreeSet::new(),
         };
-        let hub = Hub { home: home.into(), state: Mutex::new(state), changed: Condvar::new(), events: Mutex::new(events) };
+        let hub = Hub { home: home.into(), state: Mutex::new(state), changed: Condvar::new(), events: Mutex::new(events), renewing: Mutex::new(()) };
         hub.refresh();
         Ok(hub)
     }
@@ -410,17 +417,26 @@ impl Hub {
         state.requests.retain(|r| r.state == RequestState::Waiting || r.expires + 60 * MINUTE > time);
         state.grants.retain(|g| g.until > time);
         state.refusals.retain(|(_, until, _)| *until > time);
-        let expiring = Self::check_expiry(&mut state);
+        let notices = self.check_expiry(&mut state);
+        let is_idle = state.keyring.is_some() && state.settings().lock_minutes.is_some_and(|m| state.last_used + m as u64 * MINUTE < time);
         drop(state);
         for request in &expired {
             self.emit(Event::Settled(request.id.clone()));
         }
-        if !expiring.is_empty() {
-            self.emit(Event::Expiring(expiring));
+        let has_news = !notices.is_empty();
+        for (title, text) in notices {
+            self.emit(Event::Notice { title, text });
         }
-        if is_different || !expired.is_empty() {
+        if is_idle {
+            self.lock();
+        } else if is_different || has_news || !expired.is_empty() {
             self.announce();
         }
+    }
+
+    /// Someone is using the app, so it shouldn't lock by itself yet.
+    pub fn touch(&self) {
+        self.lock_state().last_used = now();
     }
 
     fn rescan(&self, state: &mut State) -> bool {
@@ -460,15 +476,50 @@ impl Hub {
         }
     }
 
-    fn check_expiry(state: &mut State) -> Vec<String> {
-        let today = time::OffsetDateTime::now_utc().date();
-        if state.keyring.is_none() || state.expiry_checked == Some(today) {
-            return vec![];
+    /// Deletes what should go once it has expired, and returns what the person should hear, once for each.
+    fn check_expiry(&self, state: &mut State) -> Vec<(String, String)> {
+        let (time, soon) = (now(), now() + state.settings().expiry_days as u64 * 24 * 60 * MINUTE);
+        let State { vaults, warned, .. } = state;
+        let (mut expiring, mut expired, mut to_delete) = (Vec::new(), Vec::new(), Vec::new());
+        for vault in vaults.iter() {
+            for entry in vault.open.iter().flat_map(|o| &o.contents.entries).filter(|e| e.expires != 0 && e.expires <= soon) {
+                let is_over = entry.is_expired(time);
+                if is_over && entry.delete_expired {
+                    to_delete.push((vault.file.id.clone(), entry.id.clone(), entry.name.clone()));
+                } else if warned.insert((entry.id.clone(), entry.expires, is_over)) {
+                    if is_over { &mut expired } else { &mut expiring }.push(entry.name.clone());
+                }
+            }
         }
-        state.expiry_checked = Some(today);
-        let soon = (today + time::Duration::days(7)).to_string();
-        let entries = state.vaults.iter().filter_map(|v| v.open.as_ref()).flat_map(|o| &o.contents.entries);
-        entries.filter(|e| !e.expires.is_empty() && e.expires <= soon).map(|e| e.name.clone()).collect()
+        let mut deleted = Vec::new();
+        for (vault, id, name) in to_delete {
+            let result = state.vault(&vault).and_then(|v| {
+                v.change(&self.backups(), |contents| {
+                    contents.delete(&id);
+                    Ok(())
+                })
+            });
+            if result.is_ok() {
+                state.record("Agent Key Vault", &vault, &name, "Deleted because it expired", "Deleted");
+                deleted.push(name);
+            }
+        }
+        let notice = |names: Vec<String>, one: &str, many: &str, text: &str| {
+            (!names.is_empty()).then(|| {
+                (
+                    if let [name] = &names[..] { format!("{name} {one}") } else { format!("{} entries {many}", names.len()) },
+                    format!("{}{text}", names.join(", ")),
+                )
+            })
+        };
+        [
+            notice(expiring, "expires soon", "expire soon", " will stop working soon."),
+            notice(expired, "has expired", "have expired", " needs a new value."),
+            notice(deleted, "expired and was deleted", "expired and were deleted", ". Backups keep a copy for a while."),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     fn save_config(&self, state: &State) -> Result<()> {
@@ -519,6 +570,7 @@ impl Hub {
         let mut log = Log::open(&self.home.join("activity.log"), Key::from_text(&contents.activity_key)?);
         let _ = log.trim(contents.settings.activity);
         state.keyring = Some(OpenKeyring { file, key, contents, log });
+        state.last_used = now();
         let State { keyring, vaults, .. } = &mut *state;
         for vault in vaults {
             Self::open_linked(keyring.as_ref(), vault);
@@ -792,7 +844,19 @@ impl Hub {
             entry.id = new_id();
         }
         let id = entry.id.clone();
-        state.vault(vault)?.change(&self.backups(), |contents| contents.put(entry))?;
+        state.vault(vault)?.change(&self.backups(), |contents| {
+            // Tokens may have been renewed while the person was editing. The new ones are the good ones.
+            if let Some(saved) = contents.entries.iter().find(|e| e.id == entry.id && e.changed != entry.changed)
+                && let Some(renew) = &saved.renew
+            {
+                for field in saved.fields.iter().filter(|f| renew.save.contains_key(&f.name)) {
+                    if let Some(edited) = entry.fields.iter_mut().find(|f| f.name == field.name) {
+                        *edited = field.clone();
+                    }
+                }
+            }
+            contents.put(entry)
+        })?;
         drop(state);
         self.announce();
         Ok(id)
@@ -814,6 +878,156 @@ impl Hub {
         let state = self.lock_state();
         state.needs_confirmation()?;
         state.contents(vault)?.entries.iter().find(|e| e.id == id).cloned().ok_or_else(|| Error("That entry isn't here any more.".into()))
+    }
+
+    /// The current one-time code, for the person. A counter moves on.
+    pub fn code(&self, vault: &str, id: &str, field: &str) -> Result<Code> {
+        let entry = self.reveal(vault, id)?;
+        let otp = Otp::parse(&entry.field(field)?.value)?;
+        self.spend_codes(vault, &entry, |name| name == field)?;
+        Ok(otp.code(now() / 1000))
+    }
+
+    /// Moves counters on after their code was used.
+    fn spend_codes(&self, vault: &str, entry: &Entry, is_used: impl Fn(&str) -> bool) -> Result<()> {
+        let next: Vec<_> = entry
+            .fields
+            .iter()
+            .filter(|f| f.kind == FieldKind::Otp && is_used(&f.name))
+            .filter_map(|f| Some(Field::new(&f.name, &Otp::parse(&f.value).ok()?.after_use()?, FieldKind::Otp)))
+            .collect();
+        if next.is_empty() { Ok(()) } else { self.keep(vault, &entry.id, &next) }
+    }
+
+    fn keep(&self, vault: &str, id: &str, fields: &[Field]) -> Result<()> {
+        self.lock_state().vault(vault)?.change(&self.backups(), |contents| contents.refresh(id, fields))?;
+        self.announce();
+        Ok(())
+    }
+
+    // MARK: Checking and renewing
+
+    /// Gets a new temporary token if the one it has is about to stop working.
+    fn fresh(&self, vault: &str, entry: Entry) -> Result<Entry> {
+        let is_old = |entry: &Entry| {
+            let soon = now() + MINUTE;
+            let renew = entry.renew.as_ref();
+            renew.is_some_and(|r| {
+                r.save.keys().any(|name| entry.fields.iter().find(|f| f.name == *name).is_none_or(|f| f.value.is_empty() || f.expires != 0 && f.expires < soon))
+            })
+        };
+        if !is_old(&entry) {
+            return Ok(entry);
+        }
+        let _one_at_a_time = self.renewing.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = self.entry(vault, &entry.id)?;
+        if is_old(&entry) { self.renew_now(vault, &entry) } else { Ok(entry) }
+    }
+
+    fn entry(&self, vault: &str, id: &str) -> Result<Entry> {
+        let state = self.lock_state();
+        state.contents(vault)?.entries.iter().find(|e| e.id == id).cloned().ok_or_else(|| Error("That entry isn't here any more.".into()))
+    }
+
+    fn renew_now(&self, vault: &str, entry: &Entry) -> Result<Entry> {
+        let renew = entry.renew.as_ref().ok_or_else(|| Error(format!("“{}” has no way to renew itself.", entry.name)))?;
+        let result = http::prepare(&renew.request.http(), entry, true).and_then(|ready| http::send(&ready)).and_then(|answer| {
+            if answer.status >= 300 {
+                bail!("the service answered {}", answer.status);
+            }
+            let lasts = if renew.lasts.is_empty() { None } else { http::pick(&answer.body, &renew.lasts).ok().and_then(|s| s.parse::<f64>().ok()) };
+            let expires = lasts.map_or(0, |seconds| now() + (seconds.clamp(0.0, 1e10) * 1000.0) as u64);
+            let mut fields = Vec::new();
+            for (name, path) in &renew.save {
+                // A service that doesn't send a new refresh token means the old one still works.
+                let is_reused = Entry::mentions(&renew.request, name);
+                match http::pick(&answer.body, path) {
+                    Ok(value) => fields.push(Field::new(name, &value, FieldKind::Secret).until(if is_reused { 0 } else { expires })),
+                    Err(_) if is_reused => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(fields)
+        });
+        let outcome = if result.is_ok() { "Renewed" } else { "Failed" };
+        self.lock_state().record("Agent Key Vault", vault, &entry.name, "Got a new temporary token", outcome);
+        let fields = result.map_err(|e| Error(format!("Couldn't renew “{}”: {}", entry.name, e.0.trim_start_matches("The request failed: "))))?;
+        self.keep(vault, &entry.id, &fields)?;
+        self.entry(vault, &entry.id)
+    }
+
+    pub fn renew(&self, vault: &str, id: &str) -> Result<()> {
+        let _one_at_a_time = self.renewing.lock().unwrap_or_else(|p| p.into_inner());
+        self.renew_now(vault, &self.entry(vault, id)?).map(|_| ())
+    }
+
+    /// Checks that an entry still works, and remembers the answer.
+    pub fn test(&self, vault: &str, id: &str) -> Result<Tested> {
+        let entry = self.entry(vault, id)?;
+        let tested = |verdict, detail: String| Tested { time: now(), verdict, detail };
+        let result = match (test_of(&entry), self.fresh(vault, entry.clone())) {
+            (None, _) if entry.is_expired(now()) => tested(Verdict::Fails, "Expired".into()),
+            (None, _) => return Ok(tested(Verdict::Unsure, "There's no way to check it yet".into())),
+            (_, Err(error)) => tested(Verdict::Fails, error.0),
+            (Some(request), Ok(entry)) => match http::prepare(&request.http(), &entry, true).and_then(|ready| http::send(&ready)) {
+                Ok(answer) => {
+                    let service = services::of_entry(&entry).filter(|_| entry.test.is_none());
+                    let (verdict, detail) = service.map_or_else(|| services::judge(answer.status), |s| s.judge(&answer));
+                    tested(verdict, detail)
+                }
+                Err(error) => tested(Verdict::Unsure, error.0),
+            },
+        };
+        let mut state = self.lock_state();
+        state.vault(vault)?.change(&self.backups(), |contents| {
+            if let Some(entry) = contents.entries.iter_mut().find(|e| e.id == id) {
+                entry.tested = Some(result.clone());
+                entry.changed = now().max(entry.changed + 1);
+            }
+            Ok(())
+        })?;
+        drop(state);
+        self.announce();
+        Ok(result)
+    }
+
+    /// Checks several at once. Returns the answers in the same order.
+    pub fn test_all(&self, entries: &[(String, String)]) -> Vec<Result<Tested>> {
+        const TOGETHER: usize = 8;
+        let mut results = Vec::new();
+        for some in entries.chunks(TOGETHER) {
+            std::thread::scope(|scope| {
+                let threads: Vec<_> = some.iter().map(|(vault, id)| scope.spawn(move || self.test(vault, id))).collect();
+                results.extend(threads.into_iter().map(|t| t.join().unwrap_or_else(|_| Err(Error("The test failed.".into())))));
+            });
+        }
+        results
+    }
+
+    /// Checks what hasn't been checked in a while, if the settings say so. Call this now and then.
+    pub fn test_due(&self) {
+        let due: Vec<_> = {
+            let state = self.lock_state();
+            let Some(days) = state.settings().test_days.filter(|_| state.keyring.is_some()) else { return };
+            let before = now().saturating_sub(days as u64 * 24 * 60 * MINUTE);
+            let is_due = |e: &&Entry| test_of(e).is_some() && e.tested.as_ref().is_none_or(|t| t.time < before);
+            let entries =
+                |v: &Vault| v.open.iter().flat_map(|o| &o.contents.entries).filter(is_due).map(|e| (v.file.id.clone(), e.clone())).collect::<Vec<_>>();
+            state.vaults.iter().flat_map(entries).collect()
+        };
+        let ids: Vec<_> = due.iter().map(|(vault, entry)| (vault.clone(), entry.id.clone())).collect();
+        let broken: Vec<_> = self
+            .test_all(&ids)
+            .into_iter()
+            .zip(&due)
+            .filter(|(result, (_, entry))| {
+                result.as_ref().is_ok_and(|t| t.verdict == Verdict::Fails) && entry.tested.as_ref().is_none_or(|t| t.verdict != Verdict::Fails)
+            })
+            .map(|(_, (_, entry))| entry.name.clone())
+            .collect();
+        if !broken.is_empty() {
+            self.emit(Event::Notice { title: format!("{} stopped working", broken.join(", ")), text: "Its service doesn't accept it any more.".into() });
+        }
     }
 
     // MARK: Settings and activity
@@ -895,7 +1109,7 @@ impl Hub {
                 let position = contents.entries.iter().position(|e| Some(&e.id) == entry.as_ref());
                 if let (Some(host), Some(position)) = (new_host, position) {
                     let mut changed = contents.entries[position].clone();
-                    changed.hosts.push(host.clone());
+                    changed.hosts.extend(host.split(", ").map(String::from));
                     contents.put(changed)?;
                 }
                 let rules: Access = capabilities.iter().map(|c| (*c, Decision::Always)).collect();
@@ -962,419 +1176,6 @@ impl Hub {
         Ok(())
     }
 
-    // MARK: Agents
-
-    pub fn handle(&self, call: Call, agent: &str, is_connected: &dyn Fn() -> bool) -> Reply {
-        let caller = Caller { agent, deadline: Instant::now() + Duration::from_secs(call.wait.min(LONGEST_WAIT)), is_connected };
-        let result = match call.op {
-            Op::List => self.list(&caller),
-            Op::Http { entry, request, save } => self.http(&caller, &entry, request, save),
-            Op::Run { entries, references, command, directory } => self.run(&caller, &entries, &references, &command, &directory),
-            Op::Get { entry, field } => self.get(&caller, &entry, &field),
-            Op::Set { entry, field, value, length, kind } => self.set(&caller, &entry, &field, value, length, kind),
-            Op::Request(request) => self.request(&caller, request),
-            Op::Wait { id } => self.wait(&caller, &id),
-        };
-        match result {
-            Ok(reply) => reply,
-            Err(Stop::Error(error)) => Reply { error: Some(error.0), ..Default::default() },
-            Err(Stop::Waiting { id, message }) => Reply { pending: Some(id), message: Some(message), ..Default::default() },
-        }
-    }
-
-    /// Sleeps until something changes. Fails when the caller has waited long enough.
-    fn pause<'a>(&self, state: MutexGuard<'a, State>, caller: &Caller, id: &str) -> Result<MutexGuard<'a, State>, Stop> {
-        let left = caller.deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            let message = match state.requests.iter().find(|r| r.id == id).map(|r| &r.kind) {
-                Some(RequestKind::Unlock { name, .. }) => format!("{name} is locked. The user was asked to unlock it."),
-                Some(RequestKind::Credentials { .. }) => "The user was asked to fill it in.".into(),
-                _ => "The user was asked for permission.".into(),
-            };
-            return Err(Stop::Waiting { id: id.into(), message });
-        }
-        if !(caller.is_connected)() {
-            return stop("The agent stopped waiting.");
-        }
-        let (state, _) = self.changed.wait_timeout(state, left.min(Duration::from_millis(500))).unwrap_or_else(|p| p.into_inner());
-        Ok(state)
-    }
-
-    /// Adds a request unless the same one is already waiting, and returns its ID.
-    fn ask(&self, state: &mut State, agent: &str, kind: RequestKind, digest: String) -> Result<String, Stop> {
-        if let Some(same) = state.requests.iter().find(|r| r.state == RequestState::Waiting && r.digest == digest) {
-            return Ok(same.id.clone());
-        }
-        if state.requests.iter().filter(|r| r.state == RequestState::Waiting).count() >= MOST_WAITING {
-            return stop("Too many requests are waiting for the user.");
-        }
-        let lasts = state.settings().request_minutes as u64 * MINUTE;
-        let request = Request {
-            id: new_id()[..10].into(),
-            agent: agent.into(),
-            created: now(),
-            expires: now() + lasts,
-            state: RequestState::Waiting,
-            message: String::new(),
-            kind,
-            digest,
-        };
-        state.requests.push(request.clone());
-        let id = request.id.clone();
-        self.emit(Event::Asked(Box::new(request)));
-        self.emit(Event::Changed);
-        Ok(id)
-    }
-
-    /// Returns once the keyring, and `vault` if given, are open.
-    fn wait_for_unlock<'a>(
-        &'a self,
-        mut state: MutexGuard<'a, State>,
-        caller: &Caller,
-        vault: Option<(String, String)>,
-    ) -> Result<MutexGuard<'a, State>, Stop> {
-        let mut asked: Option<String> = None;
-        loop {
-            if state.paused {
-                return stop("The user paused access for agents.");
-            }
-            let is_open = match &vault {
-                None => state.keyring.is_some(),
-                Some((id, _)) => state.vaults.iter().any(|v| v.file.id == *id && v.open.is_some()),
-            };
-            if is_open {
-                return Ok(state);
-            }
-            if state.locked_keyring.is_none() {
-                return stop("Agent Key Vault isn't set up yet. Ask the user to open it.");
-            }
-            if let Some(request) = asked.as_ref().and_then(|id| state.requests.iter().find(|r| r.id == *id))
-                && matches!(request.state, RequestState::Refused | RequestState::Expired)
-            {
-                return stop(request.message.clone());
-            }
-            let name = vault.as_ref().map_or("Agent Key Vault".into(), |(_, name)| format!("The vault “{name}”"));
-            let id = vault.as_ref().map(|(id, _)| id.clone());
-            let digest = format!("unlock:{}", id.as_deref().unwrap_or_default());
-            if let Some((_, _, message)) = state.refusals.iter().find(|(d, until, _)| *d == digest && *until > now()) {
-                return stop(message.clone());
-            }
-            let request = self.ask(&mut state, caller.agent, RequestKind::Unlock { vault: id, name }, digest)?;
-            asked = Some(request.clone());
-            state = self.pause(state, caller, &request)?;
-        }
-    }
-
-    /// Waits until the agent may do this, asking the person if needed.
-    fn authorize(&self, caller: &Caller, need: &Need) -> Result<Permit, Stop> {
-        let agent = caller.agent;
-        let mut asked: Option<String> = None;
-        let mut state = self.lock_state();
-        loop {
-            if let Some(request) = asked.as_ref().and_then(|id| state.requests.iter().find(|r| r.id == *id))
-                && matches!(request.state, RequestState::Refused | RequestState::Expired)
-            {
-                return stop(request.message.clone());
-            }
-            state = self.wait_for_unlock(state, caller, None)?;
-            let (vault, entry, exists) = match state.find(need.entry, agent)? {
-                Found::Entry { vault, entry } => (vault, *entry, true),
-                Found::LockedVault { id, name } => {
-                    state = self.wait_for_unlock(state, caller, Some((id, name)))?;
-                    continue;
-                }
-                Found::Missing { vault: Some(vault) } if need.may_create => {
-                    let name = need.entry.rsplit('/').next().unwrap_or_default().trim();
-                    if state.contents(&vault)?.entries.iter().any(|e| e.name.eq_ignore_ascii_case(name)) {
-                        return stop(format!("You can't use “{name}”."));
-                    }
-                    (vault, Entry { name: name.into(), ..Default::default() }, false)
-                }
-                Found::Missing { vault: None } if need.may_create => return stop("Say which vault: Vault/Entry."),
-                Found::Missing { .. } => return Err(state.missing(need.entry).into()),
-            };
-            let new_host = (need.check)(&entry)?;
-            let contents = state.contents(&vault)?;
-            let mut to_ask = Vec::new();
-            for capability in &need.capabilities {
-                match decide(contents, &entry, agent, *capability) {
-                    Decision::Never => return stop(refusal(*capability, &entry.name)),
-                    Decision::Ask => to_ask.push(*capability),
-                    Decision::Always if new_host.is_some() => to_ask.push(*capability),
-                    Decision::Always => {}
-                }
-            }
-            // A wider permission doesn't cover a host nobody has approved; only this exact request does.
-            let exact = |g: &&Grant| {
-                g.agent == agent
-                    && g.vault == vault
-                    && g.until > now()
-                    && g.digest.as_deref() == Some(need.digest)
-                    && (g.entry.is_none() || g.entry.as_deref() == Some(&entry.id))
-            };
-            to_ask.retain(|c| match new_host {
-                Some(_) => !state.grants.iter().filter(exact).any(|g| g.capabilities.contains(c)),
-                None => !state.has_grant(agent, &vault, &entry, *c, need.digest),
-            });
-            if to_ask.is_empty() {
-                if !(caller.is_connected)() {
-                    return stop("The agent stopped waiting.");
-                }
-                return Ok(Permit { vault, entry });
-            }
-            if let Some((_, _, message)) = state.refusals.iter().find(|(d, until, _)| d == need.digest && *until > now()) {
-                return stop(message.clone());
-            }
-            let kind = RequestKind::Access {
-                vault_name: contents_name(&state, &vault),
-                vault,
-                entry: exists.then(|| entry.id.clone()),
-                entry_name: entry.name.clone(),
-                icon: entry.icon.clone(),
-                capabilities: to_ask,
-                action: need.action.into(),
-                directory: need.directory.map(String::from),
-                new_host,
-            };
-            let id = self.ask(&mut state, agent, kind, need.digest.into())?;
-            asked = Some(id.clone());
-            state = self.pause(state, caller, &id)?;
-        }
-    }
-
-    /// Writes down that it happened and uses up a “once”.
-    fn used(&self, caller: &Caller, permits: &[Permit], action: &str, digest: &str, outcome: &str) {
-        let mut state = self.lock_state();
-        state.grants.retain(|g| !(g.agent == caller.agent && g.digest.as_deref() == Some(digest)));
-        for permit in permits {
-            state.record(caller.agent, &permit.vault, &permit.entry.name, action, outcome);
-        }
-        drop(state);
-        self.emit(Event::Changed);
-    }
-
-    fn list(&self, caller: &Caller) -> Result<Reply, Stop> {
-        let state = self.wait_for_unlock(self.lock_state(), caller, None)?;
-        let mut entries = Vec::new();
-        for contents in state.vaults.iter().filter_map(|v| v.open.as_ref()).map(|o| &o.contents) {
-            for entry in contents.entries.iter().filter(|e| is_visible(contents, e, caller.agent)) {
-                use Capability::*;
-                entries.push(Summary {
-                    vault: contents.name.clone(),
-                    name: entry.name.clone(),
-                    notes: entry.notes.clone(),
-                    fields: entry.fields.iter().map(|f| f.name.clone()).collect(),
-                    hosts: entry.hosts.clone(),
-                    expires: entry.expires.clone(),
-                    access: [Fetch, Send, Run, Change, See].map(|c| (c, decide(contents, entry, caller.agent, c))).into(),
-                });
-            }
-        }
-        let locked = state.vaults.iter().filter(|v| v.open.is_none()).map(|v| v.name().to_string()).collect();
-        Ok(Reply { entries: Some(entries), locked, ..Default::default() })
-    }
-
-    fn http(&self, caller: &Caller, name: &str, request: HttpRequest, save: BTreeMap<String, String>) -> Result<Reply, Stop> {
-        let mut action = format!("{} {}", request.method.to_uppercase(), request.url);
-        for (header, value) in &request.headers {
-            action += &format!("\n{header}: {value}");
-        }
-        if !request.body.is_empty() {
-            match std::str::from_utf8(&request.body) {
-                Ok(text) if text.chars().count() <= 4000 => action += &format!("\n\n{text}"),
-                Ok(text) => action += &format!("\n\n{}\n… ({} bytes in total)", text.chars().take(4000).collect::<String>(), text.len()),
-                Err(_) => action += &format!("\n\n({} bytes that aren't text)", request.body.len()),
-            }
-        }
-        let mut capabilities = vec![http::capability(&request.method)];
-        if !save.is_empty() {
-            capabilities.push(Capability::Change);
-            let names: Vec<_> = save.keys().cloned().collect();
-            action += &format!("\n\nSaves {} from the answer", names.join(", "));
-        }
-        let digest = digest(&(caller.agent, name, "http", &request, &save));
-        let check = |entry: &Entry| http::prepare(&request, entry).map(|ready| (!ready.host_allowed).then_some(ready.host));
-        let need = Need { entry: name, capabilities, action: &action, directory: None, may_create: false, digest: &digest, check: &check };
-        let permit = self.authorize(caller, &need)?;
-        let ready = http::prepare(&request, &permit.entry)?;
-        let result = http::send(&ready);
-        let outcome = match &result {
-            Ok(answer) => format!("Allowed, answered {}", answer.status),
-            Err(_) => "Allowed, but it failed".into(),
-        };
-        self.used(caller, std::slice::from_ref(&permit), &action, &digest, &outcome);
-        let answer = result?;
-
-        let mut reply = Reply::default();
-        let mut saved = Vec::new();
-        if !save.is_empty() && answer.status < 300 {
-            let picked = save
-                .iter()
-                .map(|(field, path)| Ok(Field::new(&field_name(field), &http::pick(&answer.body, path)?, FieldKind::Secret)))
-                .collect::<Result<Vec<_>>>();
-            let result = picked.and_then(|fields| {
-                saved = fields;
-                self.store(&permit, &saved)
-            });
-            let names: Vec<_> = saved.iter().map(|f| f.name.as_str()).collect();
-            reply.message = Some(match result {
-                Ok(()) => format!("Saved {}.", names.join(", ")),
-                Err(error) => error.0,
-            });
-        }
-        reply.http = Some(http::hide(answer, &ready, &saved));
-        Ok(reply)
-    }
-
-    fn store(&self, permit: &Permit, fields: &[Field]) -> Result<()> {
-        let mut state = self.lock_state();
-        state.vault(&permit.vault)?.change(&self.backups(), |contents| {
-            let mut entry = match contents.entries.iter().find(|e| e.id == permit.entry.id) {
-                Some(entry) => entry.clone(),
-                None if permit.entry.id.is_empty() => Entry::new(&permit.entry.name),
-                None => bail!("The entry was deleted, so nothing was saved."),
-            };
-            for field in fields {
-                entry.set(&field.name, &field.value, field.kind);
-            }
-            contents.put(entry)
-        })?;
-        drop(state);
-        self.announce();
-        Ok(())
-    }
-
-    fn run(&self, caller: &Caller, entries: &[String], references: &[Reference], command: &[String], directory: &str) -> Result<Reply, Stop> {
-        if command.is_empty() || entries.is_empty() && references.is_empty() {
-            return stop("Name at least one entry and a command.");
-        }
-        let action = command.iter().map(|a| quoted(a)).collect::<Vec<_>>().join(" ");
-        let digest = digest(&(caller.agent, "run", entries, references, command, directory));
-        let mut permits: Vec<Permit> = Vec::new();
-        let mut values: Vec<Field> = Vec::new();
-        let mut add = |field: Field| {
-            if values.iter().any(|f| f.name == field.name) {
-                bail!("Two values are both named {}.", field.name);
-            }
-            values.push(field);
-            Ok(())
-        };
-        let mut authorize = |name: &str, check: &dyn Fn(&Entry) -> Result<Option<String>>| -> Result<Entry, Stop> {
-            let need = Need {
-                entry: name,
-                capabilities: vec![Capability::Run],
-                action: &action,
-                directory: Some(directory),
-                may_create: false,
-                digest: &digest,
-                check,
-            };
-            let permit = self.authorize(caller, &need)?;
-            let entry = permit.entry.clone();
-            if !permits.iter().any(|p| p.entry.id == entry.id) {
-                permits.push(permit);
-            }
-            Ok(entry)
-        };
-        for name in entries {
-            for field in authorize(name, &|_| Ok(None))?.usable_fields()? {
-                add(field)?;
-            }
-        }
-        for reference in references {
-            let entry = authorize(&reference.entry, &|entry| entry.field(&reference.field).map(|_| None))?;
-            let mut field = entry.field(&reference.field)?.usable()?;
-            field.name = reference.name.clone();
-            add(field)?;
-        }
-        self.used(caller, &permits, &action, &digest, "Allowed");
-        Ok(Reply { values: Some(values), ..Default::default() })
-    }
-
-    fn get(&self, caller: &Caller, name: &str, field: &str) -> Result<Reply, Stop> {
-        let action = format!("Read {field}");
-        let digest = digest(&(caller.agent, "get", name, field));
-        let check = |entry: &Entry| entry.field(field).map(|_| None);
-        let need =
-            Need { entry: name, capabilities: vec![Capability::See], action: &action, directory: None, may_create: false, digest: &digest, check: &check };
-        let permit = self.authorize(caller, &need)?;
-        let value = permit.entry.field(field)?.usable()?;
-        self.used(caller, &[permit], &action, &digest, "Allowed");
-        Ok(Reply { values: Some(vec![value]), ..Default::default() })
-    }
-
-    fn set(&self, caller: &Caller, name: &str, field: &str, value: Option<String>, length: Option<usize>, kind: FieldKind) -> Result<Reply, Stop> {
-        let field = field_name(field);
-        if field.is_empty() || name.rsplit('/').next().is_none_or(|n| n.trim().is_empty()) {
-            return stop("Name an entry and a field.");
-        }
-        let generated = value.is_none();
-        let digest = digest(&(caller.agent, "set", name, &field, &value));
-        let value = value.unwrap_or_else(|| random_text(length.unwrap_or(32).clamp(8, 1024)));
-        if value.is_empty() {
-            return stop("The value is empty, so nothing was saved.");
-        }
-        let action = if generated { format!("Save a random value in {field}") } else { format!("Save a new value in {field}") };
-        let need = Need {
-            entry: name,
-            capabilities: vec![Capability::Change],
-            action: &action,
-            directory: None,
-            may_create: true,
-            digest: &digest,
-            check: &|_| Ok(None),
-        };
-        let permit = self.authorize(caller, &need)?;
-        self.store(&permit, &[Field::new(&field, &value, kind)])?;
-        let message = format!("Saved {field} in “{}”.", permit.entry.name);
-        self.used(caller, &[permit], &action, &digest, "Allowed");
-        Ok(Reply { message: Some(message), ..Default::default() })
-    }
-
-    fn request(&self, caller: &Caller, mut wanted: CredentialRequest) -> Result<Reply, Stop> {
-        let name = wanted.entry.rsplit('/').next().unwrap_or_default().trim().to_string();
-        if name.is_empty() || wanted.fields.is_empty() || wanted.fields.len() > 50 {
-            return stop("Name an entry and the fields you need.");
-        }
-        for field in &mut wanted.fields {
-            field.name = field_name(&field.name);
-        }
-        wanted.hosts = wanted.hosts.iter().map(|h| http::clean_host(h)).collect::<Result<_>>()?;
-        if !wanted.url.is_empty() && !url::Url::parse(&wanted.url).is_ok_and(|u| u.scheme() == "https") {
-            return stop("The link must start with https://.");
-        }
-        let digest = digest(&(caller.agent, "request", &wanted.entry, &wanted.fields));
-        let mut state = self.wait_for_unlock(self.lock_state(), caller, None)?;
-        let (vault, entry) = loop {
-            match state.find(&wanted.entry, caller.agent)? {
-                Found::Entry { vault, entry } => break (Some(vault), Some(entry.id)),
-                Found::Missing { vault } => break (vault, None),
-                Found::LockedVault { id, name } => state = self.wait_for_unlock(state, caller, Some((id, name)))?,
-            }
-        };
-        if let Some((_, _, message)) = state.refusals.iter().find(|(d, until, _)| *d == digest && *until > now()) {
-            return stop(message.clone());
-        }
-        wanted.entry = name;
-        let id = self.ask(&mut state, caller.agent, RequestKind::Credentials { request: wanted, vault, entry }, digest)?;
-        drop(state);
-        self.wait(caller, &id)
-    }
-
-    fn wait(&self, caller: &Caller, id: &str) -> Result<Reply, Stop> {
-        let mut state = self.lock_state();
-        loop {
-            let Some(request) = state.requests.iter().find(|r| r.id == id) else {
-                return stop("There's no such request. It may have been answered a while ago.");
-            };
-            match request.state {
-                RequestState::Waiting => state = self.pause(state, caller, id)?,
-                RequestState::Approved => return Ok(Reply { message: Some(request.message.clone()), ..Default::default() }),
-                RequestState::Refused | RequestState::Expired => return stop(request.message.clone()),
-            }
-        }
-    }
-
     // MARK: What the windows show
 
     pub fn view(&self) -> View {
@@ -1392,7 +1193,7 @@ impl Hub {
                 problem: vault.problem.clone(),
                 access: contents.map(|c| c.access.clone()).unwrap_or_default(),
                 agents: contents.map(|c| c.agents.clone()).unwrap_or_default(),
-                entries: contents.map(|c| c.entries.iter().map(without_values).collect()).unwrap_or_default(),
+                entries: contents.map(|c| c.entries.iter().map(EntryView::new).collect()).unwrap_or_default(),
             }
         });
         let mut agents = crate::peer::known_agents();
@@ -1445,7 +1246,38 @@ pub struct VaultView {
     pub problem: Option<String>,
     pub access: Access,
     pub agents: BTreeMap<String, Access>,
-    pub entries: Vec<Entry>,
+    pub entries: Vec<EntryView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryView {
+    #[serde(flatten)]
+    pub entry: Entry,
+    /// There's a way to check that it still works.
+    pub can_test: bool,
+    /// The service it's for, if it's a known one.
+    pub service: Option<&'static str>,
+    /// One-time codes that change when they're used instead of with time, so they mustn't be read just to show them.
+    pub counters: Vec<String>,
+}
+
+impl EntryView {
+    fn new(entry: &Entry) -> Self {
+        let service = services::of_entry(entry);
+        let is_counter = |f: &&Field| f.kind == FieldKind::Otp && Otp::parse(&f.value).is_ok_and(|otp| otp.after_use().is_some());
+        EntryView {
+            entry: without_values(entry),
+            can_test: test_of(entry).is_some(),
+            service: service.map(|s| s.name),
+            counters: entry.fields.iter().filter(is_counter).map(|f| f.name.clone()).collect(),
+        }
+    }
+}
+
+/// How to check an entry: its own way, or the one of the service it's for.
+fn test_of(entry: &Entry) -> Option<WebRequest> {
+    entry.test.clone().or_else(|| services::of_entry(entry)?.test_for(&entry.fields))
 }
 
 /// Secret values only reach a window when the person asks to see them.
@@ -1466,7 +1298,9 @@ fn refusal(capability: Capability, entry: &str) -> String {
     let what = match capability {
         Capability::Fetch => "be used in web requests",
         Capability::Send => "be used in web requests that change something",
+        Capability::Elsewhere => "be sent to a host that isn't on its list",
         Capability::Run => "be used in commands. Try `akv http`",
+        Capability::Code => "give out one-time codes",
         Capability::Change => "be changed",
         Capability::See => "be read directly. Try `akv http` or `akv run`",
     };
@@ -1478,7 +1312,8 @@ fn digest<T: Serialize>(what: &T) -> String {
     hash.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn random_text(length: usize) -> String {
+/// A password or key that's hard to guess, made of letters and digits so it works everywhere.
+pub fn random_text(length: usize) -> String {
     const LETTERS: &[u8; 62] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let mut text = String::new();
     while text.len() < length {
@@ -1496,5 +1331,4 @@ fn quoted(argument: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "hub_tests.rs"]
 mod tests;

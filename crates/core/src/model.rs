@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::{Error, Result, bail, now};
+use crate::{Error, Result, bail, now, otp::Otp, proto::HttpRequest};
 
 /// How many earlier versions of an entry are kept, in case a new value turns out wrong.
 const VERSIONS_KEPT: usize = 10;
@@ -20,8 +20,9 @@ pub enum FieldKind {
     Secret,
     /// Not sensitive, such as an account ID.
     Text,
-    /// The setup key of a one-time code. Agents only ever get the current code.
-    Totp,
+    /// The setup of a one-time code. Agents only ever get the current code.
+    #[serde(alias = "totp")]
+    Otp,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
@@ -32,17 +33,29 @@ pub struct Field {
     #[zeroize(skip)]
     #[serde(default)]
     pub kind: FieldKind,
+    /// When this value stops working, for temporary tokens. 0 if it doesn't.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub expires: u64,
+}
+
+fn is_zero(number: &u64) -> bool {
+    *number == 0
 }
 
 impl Field {
     pub fn new(name: &str, value: &str, kind: FieldKind) -> Self {
-        Field { name: name.into(), value: value.into(), kind }
+        Field { name: name.into(), value: value.into(), kind, expires: 0 }
+    }
+
+    pub fn until(mut self, expires: u64) -> Self {
+        self.expires = expires;
+        self
     }
 
     /// The value an agent's request or command receives.
     pub fn usable(&self) -> Result<Field> {
-        let value = if self.kind == FieldKind::Totp { crate::totp::code(&self.value, now() / 1000)? } else { self.value.clone() };
-        Ok(Field { name: self.name.clone(), value, kind: self.kind })
+        let value = if self.kind == FieldKind::Otp { Otp::parse(&self.value)?.code(now() / 1000).text } else { self.value.clone() };
+        Ok(Field { name: self.name.clone(), value, kind: self.kind, expires: self.expires })
     }
 }
 
@@ -79,12 +92,20 @@ pub enum Capability {
     Fetch,
     /// Web requests that can change something.
     Send,
+    /// Web requests to a host that isn't on the entry's list.
+    Elsewhere,
     /// Commands receive the values.
     Run,
+    /// Read the current one-time code, never its setup.
+    Code,
     /// Save new values.
     Change,
     /// Read values directly.
     See,
+}
+
+impl Capability {
+    pub const ALL: [Self; 7] = [Self::Fetch, Self::Send, Self::Elsewhere, Self::Run, Self::Code, Self::Change, Self::See];
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,20 +125,93 @@ pub struct Version {
     pub fields: Vec<Field>,
 }
 
+/// What the key itself was given access to by its service. A note for agents, so they pick the right one.
+/// A plain list is a table with one column.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Scopes {
+    pub columns: Vec<String>,
+    pub rows: Vec<ScopeRow>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct ScopeRow {
+    pub name: String,
+    /// The columns that are ticked.
+    pub has: Vec<String>,
+}
+
+/// A request with placeholders, kept with the entry.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct WebRequest {
+    pub method: String,
+    pub url: String,
+    pub headers: BTreeMap<String, String>,
+    pub body: String,
+}
+
+impl WebRequest {
+    pub fn http(&self) -> HttpRequest {
+        let method = if self.method.is_empty() { "GET".into() } else { self.method.clone() };
+        HttpRequest { method, url: self.url.trim().into(), headers: self.headers.clone(), body: self.body.clone().into_bytes() }
+    }
+}
+
+/// How to get a new temporary token, such as an OAuth refresh.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Renew {
+    pub request: WebRequest,
+    /// Field to a path in the JSON answer: `ACCESS_TOKEN` to `access_token`.
+    pub save: BTreeMap<String, String>,
+    /// Where the answer says how many seconds it lasts, such as `expires_in`.
+    pub lasts: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Verdict {
+    Works,
+    Fails,
+    /// The service didn't give a clear answer, or there's no way to test it.
+    Unsure,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Tested {
+    pub time: u64,
+    pub verdict: Verdict,
+    pub detail: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Entry {
     pub id: String,
     pub name: String,
-    pub notes: String,
+    /// What it's for, so agents find the right one.
+    pub description: String,
+    /// How agents should use it.
+    pub instructions: String,
+    /// Links to documentation.
+    pub docs: Vec<String>,
     pub icon: Icon,
     pub fields: Vec<Field>,
     /// Where web requests may send the values: `api.example.com`, `*.example.com` or `localhost:3000`.
     pub hosts: Vec<String>,
     /// Lets web requests carry values in the body, not only in the URL and headers.
     pub in_body: bool,
-    /// `YYYY-MM-DD`, or empty.
-    pub expires: String,
+    /// When it stops working. 0 if it doesn't.
+    pub expires: u64,
+    /// Delete it once it has expired.
+    pub delete_expired: bool,
+    pub scopes: Scopes,
+    /// How to check that it still works. Known services have their own way.
+    pub test: Option<WebRequest>,
+    pub tested: Option<Tested>,
+    pub renew: Option<Renew>,
     pub access: Access,
     /// Exceptions for one agent, by name.
     pub agents: BTreeMap<String, Access>,
@@ -141,10 +235,13 @@ impl Entry {
         self.fields.iter().map(Field::usable).collect()
     }
 
-    pub fn set(&mut self, name: &str, value: &str, kind: FieldKind) {
+    pub fn set(&mut self, name: &str, value: &str, kind: FieldKind, expires: u64) {
         match self.fields.iter_mut().find(|f| f.name == name) {
-            Some(field) => field.value = value.into(),
-            None => self.fields.push(Field::new(name, value, kind)),
+            Some(field) => {
+                field.value = value.into();
+                field.expires = expires;
+            }
+            None => self.fields.push(Field::new(name, value, kind).until(expires)),
         }
     }
 
@@ -164,8 +261,8 @@ impl Entry {
             if field.name.is_empty() {
                 bail!("Every line needs a name.");
             }
-            if field.kind == FieldKind::Totp && !field.value.is_empty() {
-                crate::totp::code(&field.value, 0)?;
+            if field.kind == FieldKind::Otp && !field.value.is_empty() {
+                Otp::parse(&field.value).map_err(|e| Error(format!("{}: {e}", field.name)))?;
             }
         }
         let mut names: Vec<_> = self.fields.iter().map(|f| f.name.clone()).collect();
@@ -176,11 +273,34 @@ impl Entry {
         self.hosts = self.hosts.iter().map(|h| crate::http::clean_host(h)).collect::<Result<_>>()?;
         self.hosts.sort();
         self.hosts.dedup();
-        if !self.expires.is_empty() && time::Date::parse(&self.expires, time::macros::format_description!("[year]-[month]-[day]")).is_err() {
-            bail!("The expiry date must look like 2027-01-31.");
+        for text in [&mut self.description, &mut self.instructions] {
+            *text = text.trim().into();
+        }
+        self.docs = self.docs.iter().map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect();
+        if let Some(link) = self.docs.iter().find(|d| !url::Url::parse(d).is_ok_and(|u| matches!(u.scheme(), "https" | "http"))) {
+            bail!("“{link}” isn't a link. It should start with https://.");
+        }
+        self.scopes.clean();
+        for request in [&self.test, &self.renew.as_ref().map(|r| r.request.clone())].into_iter().flatten() {
+            if request.url.trim().is_empty() {
+                bail!("Give the request a URL.");
+            }
+        }
+        if self.renew.as_ref().is_some_and(|r| r.save.is_empty()) {
+            bail!("Say which line gets the new token.");
         }
         self.agents.retain(|name, access| !name.is_empty() && !access.is_empty());
         Ok(())
+    }
+
+    /// Whether a test or a renewal would use this line.
+    pub fn mentions(request: &WebRequest, field: &str) -> bool {
+        let texts = request.headers.values().chain([&request.url, &request.body]);
+        texts.flat_map(|t| t.split("{{").skip(1)).filter_map(|t| t.split("}}").next()).any(|t| t.split([' ', ':']).any(|word| word == field))
+    }
+
+    pub fn is_expired(&self, time: u64) -> bool {
+        self.expires != 0 && self.expires <= time
     }
 
     fn remember(&mut self, time: u64, fields: &[Field]) {
@@ -189,6 +309,52 @@ impl Entry {
         }
         self.previous.sort_by_key(|v| std::cmp::Reverse(v.time));
         self.previous.truncate(VERSIONS_KEPT);
+    }
+}
+
+impl Scopes {
+    fn clean(&mut self) {
+        let tidy = |names: &mut Vec<String>| {
+            let mut seen = Vec::new();
+            for name in names.drain(..).map(|n| n.trim().to_string()) {
+                if !name.is_empty() && !seen.contains(&name) {
+                    seen.push(name);
+                }
+            }
+            *names = seen;
+        };
+        tidy(&mut self.columns);
+        self.rows.retain(|r| !r.name.trim().is_empty());
+        for row in &mut self.rows {
+            row.name = row.name.trim().into();
+            tidy(&mut row.has);
+            row.has.retain(|c| self.columns.contains(c));
+        }
+        if self.rows.is_empty() {
+            self.columns.clear();
+        }
+    }
+
+    /// What each thing can be used for: `Customers` to `Read` and `Write`. Nothing at all means it's simply allowed.
+    pub fn new(rows: Vec<(String, Vec<String>)>) -> Self {
+        let mut scopes = Scopes::default();
+        for (name, has) in rows {
+            let has = if has.is_empty() { vec!["Allowed".to_string()] } else { has };
+            scopes.columns.extend(has.iter().cloned());
+            scopes.rows.push(ScopeRow { name, has });
+        }
+        scopes.clean();
+        scopes
+    }
+
+    /// One line per row: `Customers: Read, Write`.
+    pub fn text(&self) -> Vec<String> {
+        let line = |r: &ScopeRow| match &r.has[..] {
+            [] => format!("{}: no access", r.name),
+            _ if self.columns.len() == 1 => r.name.clone(),
+            has => format!("{}: {}", r.name, has.join(", ")),
+        };
+        self.rows.iter().map(line).collect()
     }
 }
 
@@ -236,6 +402,9 @@ impl Contents {
             let old = self.entries.remove(position);
             entry.previous = old.previous.clone();
             entry.changed = now().max(old.changed + 1);
+            // What was checked is no longer true of new values.
+            let is_same = entry.test == old.test && entry.fields.iter().map(|f| &f.value).eq(old.fields.iter().map(|f| &f.value));
+            entry.tested = if is_same { old.tested.clone() } else { None };
             entry.remember(old.changed, &old.fields);
         } else {
             entry.changed = now().max(self.deleted.remove(&entry.id).unwrap_or(0) + 1);
@@ -243,6 +412,16 @@ impl Contents {
         }
         self.entries.push(entry);
         self.sort();
+        Ok(())
+    }
+
+    /// Replaces values that change by themselves, such as a renewed token. They aren't worth keeping as earlier versions.
+    pub fn refresh(&mut self, id: &str, fields: &[Field]) -> Result<()> {
+        let entry = self.entries.iter_mut().find(|e| e.id == id).ok_or_else(|| Error("The entry was deleted, so nothing was saved.".into()))?;
+        for field in fields {
+            entry.set(&field.name, &field.value, field.kind, field.expires);
+        }
+        entry.changed = now().max(entry.changed + 1);
         Ok(())
     }
 
@@ -307,7 +486,7 @@ mod tests {
 
     fn entry(name: &str, value: &str) -> Entry {
         let mut entry = Entry::new(name);
-        entry.set("KEY", value, FieldKind::Secret);
+        entry.set("KEY", value, FieldKind::Secret, 0);
         entry
     }
 
@@ -324,7 +503,7 @@ mod tests {
         let mut e = entry("A", "0");
         vault.put(e.clone()).unwrap();
         for value in 1..=12 {
-            e.set("KEY", &value.to_string(), FieldKind::Secret);
+            e.set("KEY", &value.to_string(), FieldKind::Secret, 0);
             vault.put(e.clone()).unwrap();
         }
         let saved = &vault.entries[0];
@@ -343,7 +522,7 @@ mod tests {
         let mut two = one.clone();
         let edit = |vault: &mut Contents, name: &str, value: &str, time: u64| {
             let mut e = vault.entries.iter().find(|e| e.name == name).unwrap().clone();
-            e.set("KEY", value, FieldKind::Secret);
+            e.set("KEY", value, FieldKind::Secret, 0);
             vault.put(e.clone()).unwrap();
             vault.entries.iter_mut().find(|x| x.id == e.id).unwrap().changed += time;
         };

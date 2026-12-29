@@ -1,4 +1,4 @@
-// Run by `cargo xtask test-app` inside the real main window. PORT is replaced.
+// Run by `cargo xtask test-app` inside the real main window. PORT and FOLDER are replaced.
 (async () => {
   const { invoke } = window.__TAURI__.core;
   const log = (text) => invoke('test_log', { text });
@@ -15,7 +15,7 @@
     if (!is) throw new Error(`${what}. The page says: ${document.body.innerText.slice(0, 600)}`);
   };
   const buttons = (scope = document) => [...scope.querySelectorAll('button')];
-  const button = (label, scope) => until(`“${label}”`, () => buttons(scope).find((item) => item.textContent.trim() === label && !item.disabled));
+  const button = (label, scope) => until(`“${label}”`, () => buttons(scope).find((item) => [item.textContent.trim(), item.getAttribute('aria-label')].includes(label) && !item.disabled));
   const press = async (label, scope) => (await button(label, scope)).click();
   const type = (input, text) => {
     input.value = text;
@@ -30,6 +30,9 @@
   const MAIN = 'correct horse battery';
   const OWN = 'another long password';
   const SECRET = 'sk-test-4f9a8b7c6d5e';
+  /** otpauth://totp/Shop:me?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Shop */
+  const QR = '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';
+  const title = (name) => until(`“${name}” to open`, () => document.querySelector('main h1')?.textContent === name);
 
   try {
     // First start
@@ -41,13 +44,14 @@
     await until('a complaint about the passwords', () => text().includes('The two passwords are different.'));
     type(second, MAIN);
     document.querySelector('.gate').requestSubmit();
-    await until('the first vault', () => document.querySelector('main h1')?.textContent === 'Personal');
+    await title('Your vault is ready');
     await log('ok   The first start creates the vault');
 
     // An entry with several lines
-    await press('New entry');
+    await press('New entry…');
     let form = await box();
-    type(labeled('Name', form).querySelector('input'), 'Echo');
+    type(form.querySelector('input.big'), 'Echo');
+    type(labeled('Description', form).querySelector('textarea'), 'Repeats what it hears');
     await press('Paste a .env…', form);
     await until('the .env box', () => document.querySelectorAll('dialog[open]').length === 2);
     const paste = [...document.querySelectorAll('dialog[open]')][1];
@@ -57,7 +61,8 @@
     type(labeled('Where web requests', form).querySelector('textarea'), 'localhost:PORT');
     await press('Save', form);
     await closed();
-    await until('the entry', () => document.querySelector('main h1')?.textContent === 'Echo');
+    await title('Echo');
+    expect(text().includes('Repeats what it hears'), 'The description is there');
     expect(!text().includes(SECRET), 'The value is hidden');
     await press('Show');
     await until('the value', () => text().includes(SECRET));
@@ -87,20 +92,59 @@
     type(account, 'account-7');
     card.requestSubmit();
     await until('the form to go', () => !document.querySelector('article'));
-    await until('the new entry', () => buttons().some((item) => item.textContent.includes('Weekly')));
+    await until('the new entry', () => buttons().some((item) => item.classList.contains('row-entry') && item.textContent.includes('Weekly')));
     await log('ok   A credentials form is filled in');
 
     // Access
-    buttons().find((item) => item.classList.contains('item') && item.textContent.includes('Echo')).click();
-    await until('the entry again', () => document.querySelector('main h1')?.textContent === 'Echo');
-    expect(document.querySelector('.exception'), '“Always” left an exception for that agent');
-    await press('No access', document.querySelector('.choices'));
-    await until('the choice to be saved', () => document.querySelector('.choices [aria-pressed=true]')?.textContent === 'No access');
-    await press('Same as the vault', document.querySelector('.choices'));
-    await until('the choice to be undone', () => document.querySelector('.choices [aria-pressed=true]')?.textContent === 'Same as the vault');
+    (await until('the entry in the list', () => [...document.querySelectorAll('.row-entry')].find((item) => item.textContent.includes('Echo')))).click();
+    await title('Echo');
+    expect(document.querySelectorAll('.matrix thead th').length === 3, '“Always” left an exception for that agent');
+    const chosen = (label) => until(`“${label}” to be chosen`, () => document.querySelector('main .choices [aria-pressed=true]')?.textContent === label);
+    await press('No access', document.querySelector('main .choices'));
+    await chosen('No access');
+    await press('Same as vault', document.querySelector('main .choices'));
+    await chosen('Same as vault');
     await log('ok   Access changes with one click');
 
+    // Everything else about an entry
+    await press('Edit');
+    form = await box();
+    const picture = new File([Uint8Array.from(atob(QR), (letter) => letter.charCodeAt(0))], 'code.png', { type: 'image/png' });
+    const dropped = new DataTransfer();
+    dropped.items.add(picture);
+    form.dispatchEvent(new DragEvent('drop', { dataTransfer: dropped, bubbles: true, cancelable: true }));
+    await until('the line of the code', () => [...form.querySelectorAll('.line .name')].some((input) => input.value === 'SHOP_CODE'));
+    await press('Scopes', form);
+    type(form.querySelector('.scope-editor tbody input'), 'Customers');
+    form.querySelector('.scope-editor input[type=checkbox]').click();
+    await press('Expiry', form);
+    const soon = new Date(Date.now() + 2 * 864e5);
+    form.querySelector('input[type=date]').valueAsDate = soon;
+    await press('How to check it', form);
+    type(form.querySelector('.request input'), 'http://localhost:PORT/check?key={{API_KEY}}');
+    await press('Save', form);
+    await closed();
+    const code = await until('the current code', () => /\d{3} \d{3}/.exec(document.querySelector('.code')?.textContent)?.[0]);
+    expect(document.querySelector('.scopes tbody .yes'), 'The scopes are there');
+    expect(document.querySelector('.chip.warn')?.textContent.includes('Expires'), 'It warns that it expires soon');
+    await press('Check');
+    await until('the result of the check', () => document.querySelector('.chip.good')?.textContent.includes('Works'));
+    const { vaults: [{ entries }] } = await invoke('view');
+    expect(!JSON.stringify(entries).includes('GEZDGNBV') && !JSON.stringify(entries).includes(SECRET), 'The window isn’t given values it doesn’t show');
+    await log(`ok   A code is read from its picture (${code.length} characters), and scopes, expiry and a check are saved`);
+
+    // Credentials in plain text
+    document.querySelector('#go-find').click();
+    await button('Search this computer');
+    const found = await invoke('find_credentials', { folder: 'FOLDER' });
+    expect(found.outcomes.length === 1 && found.outcomes[0].fields.join() === 'SESSION_SECRET', `It finds what’s in a .env: ${JSON.stringify(found)}`);
+    expect(!JSON.stringify(found).includes('left-in-plain-text'), 'The window doesn’t get the value');
+    const [{ saved }] = await invoke('save_found', { vault: (await invoke('view')).vaults[0].id, chosen: [0] });
+    expect(saved.startsWith('Personal/'), `It’s saved: ${saved}`);
+    await log('ok   Credentials in plain text are found and saved');
+
     // A second vault with its own password
+    await press('Add a vault');
     await press('New vault…');
     form = await box();
     type(labeled('Name', form).querySelector('input'), 'Client');
@@ -110,7 +154,7 @@
     form.querySelector('input[type=checkbox]').click();
     await press('Create', form);
     await closed();
-    await until('the second vault', () => document.querySelector('main h1')?.textContent === 'Client');
+    await title('Client');
 
     // Activity
     document.querySelector('#go-activity').click();
@@ -120,14 +164,26 @@
 
     // Settings
     document.querySelector('#go-settings').click();
-    await until('the settings', () => labeled('Keep at most'));
+    await press('Data');
+    await until('the limits', () => labeled('Keep at most'));
     type(labeled('Keep at most').querySelector('input'), '50');
     await pause(300);
     type(labeled('Keep for').querySelector('input'), '');
     await pause(300);
-    const { settings } = await invoke('view');
+    let { settings } = await invoke('view');
     expect(settings.activity.records === 50 && settings.activity.days === null, `Limits are saved: ${JSON.stringify(settings)}`);
-    await log('ok   Activity limits are saved');
+    await press('Security');
+    const level = async (key) => {
+      (await until(`the level ${key}`, () => document.querySelector(`#level-${key}`))).click();
+      await until(`the level ${key} to be chosen`, () => document.querySelector(`#level-${key}[aria-pressed=true]`));
+      return (await invoke('view')).settings;
+    };
+    settings = await level('none');
+    expect(settings.access.see === 'always' && !settings.confirm, 'No safeguards allows everything');
+    settings = await level('balanced');
+    expect(settings.access.see === 'never' && settings.access.fetch === 'ask', 'Balanced asks');
+    expect(settings.activity.records === 50, 'Other settings stay');
+    await log('ok   Limits and security levels are saved');
 
     // Locking
     await press('Lock');
@@ -138,12 +194,13 @@
     type(document.querySelector('.gate input'), MAIN);
     document.querySelector('.gate form').requestSubmit();
     await until('the vaults', () => document.querySelector('nav'));
-    const client = await until('the locked vault', () => buttons().find((item) => item.textContent.includes('Client') && item.textContent.includes('Locked')));
+    const client = await until('the locked vault', () => document.querySelector('.count[title=Locked]')?.closest('button'));
+    expect(client.textContent.includes('Client'), 'Only the other vault is locked');
     client.click();
     const unlock = await until('its password box', () => document.querySelector('main form.unlock'));
     type(unlock.querySelector('input[type=password]'), OWN);
     unlock.requestSubmit();
-    await until('the vault to open', () => [...document.querySelectorAll('main button')].some((item) => item.textContent === 'New entry'));
+    await until('the vault to open', () => [...document.querySelectorAll('main .title button')].some((item) => item.textContent === 'New entry'));
     await log('ok   The main password opens its vaults, and the other one needs its own');
     await log('DONE');
   } catch (error) {

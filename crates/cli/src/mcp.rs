@@ -10,12 +10,13 @@ use std::{
 
 use akv_core::{
     Error, Result,
-    model::FieldKind,
-    proto::{CredentialRequest, HttpRequest, Op, WantedField},
+    model::{FieldKind, Scopes},
+    proto::{Changes, CredentialRequest, HttpRequest, Op, Reply, Save, WantedField},
+    when,
 };
 use serde_json::{Value, json};
 
-use crate::{call, describe};
+use crate::{call, code_op, find, look, show};
 
 /// Agents usually give up on a tool after a minute.
 const WAIT: u64 = 50;
@@ -63,11 +64,14 @@ pub fn serve() {
 fn instructions() -> String {
     let tool = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "akv".into());
     format!(
-        "Agent Key Vault holds the user's API keys and logins. You use them without seeing them.\n\
-         - Before asking the user for a key, check list_entries. If it's missing, use request_credentials, never the chat.\n\
+        "Agent Key Vault holds the user's credentials: API keys, logins, tokens and one-time codes. You use them without seeing them.\n\
+         - Before asking the user for a credential, look for it with list_entries. If it's missing, use request_credentials, never the chat.\n\
+         - describe_entry has the user's instructions, the documentation links and what each key can access. Read it before you use an entry for the first time.\n\
          - For web APIs use http_request with {{{{FIELD}}}} placeholders.\n\
          - For command line tools that need a key, run in your shell: '{tool}' run -e ENTRY -- COMMAND\n\
          - In .env files, write links instead of values: API_KEY=akv://Entry/FIELD, and run with '{tool}' run --env-file .env -- COMMAND\n\
+         - If the user asks you to save the keys on this computer, call scan_credentials with save \"working\". It finds them, checks which still work and saves those, without showing them to you. Don't read the files yourself. Don't change or delete the originals unless the user asks.\n\
+         - If you learn something about an entry that would help next time, save it with update_entry.\n\
          - If a tool says the user hasn't answered yet, call wait_for_user with the ID, or run '{tool}' wait ID in the background and go on with other work.\n\
          - Never try to print, copy or work around a value."
     )
@@ -76,11 +80,24 @@ fn instructions() -> String {
 fn tools() -> Value {
     let text = |description: &str| json!({ "type": "string", "description": description });
     let entry = text("Entry or Vault/Entry");
+    let texts = |description: &str| json!({ "type": "array", "items": { "type": "string" }, "description": description });
+    let expires = text("When it stops working: 90m, 12h, 30d, 2027-01-31 or never");
+    let request = json!({
+        "type": "object",
+        "properties": { "method": { "type": "string" }, "url": { "type": "string" }, "headers": { "type": "object", "additionalProperties": { "type": "string" } }, "body": { "type": "string" } },
+        "required": ["url"]
+    });
     json!([
         {
             "name": "list_entries",
-            "description": "List the user's API keys and logins you can use: names, fields, hosts, notes, expiry and what you may do. Never returns values.",
-            "inputSchema": { "type": "object", "properties": {} },
+            "description": "List the user's credentials you can use: what they're for, fields, hosts, expiry and what you may do. Never returns values.",
+            "inputSchema": { "type": "object", "properties": { "search": text("Words to look for, like: stripe test") } },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        },
+        {
+            "name": "describe_entry",
+            "description": "Everything about one entry except its values: the user's instructions, documentation links, scopes and examples.",
+            "inputSchema": { "type": "object", "properties": { "entry": entry }, "required": ["entry"] },
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
         },
         {
@@ -113,7 +130,7 @@ fn tools() -> Value {
                             "type": "object",
                             "properties": {
                                 "name": text("Like an environment variable: API_KEY"),
-                                "kind": { "type": "string", "enum": ["secret", "text", "totp"], "description": "text for plain IDs, totp for a one-time code setup key" },
+                                "kind": { "type": "string", "enum": ["secret", "text", "otp"], "description": "text for plain IDs, otp for the setup of a one-time code" },
                                 "hint": text("Where to find it")
                             },
                             "required": ["name"]
@@ -142,6 +159,67 @@ fn tools() -> Value {
                 "required": ["entry", "field"]
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }
+        },
+        {
+            "name": "get_code",
+            "description": "Get the current one-time code (2FA) of an entry, to type it in a login.",
+            "inputSchema": { "type": "object", "properties": { "entry": entry, "field": text("Only needed if the entry has several codes") }, "required": ["entry"] },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        },
+        {
+            "name": "test_credentials",
+            "description": "Check that entries still work, with a harmless request to their own service. Checks all of them if you name none.",
+            "inputSchema": { "type": "object", "properties": { "entries": texts("Entry or Vault/Entry") } },
+            "annotations": { "readOnlyHint": true, "openWorldHint": true }
+        },
+        {
+            "name": "scan_credentials",
+            "description": "Find credentials in plain text on this computer (.env files, shell profiles, ~/.config, settings of common tools), check them with their own services and save them. You get names and places, never values.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "save": { "type": "string", "enum": ["nothing", "working", "all"], "description": "working saves the ones that still work. all also saves the ones that can't be checked, but never the refused ones." },
+                    "paths": texts("Absolute paths of folders or files to look in, instead of the usual places"),
+                    "only": texts("Names from an earlier scan, to save just those"),
+                    "vault": text("The vault to save them in")
+                }
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true }
+        },
+        {
+            "name": "update_entry",
+            "description": "Describe an entry so it's easier to find and use, or create one without values. Anything you leave out stays the same.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "entry": entry,
+                    "description": text("What it's for"),
+                    "instructions": text("How agents should use it"),
+                    "docs": texts("Links to its documentation"),
+                    "hosts": texts("API hosts to add, like api.example.com"),
+                    "scopes": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } }, "description": "What the key can access: {\"Customers\": [\"Read\"], \"Refunds\": [\"Read\", \"Write\"]}" },
+                    "expires": expires,
+                    "test": { "description": "A harmless request that shows it still works", "allOf": [request] },
+                    "renew": {
+                        "type": "object",
+                        "description": "How to get a new temporary token, such as an OAuth refresh",
+                        "properties": {
+                            "request": request,
+                            "save": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Field to path in the JSON answer: {\"ACCESS_TOKEN\": \"access_token\"}" },
+                            "lasts": text("Path to how many seconds it lasts, such as expires_in")
+                        },
+                        "required": ["request", "save"]
+                    }
+                },
+                "required": ["entry"]
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }
+        },
+        {
+            "name": "renew_token",
+            "description": "Get a new temporary token now. It also happens by itself when the old one is about to expire.",
+            "inputSchema": { "type": "object", "properties": { "entry": entry }, "required": ["entry"] },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true }
         }
     ])
 }
@@ -151,8 +229,22 @@ fn use_tool(name: &str, arguments: &Value) -> Result<String> {
     let texts = |key: &str| -> Vec<(String, String)> {
         arguments[key].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.into()))).collect()
     };
+    let list = |key: &str| -> Vec<String> { arguments[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() };
+    if name == "scan_credentials" {
+        let save = match text("save").as_str() {
+            "working" => Save::Working,
+            "all" => Save::Unrefused,
+            _ => Save::Nothing,
+        };
+        let paths: Vec<_> = list("paths").into_iter().map(Into::into).collect();
+        let (reply, said) = look(&paths, &list("only"), Some(text("vault")).filter(|v| !v.is_empty()), save, WAIT)?;
+        return Ok(answer(reply, &said));
+    }
+    if name == "describe_entry" {
+        return Ok(show::entry(&find(&text("entry"), WAIT)?));
+    }
     let op = match name {
-        "list_entries" => Op::List,
+        "list_entries" => Op::List { search: text("search") },
         "http_request" => Op::Http {
             entry: text("entry"),
             request: HttpRequest { method: text("method"), url: text("url"), headers: texts("headers").into_iter().collect(), body: text("body").into_bytes() },
@@ -161,7 +253,7 @@ fn use_tool(name: &str, arguments: &Value) -> Result<String> {
         "request_credentials" => Op::Request(CredentialRequest {
             entry: text("entry"),
             fields: serde_json::from_value::<Vec<WantedField>>(arguments["fields"].clone()).map_err(|e| Error(format!("fields isn't valid: {e}")))?,
-            hosts: arguments["hosts"].as_array().into_iter().flatten().filter_map(|h| h.as_str().map(String::from)).collect(),
+            hosts: list("hosts"),
             reason: text("reason"),
             url: text("url"),
         }),
@@ -172,18 +264,48 @@ fn use_tool(name: &str, arguments: &Value) -> Result<String> {
             value: None,
             length: arguments["length"].as_u64().map(|n| n as usize),
             kind: FieldKind::Secret,
+            expires: 0,
         },
+        "get_code" => code_op(text("entry"), text("field"), WAIT)?,
+        "test_credentials" => Op::Test { entries: list("entries") },
+        "renew_token" => Op::Renew { entry: text("entry") },
+        "update_entry" => Op::Edit { entry: text("entry"), changes: Box::new(changes(arguments)?) },
         _ => return Err(Error("There's no such tool.".into())),
     };
-    let reply = call(op, WAIT)?;
+    if name == "list_entries" {
+        return Ok(answer(call(op, WAIT)?, &text("search")));
+    }
+    Ok(answer(call(op, WAIT)?, ""))
+}
+
+fn changes(arguments: &Value) -> Result<Changes> {
+    let mut arguments = arguments.as_object().cloned().unwrap_or_default();
+    arguments.remove("entry");
+    let expires = arguments.remove("expires").and_then(|v| v.as_str().map(when::parse)).transpose()?;
+    let scopes = arguments.remove("scopes").map(serde_json::from_value::<std::collections::BTreeMap<String, Vec<String>>>);
+    let invalid = |e: serde_json::Error| Error(format!("That isn't valid: {e}"));
+    let mut changes: Changes = serde_json::from_value(arguments.into()).map_err(invalid)?;
+    changes.expires = expires;
+    changes.scopes = scopes.transpose().map_err(invalid)?.map(|s| Scopes::new(s.into_iter().collect()));
+    Ok(changes)
+}
+
+/// `note` is what was searched for, or what else a scan has to say.
+fn answer(reply: Reply, note: &str) -> String {
     if let Some(id) = reply.pending {
         let message = reply.message.unwrap_or_default();
-        return Ok(format!("Not answered yet. {message} Call wait_for_user with id \"{id}\", or go on with something else and check later."));
+        return format!("Not answered yet. {message} Call wait_for_user with id \"{id}\", or go on with something else and check later.");
     }
     if reply.entries.is_some() {
-        return Ok(describe(&reply));
+        return show::entries(&reply, note);
     }
-    let Some(answer) = reply.http else { return Ok(reply.message.unwrap_or_else(|| "Done.".into())) };
+    if let Some(outcomes) = &reply.outcomes {
+        return show::outcomes(outcomes) + note;
+    }
+    if let Some(values) = &reply.values {
+        return format!("{}\n{}", values[0].value, reply.message.unwrap_or_default());
+    }
+    let Some(answer) = reply.http else { return reply.message.unwrap_or_else(|| "Done.".into()) };
     let header = |name: &str| answer.headers.get(name).cloned();
     let mut output = format!("HTTP {} ({})", answer.status, header("content-type").unwrap_or_else(|| "unknown type".into()));
     if let Some(location) = header("location") {
@@ -200,5 +322,5 @@ fn use_tool(name: &str, arguments: &Value) -> Result<String> {
         Ok(body) => output += &format!("\n\n{body}"),
         Err(error) => output += &format!("\n\n({} bytes that aren't text)", error.as_bytes().len()),
     }
-    Ok(output)
+    output
 }

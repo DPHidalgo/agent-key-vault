@@ -34,12 +34,12 @@ fn app(tool: &Path) -> App {
     hub.create(PASSWORD).unwrap();
     let vault = hub.create_vault("Main", Icon::default(), PASSWORD, &folder.path().join("vaults"), true).unwrap();
     let mut open = Entry::new("Open");
-    open.set("API_KEY", SECRET, FieldKind::Secret);
-    open.set("ACCOUNT", "acct_42", FieldKind::Text);
+    open.set("API_KEY", SECRET, FieldKind::Secret, 0);
+    open.set("ACCOUNT", "acct_42", FieldKind::Text, 0);
     open.access = [(Run, Decision::Always), (Change, Decision::Always)].into();
     hub.save_entry(&vault, open).unwrap();
     let mut careful = Entry::new("Careful");
-    careful.set("API_KEY", SECRET, FieldKind::Secret);
+    careful.set("API_KEY", SECRET, FieldKind::Secret, 0);
     hub.save_entry(&vault, careful).unwrap();
     ipc::serve(&paths::endpoint(folder.path()), hub.clone(), Verifier::new(tool).unwrap()).unwrap();
     App { hub, folder, vault, events }
@@ -88,7 +88,14 @@ fn lists_without_values() {
     let app = app(tool());
     let (code, text) = app.akv(&["list"]);
     assert_eq!(code, 0, "{text}");
-    assert!(text.contains("Vault Main") && text.contains("fields: API_KEY, ACCOUNT") && text.contains("allowed: run, set") && !text.contains(SECRET), "{text}");
+    assert!(
+        text.contains("Vault Main")
+            && text.contains("fields: API_KEY, ACCOUNT (text)")
+            && text.contains("allowed: run, set and edit")
+            && !text.contains(SECRET),
+        "{text}"
+    );
+    assert!(app.akv(&["list", "nothing", "like", "this"]).1.contains("Nothing matches"));
     let (_, json) = app.akv(&["list", "--json"]);
     let json: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(json["entries"][1]["name"], "Open");
@@ -123,8 +130,9 @@ fn runs_commands_and_hides_values() {
 #[test]
 fn stopping_akv_stops_the_command() {
     let app = app(tool());
-    let mut child = app.command(&["run", "-e", "Open", "--", "sleep", "30"]).spawn().unwrap();
-    std::thread::sleep(Duration::from_secs(1));
+    let mut child = app.command(&["run", "-e", "Open", "--", "sh", "-c", "echo started; exec sleep 30"]).spawn().unwrap();
+    let mut started = [0; 8];
+    std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut started).unwrap();
     // SAFETY: signals a child we own.
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     let start = std::time::Instant::now();
@@ -137,7 +145,7 @@ fn saves_and_waits() {
     let app = app(tool());
     assert_eq!(app.akv_with_input(&["set", "Open", "TOKEN"], "from-a-pipe\n"), (0, "Saved TOKEN in “Open”.\n".into()));
     assert_eq!(app.akv(&["set", "Open", "PASSWORD", "--generate", "20"]).0, 0);
-    let id = app.hub.view().vaults[0].entries.iter().find(|e| e.name == "Open").unwrap().id.clone();
+    let id = app.hub.view().vaults[0].entries.iter().find(|e| e.entry.name == "Open").unwrap().entry.id.clone();
     let entry = app.hub.reveal(&app.vault, &id).unwrap();
     assert_eq!((entry.field("TOKEN").unwrap().value.as_str(), entry.field("PASSWORD").unwrap().value.len()), ("from-a-pipe", 20));
 
@@ -153,12 +161,77 @@ fn saves_and_waits() {
     let RequestKind::Credentials { request: form, .. } = &request.kind else { panic!() };
     assert_eq!((form.fields[0].kind, form.fields[1].hint.as_str()), (FieldKind::Text, "In settings"));
     let mut filled = Entry::new("Meta");
-    filled.set("ID", "1", FieldKind::Text);
-    filled.set("KEY", "typed by hand", FieldKind::Secret);
+    filled.set("ID", "1", FieldKind::Text, 0);
+    filled.set("KEY", "typed by hand", FieldKind::Secret, 0);
     app.hub.fill(&request.id, &app.vault, filled, "").unwrap();
     let (code, text) = finish(child.wait_with_output().unwrap());
     assert!(code == 0 && text.contains("filled in “Main/Meta”") && !text.contains("typed by hand"), "{text}");
     assert_eq!(app.akv(&["wait", &request.id]).0, 0);
+}
+
+#[test]
+fn describes_checks_and_gives_codes() {
+    let app = app(tool());
+    let done = |arguments: &[&str]| {
+        let (code, text) = app.akv(arguments);
+        assert_eq!(code, 0, "{text}");
+        assert!(!text.contains(SECRET), "{text}");
+        text
+    };
+    done(&[
+        "edit",
+        "Open",
+        "--description",
+        "Weekly report",
+        "--instructions",
+        "Only read.",
+        "--docs",
+        "https://example.com/docs",
+        "--scope",
+        "Customers=read,write",
+        "--scope",
+        "Refunds=read",
+        "--expires",
+        "2099-01-31",
+    ]);
+    assert!(done(&["list", "weekly"]).contains("instructions, documentation, scopes: akv show \"Open\""));
+    let text = done(&["show", "main/open"]);
+    assert!(
+        ["Weekly report", "Only read.", "https://example.com/docs", "Customers: read, write", "expires 2099-01-31", "akv run -e Open"]
+            .iter()
+            .all(|t| text.contains(t)),
+        "{text}"
+    );
+    assert!(done(&["test", "Open"]).contains("0 work, 0 refused, 1 can't be checked"));
+
+    let key = "otpauth://totp/Shop:me?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    assert_eq!(app.akv_with_input(&["set", "Open", "CODE", "--otp", "--expires", "never"], key).0, 0);
+    let mut open = app.hub.reveal(&app.vault, &app.hub.view().vaults[0].entries.iter().find(|e| e.entry.name == "Open").unwrap().entry.id).unwrap();
+    open.access.insert(Code, Decision::Always);
+    app.hub.save_entry(&app.vault, open).unwrap();
+    let text = done(&["code", "Open"]);
+    assert!(text.lines().next().is_some_and(|code| code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())) && text.contains("more seconds"), "{text}");
+    assert!(app.akv(&["code", "Open", "API_KEY"]).1.contains("isn't a one-time code"));
+}
+
+#[test]
+fn saves_what_it_finds_in_plain_text() {
+    let app = app(tool());
+    let shop = app.folder.path().join("shop");
+    std::fs::create_dir(&shop).unwrap();
+    std::fs::write(shop.join(".env"), "PORT=3000\nSESSION_SECRET=a9f8e7d6c5b4a3f2e1\n").unwrap();
+    let path = shop.to_str().unwrap();
+    let (code, text) = app.akv(&["scan", path]);
+    assert!(code == 0 && text.contains("unknown  shop (SESSION_SECRET)") && !text.contains("saved") && !text.contains("a9f8e7"), "{text}");
+    assert!(!app.akv(&["scan", path, "--save"]).1.contains("saved as"), "it can't be checked");
+    let (code, text) = app.akv(&["scan", path, "--save-all", "--wait", "0"]);
+    assert!(code == 3 && text.contains("akv wait"), "{text}");
+    let Event::Asked(request) = std::iter::from_fn(|| app.events.recv_timeout(Duration::from_secs(5)).ok()).find(|e| matches!(e, Event::Asked(_))).unwrap()
+    else {
+        panic!()
+    };
+    let RequestKind::Access { action, .. } = &request.kind else { panic!() };
+    assert!(action.contains("shop (SESSION_SECRET) from") && !action.contains("a9f8e7"), "{action}");
 }
 
 #[test]
@@ -171,6 +244,9 @@ fn speaks_mcp() {
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_entries","arguments":{}}}"#,
         r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"generate_secret","arguments":{"entry":"Open","field":"NEW"}}}"#,
         r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nope"}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"update_entry","arguments":{"entry":"Open","description":"For reports","scopes":{"Customers":["Read"]},"expires":"30d"}}}"#,
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"describe_entry","arguments":{"entry":"Careful"}}}"#,
+        r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"get_code","arguments":{"entry":"Open","field":"API_KEY"}}}"#,
     ];
     let mut child = app.command(&["mcp"]).stdin(Stdio::piped()).spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
@@ -182,11 +258,14 @@ fn speaks_mcp() {
     let (_, text) = finish(child.wait_with_output().unwrap());
     let replies: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let reply = |id: u64| replies.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no reply {id}: {text}"));
-    assert_eq!(replies.len(), 5);
-    assert_eq!(reply(2)["result"]["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(replies.len(), 8);
+    assert_eq!(reply(2)["result"]["tools"].as_array().unwrap().len(), 11);
     assert!(reply(3)["result"]["content"][0]["text"].as_str().unwrap().contains("Careful"));
     assert!(reply(4)["result"]["content"][0]["text"].as_str().unwrap().contains("Saved NEW"));
     assert_eq!(reply(5)["result"]["isError"], true);
+    assert!(reply(6)["result"]["content"][0]["text"].as_str().unwrap().contains("Changed “Open”"), "{text}");
+    assert!(reply(7)["result"]["content"][0]["text"].as_str().unwrap().contains("Main/Careful"));
+    assert_eq!(reply(8)["result"]["isError"], true);
     assert!(!text.contains(SECRET));
 }
 

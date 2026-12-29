@@ -26,7 +26,13 @@ impl Drop for App {
         let _ = self.process.kill();
         let _ = self.process.wait();
         let _ = fs::remove_dir_all(&self.home);
+        let _ = fs::remove_dir_all(plain(&self.home));
     }
+}
+
+/// A project with a key in plain text, next to the app's own folder.
+fn plain(home: &Path) -> PathBuf {
+    home.with_extension("plain")
 }
 
 pub fn run() -> Result {
@@ -39,8 +45,11 @@ pub fn run() -> Result {
     let home = base.join(format!("akv-test-{}", std::process::id()));
     fs::create_dir_all(&home).map_err(|e| e.to_string())?;
     let script = home.join("ui.js");
-    let text = include_str!("../../app/tests/ui.js").replace("PORT", &port.to_string());
+    let text =
+        include_str!("../../app/tests/ui.js").replace("PORT", &port.to_string()).replace("FOLDER", &plain(&home).to_string_lossy().replace('\\', "\\\\"));
     fs::write(&script, text).map_err(|e| e.to_string())?;
+    fs::create_dir_all(plain(&home)).map_err(|e| e.to_string())?;
+    fs::write(plain(&home).join(".env"), "PORT=3000\nSESSION_SECRET=left-in-plain-text-1\n").map_err(|e| e.to_string())?;
 
     let binary = |name: &str| root().join("target/debug").join(format!("{name}{}", env::consts::EXE_SUFFIX));
     let process = Command::new(binary("agent-key-vault")).env("AKV_HOME", &home).env("AKV_TEST_SCRIPT", &script).stdout(Stdio::piped()).spawn();
@@ -71,7 +80,9 @@ pub fn run() -> Result {
 
     for file in files(&app.home).into_iter().filter(|f| !f.ends_with("ui.js")) {
         let bytes = fs::read(&file).unwrap_or_default();
-        let leaked = [SECRET, "another-secret-value", "filled-in-secret"].iter().any(|s| bytes.windows(s.len()).any(|w| w == s.as_bytes()));
+        let leaked = [SECRET, "another-secret-value", "filled-in-secret", "GEZDGNBVGY3TQOJQ", "left-in-plain-text"]
+            .iter()
+            .any(|s| bytes.windows(s.len()).any(|w| w == s.as_bytes()));
         check(!leaked, &format!("{} has no secrets in plain text", file.strip_prefix(&app.home).unwrap_or(&file).display()), "It has one.")?;
     }
     Ok(())

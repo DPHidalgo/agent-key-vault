@@ -2,6 +2,7 @@
 
 mod mcp;
 mod run;
+mod show;
 
 use std::{
     collections::BTreeMap,
@@ -13,21 +14,28 @@ use std::{
 
 use akv_core::{
     Error, Result, bail, ipc,
-    model::{Capability, Decision, FieldKind},
+    model::{FieldKind, Scopes, Verdict},
+    otp::Otp,
     paths,
-    proto::{Call, CredentialRequest, HttpRequest, Op, Reply, Summary, WantedField},
+    proto::{Call, Changes, CredentialRequest, HttpRequest, Op, Outcome, Reply, Save, Summary, WantedField},
+    scan, when,
 };
 
 const USAGE: &str = "\
-akv: use the keys in Agent Key Vault without seeing them.
+akv: use the credentials in Agent Key Vault without seeing them.
 
-  akv list [--json]
-      Entries you can use, with their fields and what you may do. Never shows values.
+FIND
+  akv list [WORDS]... [--json]
+      Entries you can use, with what they're for, their fields and what you may do. Never shows values.
 
+  akv show ENTRY
+      Everything about one entry: instructions, documentation, scopes and examples.
+
+USE
   akv http ENTRY METHOD URL [-H 'Name: value']... [-d DATA|@FILE|@-] [-i] [--save FIELD=path.in.json]...
       Makes a web request from the app. Write {{FIELD}} where a value goes, in the URL or a header.
       Basic auth: -H 'Authorization: Basic {{basic USER_FIELD:PASSWORD_FIELD}}'
-      --save keeps part of a JSON answer as a field, such as a renewed token, without showing it.
+      --save keeps part of a JSON answer as a field, such as a new token, without showing it.
       -i also prints the status and headers. Exits with 22 for a 4xx or 5xx answer.
 
   akv run [-e ENTRY]... [--env-file FILE]... [--file FIELD]... -- COMMAND [ARGS]...
@@ -35,22 +43,47 @@ akv: use the keys in Agent Key Vault without seeing them.
       --env-file reads a .env where values can be links: STRIPE_KEY=akv://Stripe/API_KEY
       --file writes a field to a temporary file and sets the variable to its path.
 
-  akv request ENTRY --field NAME[:text|:totp][=HINT]... [--host HOST]... [--reason TEXT] [--url LINK]
-      Asks the user to fill in credentials, and waits. Use it instead of asking for keys in the chat.
-
-  akv wait ID
-      Waits for an earlier request. Run it in the background to be told when it's answered.
-
-  akv set ENTRY FIELD [--generate [LENGTH]] [--text|--totp]
-      Saves standard input, or a random value nobody sees:  gh auth token | akv set GitHub TOKEN
+  akv code ENTRY [FIELD]
+      Prints the current one-time code.
 
   akv get ENTRY FIELD
       Prints a value. Off unless the user allowed it for this entry.
 
+SAVE
+  akv request ENTRY --field NAME[:text|:otp][=HINT]... [--host HOST]... [--reason TEXT] [--url LINK]
+      Asks the user to fill in credentials, and waits. Use it instead of asking for keys in the chat.
+
+  akv set ENTRY FIELD [--generate [LENGTH]] [--text|--otp] [--otp-image FILE] [--expires WHEN]
+      Saves standard input, or a random value nobody sees:  gh auth token | akv set GitHub TOKEN
+      --otp-image reads the QR code of a one-time code from a picture.
+
+  akv edit ENTRY [--description TEXT] [--instructions TEXT] [--docs LINK]... [--host HOST]...
+           [--scope 'NAME=read,write']... [--expires WHEN] [--delete-expired] [--json TEXT|@FILE|@-]
+      Describes an entry, or creates one. --json also takes how to check it and how to renew it:
+      {\"test\": {\"url\": \"https://api.example.com/me\", \"headers\": {\"Authorization\": \"Bearer {{TOKEN}}\"}},
+       \"renew\": {\"request\": {\"method\": \"POST\", \"url\": ..., \"body\": \"refresh_token={{REFRESH_TOKEN}}\"},
+                 \"save\": {\"ACCESS_TOKEN\": \"access_token\"}, \"lasts\": \"expires_in\"}}
+
+  akv scan [PATH]... [--save|--save-all] [--only NAME]... [--vault VAULT] [--json]
+      Looks for credentials in plain text on this computer (.env files, shell profiles, ~/.config, tools)
+      and checks them with their own services. Shows names and places, never values.
+      --save keeps the ones that still work. --save-all also keeps the ones that can't be checked.
+
+CHECK
+  akv test [ENTRY]... [--json]
+      Checks that entries still work. All of them, if you name none.
+
+  akv renew ENTRY
+      Gets a new temporary token now. It also happens by itself when the old one is about to expire.
+
+  akv wait ID
+      Waits for an earlier request. Run it in the background to be told when it's answered.
+
   akv mcp
       Runs an MCP server on standard input and output.
 
-ENTRY can be Entry or Vault/Entry. --wait SECONDS changes how long to wait for the user (90).
+ENTRY can be Entry or Vault/Entry. WHEN is 90m, 12h, 30d, 2027-01-31 or never.
+--wait SECONDS changes how long to wait for the user (90).
 Exit code 3 means the user hasn't answered yet: run `akv wait ID`, then repeat the command.
 Prefer `akv http`: the value never leaves the app. Don't print or copy values.";
 
@@ -73,11 +106,20 @@ fn main() -> ExitCode {
     let rest = Arguments(arguments.collect::<Vec<_>>().into_iter());
     report(match command.as_str() {
         "list" => list(rest, wait),
+        "show" => rest.exactly("akv show ENTRY").and_then(|[name]| {
+            print!("{}", show::entry(&find(&name, wait)?));
+            Ok(0)
+        }),
         "http" => http(rest, wait),
         "run" => run::run(rest, wait),
         "request" => request(rest, wait),
         "wait" => rest.exactly("akv wait ID").and_then(|[id]| message(&ask(Op::Wait { id }, wait)?)),
         "set" => set(rest, wait),
+        "edit" => edit(rest, wait),
+        "scan" => scan(rest, wait),
+        "test" => test(rest, wait),
+        "renew" => rest.exactly("akv renew ENTRY").and_then(|[entry]| message(&ask(Op::Renew { entry }, wait)?)),
+        "code" => code(rest, wait),
         "get" => rest.exactly("akv get ENTRY FIELD").and_then(|[entry, field]| {
             print!("{}", ask(Op::Get { entry, field }, wait)?.values.unwrap_or_default()[0].value);
             Ok(0)
@@ -119,6 +161,22 @@ impl Arguments {
 
     fn value(&mut self, option: &str) -> Result<String> {
         self.next().ok_or_else(|| Error(format!("{option} needs a value.")))
+    }
+
+    /// Whatever comes after the options.
+    fn rest(self) -> Result<Vec<String>> {
+        let rest: Vec<_> = self.0.collect();
+        match rest.iter().find(|a| a.starts_with('-')) {
+            Some(option) => bail!("Unknown option {option}."),
+            None => Ok(rest),
+        }
+    }
+
+    fn take(&mut self, option: &str) -> bool {
+        let all: Vec<_> = self.0.by_ref().collect();
+        let has = all.iter().any(|a| a == option);
+        self.0 = all.into_iter().filter(|a| a != option).collect::<Vec<_>>().into_iter();
+        has
     }
 
     fn exactly<const N: usize>(self, usage: &str) -> Result<[String; N]> {
@@ -184,64 +242,156 @@ fn message(reply: &Reply) -> Result<u8> {
 }
 
 fn list(mut arguments: Arguments, wait: u64) -> Result<u8> {
-    let json = match arguments.next().as_deref() {
-        None => false,
-        Some("--json") => true,
-        Some(other) => bail!("Unknown option {other}."),
-    };
-    let reply = ask(Op::List, wait)?;
+    let json = arguments.take("--json");
+    let search = arguments.rest()?.join(" ");
+    let reply = ask(Op::List { search: search.clone() }, wait)?;
     if json {
         println!("{}", serde_json::json!({ "entries": reply.entries, "lockedVaults": reply.locked }));
     } else {
-        print!("{}", describe(&reply));
+        print!("{}", show::entries(&reply, &search));
     }
     Ok(0)
 }
 
-pub fn describe(reply: &Reply) -> String {
-    let entries = reply.entries.as_deref().unwrap_or_default();
-    let mut text = if entries.is_empty() { "No entries are available to you. Ask for one with `akv request`.\n".into() } else { String::new() };
-    let mut vault = "";
-    for entry in entries {
-        if entry.vault != vault {
-            vault = &entry.vault;
-            text += &format!("Vault {vault}\n");
-        }
-        text += &describe_entry(entry);
+/// Everything agents may know about one entry.
+pub fn find(name: &str, wait: u64) -> Result<Summary> {
+    let reply = ask(Op::List { search: String::new() }, wait)?;
+    let is_it = |e: &Summary| e.name.eq_ignore_ascii_case(name.trim()) || format!("{}/{}", e.vault, e.name).eq_ignore_ascii_case(name.trim());
+    let mut found: Vec<_> = reply.entries.unwrap_or_default().into_iter().filter(is_it).collect();
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 if reply.locked.is_empty() => bail!("There's no entry named “{name}”. Run `akv list`."),
+        0 => bail!("There's no entry named “{name}” in the open vaults. Locked: {}.", reply.locked.join(", ")),
+        _ => bail!("Several vaults have “{name}”. Say which: {}.", found.iter().map(|e| format!("{}/{}", e.vault, e.name)).collect::<Vec<_>>().join(", ")),
     }
-    if !reply.locked.is_empty() {
-        text += &format!("Locked vaults: {}. Use Vault/Entry to ask the user to unlock one.\n", reply.locked.join(", "));
-    }
-    text
 }
 
-fn describe_entry(entry: &Summary) -> String {
-    let mut lines = vec![format!("  {}", entry.name), format!("    fields: {}", entry.fields.join(", "))];
-    let mut by_decision = |decision: Decision, title: &str| {
-        let names: Vec<_> = entry
-            .access
-            .iter()
-            .filter(|(_, d)| **d == decision)
-            .map(|(capability, _)| match capability {
-                Capability::Fetch => "http GET",
-                Capability::Send => "http POST and others",
-                Capability::Run => "run",
-                Capability::Change => "set",
-                Capability::See => "get",
-            })
-            .collect();
-        if !names.is_empty() {
-            lines.push(format!("    {title}: {}", names.join(", ")));
-        }
-    };
-    by_decision(Decision::Always, "allowed");
-    by_decision(Decision::Ask, "asks the user");
-    for (title, text) in [("hosts", entry.hosts.join(", ")), ("expires", entry.expires.clone()), ("notes", entry.notes.replace('\n', "\n      "))] {
-        if !text.is_empty() {
-            lines.push(format!("    {title}: {text}"));
+fn test(mut arguments: Arguments, wait: u64) -> Result<u8> {
+    let json = arguments.take("--json");
+    let outcomes = ask(Op::Test { entries: arguments.rest()? }, wait)?.outcomes.unwrap_or_default();
+    report_outcomes(&outcomes, json);
+    Ok(if outcomes.iter().any(|o| o.verdict == Verdict::Fails) { 1 } else { 0 })
+}
+
+fn report_outcomes(outcomes: &[Outcome], json: bool) {
+    if json {
+        println!("{}", serde_json::json!(outcomes));
+    } else {
+        print!("{}", show::outcomes(outcomes));
+    }
+}
+
+/// Looks for credentials in plain text and hands them to the app, which checks and saves them.
+/// Returns the outcomes and anything else worth saying.
+pub fn look(paths: &[PathBuf], only: &[String], vault: Option<String>, save: Save, wait: u64) -> Result<(Reply, String)> {
+    #[allow(deprecated)] // It's right on every system since Rust 1.85.
+    let home = std::env::home_dir().ok_or_else(|| Error("Couldn't find your home folder.".into()))?;
+    if let Some(missing) = paths.iter().find(|p| !p.exists()) {
+        bail!("There's no {}.", missing.display());
+    }
+    let started = std::time::Instant::now();
+    let mut looked = scan::look(paths, &home, std::env::vars());
+    if !only.is_empty() {
+        looked.found.retain(|f| only.iter().any(|name| name.eq_ignore_ascii_case(&f.name)));
+    }
+    let mut notes = String::new();
+    if looked.ran_out_of_time {
+        notes += "There were too many files, so it stopped early. Name the folders to look in.\n";
+    }
+    if !looked.skipped.is_empty() {
+        notes += &format!("Not searched, because the system would ask the user: {}. Name them to include them.\n", looked.skipped.join(", "));
+    }
+    if looked.found.is_empty() {
+        return Ok((Reply { outcomes: Some(vec![]), ..Default::default() }, format!("Found nothing in plain text.\n{notes}")));
+    }
+    let reply = call(Op::Import { vault, found: looked.found, save }, wait.saturating_sub(started.elapsed().as_secs()))?;
+    if save != Save::Nothing && reply.pending.is_none() {
+        notes += "The original files haven't been touched. In a .env, a value can become a link: NAME=akv://Entry/FIELD\n";
+    }
+    Ok((reply, notes))
+}
+
+fn scan(mut arguments: Arguments, wait: u64) -> Result<u8> {
+    let (mut paths, mut only, mut vault, mut save, mut json) = (vec![], vec![], None, Save::Nothing, false);
+    while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            "--save" => save = Save::Working,
+            "--save-all" => save = Save::Unrefused,
+            "--only" => only.push(arguments.value("--only")?),
+            "--vault" => vault = Some(arguments.value("--vault")?),
+            "--json" => json = true,
+            option if option.starts_with('-') => bail!("Unknown option {option}."),
+            path => paths.push(PathBuf::from(path)),
         }
     }
-    lines.join("\n") + "\n"
+    let (reply, notes) = look(&paths, &only, vault, save, wait)?;
+    if let Some(id) = reply.pending {
+        bail!("{} Run `akv wait {id}`, then repeat this command.", reply.message.unwrap_or_default());
+    }
+    report_outcomes(&reply.outcomes.unwrap_or_default(), json);
+    eprint!("{notes}");
+    Ok(0)
+}
+
+/// Asks for a one-time code, and makes sure it isn't used to read something else.
+pub fn code_op(entry: String, field: String, wait: u64) -> Result<Op> {
+    if !field.is_empty() && !find(&entry, wait)?.fields.iter().any(|f| f.name == field && f.kind == FieldKind::Otp) {
+        bail!("{field} isn't a one-time code of “{entry}”.");
+    }
+    Ok(Op::Get { entry, field })
+}
+
+fn code(arguments: Arguments, wait: u64) -> Result<u8> {
+    let mut names = arguments.rest()?.into_iter();
+    let (Some(entry), field, None) = (names.next(), names.next().unwrap_or_default(), names.next()) else { bail!("Usage: akv code ENTRY [FIELD]") };
+    let reply = ask(code_op(entry, field, wait)?, wait)?;
+    println!("{}", reply.values.unwrap_or_default()[0].value);
+    if let Some(message) = reply.message {
+        eprintln!("akv: {message}");
+    }
+    Ok(0)
+}
+
+/// `Customers=read,write`, or just `Customers`.
+fn scope(text: &str) -> (String, Vec<String>) {
+    let (name, has) = text.split_once('=').unwrap_or((text, ""));
+    (name.into(), has.split(',').filter(|h| !h.trim().is_empty()).map(String::from).collect())
+}
+
+fn edit(mut arguments: Arguments, wait: u64) -> Result<u8> {
+    let (mut entry, mut docs, mut scopes) = (None, Vec::new(), Vec::new());
+    let mut changes = Changes::default();
+    while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            "--json" => {
+                let text = arguments.value("--json")?;
+                let text = match text.strip_prefix('@') {
+                    Some("-") => String::from_utf8_lossy(&read_input()?).into_owned(),
+                    Some(path) => std::fs::read_to_string(path).map_err(|e| Error(format!("Couldn't read {path}: {e}")))?,
+                    None => text,
+                };
+                changes = serde_json::from_str(&text).map_err(|e| Error(format!("That JSON isn't valid: {e}")))?;
+            }
+            "--description" => changes.description = Some(arguments.value("--description")?),
+            "--instructions" => changes.instructions = Some(arguments.value("--instructions")?),
+            "--docs" => docs.push(arguments.value("--docs")?),
+            "--host" => changes.hosts.push(arguments.value("--host")?),
+            "--scope" => scopes.push(scope(&arguments.value("--scope")?)),
+            "--expires" => changes.expires = Some(when::parse(&arguments.value("--expires")?)?),
+            "--delete-expired" => changes.delete_expired = Some(true),
+            option if option.starts_with('-') => bail!("Unknown option {option}."),
+            _ if entry.is_none() => entry = Some(argument),
+            _ => bail!("Name one entry at a time."),
+        }
+    }
+    if !docs.is_empty() {
+        changes.docs = Some(docs);
+    }
+    if !scopes.is_empty() {
+        changes.scopes = Some(Scopes::new(scopes));
+    }
+    let entry = entry.ok_or_else(|| Error("Usage: akv edit ENTRY [--description TEXT]...".into()))?;
+    message(&ask(Op::Edit { entry, changes: Box::new(changes) }, wait)?)
 }
 
 fn read_input() -> Result<Vec<u8>> {
@@ -302,15 +452,15 @@ fn http(mut arguments: Arguments, wait: u64) -> Result<u8> {
     Ok(0)
 }
 
-/// `NAME`, `NAME:text`, `NAME=hint` or `NAME:totp=hint`.
+/// `NAME`, `NAME:text`, `NAME=hint` or `NAME:otp=hint`.
 fn wanted_field(text: &str) -> Result<WantedField> {
     let (name, hint) = text.split_once('=').unwrap_or((text, ""));
     let (name, kind) = name.split_once(':').unwrap_or((name, "secret"));
     let kind = match kind {
         "secret" => FieldKind::Secret,
         "text" => FieldKind::Text,
-        "totp" => FieldKind::Totp,
-        other => bail!("“{other}” isn't a kind of field. Use secret, text or totp."),
+        "otp" => FieldKind::Otp,
+        other => bail!("“{other}” isn't a kind of field. Use secret, text or otp."),
     };
     Ok(WantedField { name: name.into(), kind, hint: hint.into() })
 }
@@ -337,11 +487,14 @@ fn request(mut arguments: Arguments, wait: u64) -> Result<u8> {
 
 fn set(mut arguments: Arguments, wait: u64) -> Result<u8> {
     let (mut positional, mut length, mut generate, mut kind) = (Vec::new(), None, false, FieldKind::Secret);
+    let (mut picture, mut expires) = (None, 0);
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--generate" => generate = true,
             "--text" => kind = FieldKind::Text,
-            "--totp" => kind = FieldKind::Totp,
+            "--otp" => kind = FieldKind::Otp,
+            "--otp-image" => (picture, kind) = (Some(arguments.value("--otp-image")?), FieldKind::Otp),
+            "--expires" => expires = when::parse(&arguments.value("--expires")?)?,
             number if generate && length.is_none() && positional.len() == 2 && number.parse::<usize>().is_ok() => length = number.parse().ok(),
             option if option.starts_with('-') => bail!("Unknown option {option}."),
             _ => positional.push(argument),
@@ -350,10 +503,16 @@ fn set(mut arguments: Arguments, wait: u64) -> Result<u8> {
     let [entry, field] = <[String; 2]>::try_from(positional).map_err(|_| Error("Usage: akv set ENTRY FIELD [--generate [LENGTH]]".into()))?;
     let value = if generate {
         None
+    } else if let Some(path) = picture {
+        let bytes = std::fs::read(&path).map_err(|e| Error(format!("Couldn't read {path}: {e}")))?;
+        match &Otp::from_image(&bytes)?[..] {
+            [one] => Some(one.link()),
+            all => bail!("That picture has {} codes. Ask the user to add them in the app.", all.len()),
+        }
     } else {
         let text = String::from_utf8(read_input()?).map_err(|_| Error("The value isn't text.".into()))?;
         // Commands end their output with a line break that isn't part of the value.
         Some(text.strip_suffix('\n').map(|t| t.strip_suffix('\r').unwrap_or(t)).unwrap_or(&text).to_string())
     };
-    message(&ask(Op::Set { entry, field, value, length, kind }, wait)?)
+    message(&ask(Op::Set { entry, field, value, length, kind, expires }, wait)?)
 }

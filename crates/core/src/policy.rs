@@ -1,34 +1,44 @@
 //! Decides whether an agent may do something. The most exact choice wins:
 //!
 //! 1. This agent with this entry.
-//! 2. The stricter of what the entry says and what the vault says about this agent, if both do.
-//! 3. Whichever of those two is set.
-//! 4. What the vault says for everyone.
+//! 2. What the entry says, or what the vault says about this agent. If both do, the stricter.
+//! 3. What the vault says for everyone, or what the settings say about this agent. If both do, the stricter.
+//! 4. What the settings say for everyone.
 //! 5. Ask, except reading values directly, which is off until someone turns it on.
 
-use crate::model::{Capability, Contents, Decision, Entry};
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::{Access, Capability, Contents, Decision, Entry};
+
+/// What applies to every vault that doesn't say otherwise.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Rules {
+    pub access: Access,
+    /// Exceptions for one agent, by name.
+    pub agents: BTreeMap<String, Access>,
+}
 
 pub fn default_for(capability: Capability) -> Decision {
     if capability == Capability::See { Decision::Never } else { Decision::Ask }
 }
 
-pub fn decide(vault: &Contents, entry: &Entry, agent: &str, capability: Capability) -> Decision {
-    if let Some(decision) = entry.agents.get(agent).and_then(|a| a.get(&capability)) {
-        return *decision;
-    }
-    let for_entry = entry.access.get(&capability).copied();
-    let for_agent = vault.agents.get(agent).and_then(|a| a.get(&capability)).copied();
-    match (for_entry, for_agent) {
-        (Some(a), Some(b)) => stricter(a, b),
-        (Some(one), None) | (None, Some(one)) => one,
-        (None, None) => vault.access.get(&capability).copied().unwrap_or_else(|| default_for(capability)),
-    }
+pub fn decide(rules: &Rules, vault: &Contents, entry: &Entry, agent: &str, capability: Capability) -> Decision {
+    let all = |access: &Access| access.get(&capability).copied();
+    let one = |agents: &BTreeMap<String, Access>| agents.get(agent).and_then(all);
+    let either = |a: Option<Decision>, b: Option<Decision>| a.zip(b).map(|(a, b)| stricter(a, b)).or(a).or(b);
+    one(&entry.agents)
+        .or_else(|| either(all(&entry.access), one(&vault.agents)))
+        .or_else(|| either(all(&vault.access), one(&rules.agents)))
+        .or_else(|| all(&rules.access))
+        .unwrap_or_else(|| default_for(capability))
 }
 
 /// Entries an agent can't use in any way aren't mentioned to it.
-pub fn is_visible(vault: &Contents, entry: &Entry, agent: &str) -> bool {
-    use Capability::*;
-    [Fetch, Send, Run, Change, See].iter().any(|c| decide(vault, entry, agent, *c) != Decision::Never)
+pub fn is_visible(rules: &Rules, vault: &Contents, entry: &Entry, agent: &str) -> bool {
+    Capability::ALL.iter().filter(|c| **c != Capability::Elsewhere).any(|c| decide(rules, vault, entry, agent, *c) != Decision::Never)
 }
 
 fn stricter(a: Decision, b: Decision) -> Decision {
@@ -67,12 +77,12 @@ mod tests {
             vault.agents.insert("Codex".into(), access(vault_agent));
             entry.access = access(entry_all);
             entry.agents.insert("Codex".into(), access(entry_agent));
-            assert_eq!(decide(&vault, &entry, "Codex", Run), expected);
+            assert_eq!(decide(&Rules::default(), &vault, &entry, "Codex", Run), expected);
         }
         let (vault, mut entry) = (Contents::new("V"), Entry::new("E"));
-        assert_eq!(decide(&vault, &entry, "Codex", See), Never);
-        assert!(is_visible(&vault, &entry, "Codex"));
-        entry.access = [Fetch, Send, Run, Change].map(|c| (c, Never)).into();
-        assert!(!is_visible(&vault, &entry, "Codex"));
+        assert_eq!(decide(&Rules::default(), &vault, &entry, "Codex", See), Never);
+        assert!(is_visible(&Rules::default(), &vault, &entry, "Codex"));
+        entry.access = [Fetch, Send, Run, Change, Code].map(|c| (c, Never)).into();
+        assert!(!is_visible(&Rules::default(), &vault, &entry, "Codex"));
     }
 }

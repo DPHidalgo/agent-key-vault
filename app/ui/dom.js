@@ -1,5 +1,7 @@
 // Small helpers. Text always goes in as text, never as HTML: names and requests come from agents.
 
+import { glyph } from './glyphs.js';
+
 const { invoke } = window.__TAURI__.core;
 
 /** Creates an element. `on…` are listeners; other props are set as properties if the element has them. */
@@ -19,6 +21,15 @@ export function h(tag, props = {}, ...children) {
 }
 
 export const plural = (count, word, words = `${word}s`) => `${count.toLocaleString()} ${count === 1 ? word : words}`;
+
+const relative = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
+/** “2 hours ago” or “in 3 days”. */
+export function fromNow(time) {
+  const seconds = (time - Date.now()) / 1000;
+  const [unit, size] = [['day', 86400], ['hour', 3600], ['minute', 60]].find(([, size]) => Math.abs(seconds) >= size) ?? [];
+  return unit ? relative.format(Math.round(seconds / size), unit) : seconds > 0 ? 'in a moment' : 'just now';
+}
+export const day = (time) => new Date(time).toLocaleDateString('en', { day: 'numeric', month: 'short', year: 'numeric' });
 
 // Calling the app
 
@@ -66,7 +77,7 @@ const complain = (error) => error !== 'cancelled' && say(error);
 async function perform(control, action) {
   control.disabled = true;
   try {
-    await action();
+    await action(control);
   } catch (error) {
     complain(error);
   } finally {
@@ -78,6 +89,30 @@ async function perform(control, action) {
 
 export const button = (label, action, props = {}) =>
   h('button', { type: 'button', ...props, onclick: (event) => perform(event.currentTarget, action) }, label);
+
+/** A button with only a drawing. `label` says what it does. */
+export const iconButton = (name, label, action, props = {}) => button(glyph(name), action, { class: 'bare', title: label, 'aria-label': label, ...props });
+
+/** A small menu under a button. Items are `[glyph, label, action, isDanger]`. */
+export function menuButton(label, items) {
+  return iconButton('dots', label, (anchor) => {
+    const box = h('div', { class: 'popup', role: 'menu', popover: 'auto', ontoggle: (event) => event.newState === 'closed' && box.remove() },
+      items.filter(Boolean).map(([name, text, action, isDanger]) => button([glyph(name), text], () => {
+        box.hidePopover();
+        return action();
+      }, { role: 'menuitem', class: isDanger ? 'danger' : '' })));
+    document.body.append(box);
+    box.showPopover();
+    const { right, bottom } = anchor.getBoundingClientRect();
+    box.style.left = `${Math.max(8, right - box.offsetWidth)}px`;
+    box.style.top = `${Math.min(innerHeight - box.offsetHeight - 8, bottom + 4)}px`;
+    box.querySelector('button').focus();
+  });
+}
+
+/** A few choices side by side. */
+export const choices = (id, options, value, action) => h('div', { class: 'choices', role: 'group' }, options.map(([key, label]) =>
+  button(label, () => key !== value && action(key), { id: `${id}-${key}`, 'aria-pressed': String(key === value) })));
 
 export const select = (options, value, action, props = {}) =>
   h('select', { ...props, value, onchange: (event) => action && perform(event.target, () => action(event.target.value)) },
@@ -94,9 +129,12 @@ export function toggle(label, checked, action, hint) {
       }
     });
   } });
-  const row = h('label', { class: 'toggle' }, input, h('span', {}, label, hint && h('small', {}, hint)));
+  const row = h('label', { class: 'toggle' }, h('span', {}, label, hint && h('small', {}, hint)), input);
   return { row, input };
 }
+
+/** A line in a card of settings: what it is on the left and its control on the right. */
+export const setting = (label, hint, control) => h('label', { class: 'setting' }, h('span', {}, label, hint && h('small', {}, hint)), control);
 
 export const labeled = (label, control, hint) => h('label', { class: 'labeled' }, h('span', {}, label), control, hint && h('small', {}, hint));
 
@@ -133,18 +171,25 @@ export function valueInput(kind, value = '', props = {}) {
       }
     },
   });
-  const show = h('button', { type: 'button', class: 'quiet', onclick: () => {
-    show.textContent = input.classList.toggle('masked') ? 'Show' : 'Hide';
-  } }, 'Show');
+  const setMasked = (isMasked) => {
+    input.classList.toggle('masked', isMasked);
+    show.replaceChildren(glyph(isMasked ? 'show' : 'hide'));
+    show.title = isMasked ? 'Show' : 'Hide';
+    show.setAttribute('aria-label', show.title);
+  };
+  const show = h('button', { type: 'button', class: 'bare', onclick: () => setMasked(!input.classList.contains('masked')) });
   const setKind = (kind) => {
-    input.classList.toggle('masked', kind !== 'text');
-    show.textContent = 'Show';
+    setMasked(kind !== 'text');
     show.hidden = kind === 'text';
-    if (!props.placeholder) input.placeholder = kind === 'totp' ? 'Setup key or otpauth:// link' : 'Value';
+    if (!props.placeholder) input.placeholder = kind === 'otp' ? 'Setup key or otpauth:// link' : 'Value';
+  };
+  const set = (value) => {
+    input.value = value;
+    fit();
   };
   setKind(kind);
   fit();
-  return { input, show, setKind };
+  return { input, show, setKind, set };
 }
 
 export function dialog(title, body, label, action, { danger = false, wide = false } = {}) {
@@ -184,9 +229,9 @@ export const ask = (title, text, label, action) => dialog(title, h('p', {}, text
 
 // Things that survive a redraw
 
-const unfolded = new Set();
-export function fold(id, title, ...children) {
-  return h('details', { open: unfolded.has(id), ontoggle: (event) => (event.target.open ? unfolded.add(id) : unfolded.delete(id)) },
+const folds = new Map();
+export function fold(id, title, children, isOpen = false) {
+  return h('details', { open: folds.get(id) ?? isOpen, ontoggle: (event) => event.target.open !== (folds.get(id) ?? isOpen) && folds.set(id, event.target.open) },
     h('summary', {}, title), children);
 }
 
@@ -219,16 +264,18 @@ export function icon({ symbol, color, image } = {}, name = '', size = 'small') {
   return node;
 }
 
+/** The file as a `data:` URL. */
+export const readFile = (file) => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result);
+  reader.onerror = () => reject('Couldn’t read that file.');
+  reader.readAsDataURL(file);
+});
+
 /** Turns any picture into a small square PNG. */
 async function shrink(file) {
-  const url = await new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject('Couldn’t read that file.');
-    reader.readAsDataURL(file);
-  });
   const picture = new Image();
-  picture.src = url;
+  picture.src = await readFile(file);
   await picture.decode().catch(() => Promise.reject('That file isn’t a picture.'));
   const canvas = h('canvas', { width: 96, height: 96 });
   const side = Math.min(picture.naturalWidth, picture.naturalHeight) || 96;
@@ -244,6 +291,10 @@ export function iconPicker(start, nameOf) {
   let chosen = { ...start };
   const preview = h('div', { class: 'preview' });
   const update = () => preview.replaceChildren(icon(chosen, nameOf(), 'large'));
+  const setColor = (color) => {
+    chosen = { ...chosen, color };
+    update();
+  };
   const symbol = h('input', { class: 'symbol', maxLength: 12, placeholder: 'Emoji', 'aria-label': 'Emoji or letter', value: start.symbol ?? '', oninput: () => {
     chosen = { ...chosen, symbol: symbol.value.trim(), image: undefined };
     update();
@@ -267,7 +318,7 @@ export function iconPicker(start, nameOf) {
   update();
   return {
     row: h('div', { class: 'icon-picker' }, preview, symbol, colors, h('button', { type: 'button', class: 'quiet', onclick: () => file.click() }, 'Picture…'), file),
-    update,
+    preview, update, setColor,
     get value() { return chosen; },
   };
 }

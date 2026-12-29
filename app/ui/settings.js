@@ -1,47 +1,137 @@
-import { button, call, dialog, h, labeled, newPassword, passwordInput, say, select, toggle } from './dom.js';
+import { above, accessEditor, PRESETS } from './access.js';
+import { button, call, choices, dialog, h, iconButton, newPassword, passwordInput, say, select, setting, toggle } from './dom.js';
+import { glyph } from './glyphs.js';
 
-export function settingsPage(view) {
-  const { settings, platform } = view;
-  const save = (changes) => call('set_settings', { settings: { ...settings, ...changes } });
-  const number = (value, action, props) => h('input', { type: 'number', min: 1, value: value ?? '', ...props, onchange: async (event) => {
+const MINUTES = { 5: '5 minutes', 15: '15 minutes', 60: '1 hour', 480: '8 hours' };
+
+/** Everything about safety at once. Each one only touches the settings it names. */
+const LEVELS = {
+  none: {
+    name: 'No safeguards', glyph: 'open', hint: 'Agents do anything without asking, even read the values. The vault is still encrypted.',
+    settings: { access: PRESETS.all, confirm: false, lockMinutes: null },
+  },
+  balanced: {
+    name: 'Balanced', glyph: 'shield', hint: 'You approve what agents use, once or for good. They never see the values.',
+    settings: { access: PRESETS.ask, confirm: false, lockMinutes: null },
+  },
+  maximum: {
+    name: 'Maximum', glyph: 'lock', hint: 'It’s also locked when nobody uses it, and only you can approve, with Touch ID or the main password.',
+    settings: { access: { ...PRESETS.ask, elsewhere: 'never' }, confirm: true, lockMinutes: 15 },
+  },
+};
+
+const levelOf = (settings) => Object.keys(LEVELS).find((key) => {
+  const { access, confirm, lockMinutes } = LEVELS[key].settings;
+  const now = above(settings);
+  return Object.keys(access).every((name) => access[name] === now[name]) && confirm === settings.confirm && lockMinutes === settings.lockMinutes;
+});
+
+const TABS = [['security', 'Security'], ['agents', 'Agents'], ['notices', 'Notifications'], ['data', 'Data']];
+let tab = 'security';
+
+export function settingsPage(view, redraw, go) {
+  return [
+    h('header', { class: 'title' }, h('div', {}, h('h1', {}, 'Settings'))),
+    choices('settings', TABS, tab, (next) => {
+      tab = next;
+      redraw();
+    }),
+    tabs[tab](view, go),
+  ];
+}
+
+const saver = ({ settings }) => (changes) => call('set_settings', { settings: { ...settings, ...changes } });
+
+/** A number that can be empty, which means no limit. `fallback` is used instead if it can't. */
+function number(value, action, { fallback = null, ...props } = {}) {
+  return h('input', { type: 'number', min: 1, value: value ?? '', placeholder: 'No limit', ...props, onchange: async ({ target }) => {
     try {
-      await action(event.target.value ? Math.max(1, Math.round(event.target.valueAsNumber)) : null);
+      await action(target.value ? Math.max(1, Math.round(target.valueAsNumber)) : fallback);
     } catch (error) {
-      event.target.value = value ?? '';
+      target.value = value ?? '';
       if (error !== 'cancelled') say(error);
     }
   } });
-  const activity = (changes) => save({ activity: { ...settings.activity, ...changes } });
-  const system = platform === 'macos' ? 'System Settings › Notifications' : 'your system’s settings';
-
-  return [
-    h('header', { class: 'title' }, h('div', {}, h('h1', {}, 'Settings'))),
-    h('section', {}, h('h2', {}, 'When an agent needs you'),
-      view.notificationsBlocked && settings.alert !== 'quiet' && h('p', { class: 'banner' }, `Notifications are off, so requests open a small window in the corner instead. Turn them on in ${system}.`),
-      labeled('Tell me with', select([['notification', 'A notification'], ['window', 'A notification and a small window'], ['quiet', 'Only the icon']], settings.alert, (alert) => save({ alert })),
-        'Nothing takes the keyboard or appears under your pointer.'),
-      toggle('Play a sound', settings.sound, (sound) => save({ sound })).row,
-      labeled('Refuse by itself after (minutes)', number(settings.requestMinutes, (requestMinutes) => save({ requestMinutes: requestMinutes ?? 15 }), { max: 1440 }))),
-    h('section', {}, h('h2', {}, 'Security'),
-      toggle(platform === 'macos' ? 'Ask for Touch ID or the Mac’s password' : 'Ask for the main password', settings.confirm, (confirm) => save({ confirm }), 'Before you approve something, see a value or change what agents can do. Agents with free access aren’t interrupted.').row,
-      toggle('Unlock by itself when the app starts', view.remembers, (on) => call('set_remembers', { on }), 'Keeps the key in this computer’s keychain, so agents keep working after a restart.').row,
-      toggle('Open at login', view.opensAtLogin, (on) => call('set_opens_at_login', { on })).row,
-      h('div', { class: 'row' }, button('Change the main password…', changeMain))),
-    h('section', {}, h('h2', {}, 'Connect your agents'),
-      view.connections.map(({ id, name, command }) => h('div', { class: 'connection' }, h('div', {}, h('strong', {}, name), h('code', { class: 'long' }, command)),
-        button('Copy', () => call('copy_text', { text: command }), { class: 'quiet' }), id !== 'other' && button('Connect', async () => say(await call('connect_agent', { agent: id }))))),
-      h('div', { class: 'row' }, button('Add akv to the terminal', async () => say(await call('install_tool'))))),
-    h('section', {}, h('h2', {}, 'Folders with vaults'),
-      view.folders.map((folder) => h('div', { class: 'field' }, h('span', { class: 'shown' }, folder), button('Remove', () => call('remove_folder', { folder }), { class: 'quiet' }))),
-      h('div', { class: 'row' }, button('Add a folder…', async () => {
-        const folder = await call('pick_folder');
-        if (folder) await call('add_folder', { folder });
-      })), h('p', { class: 'hint' }, 'Removing a folder doesn’t delete its files.')),
-    h('section', {}, h('h2', {}, 'Activity'),
-      labeled('Keep at most (records)', number(settings.activity.records, (records) => activity({ records }), { placeholder: 'No limit' })),
-      labeled('Keep for (days)', number(settings.activity.days, (days) => activity({ days }), { placeholder: 'No limit' }), 'Leave either one empty for no limit.')),
-  ];
 }
+
+const seconds = (value, never, action) => {
+  const options = [10, 30, 60, 300].map((count) => [String(count), count < 60 ? `${count} seconds` : count === 60 ? '1 minute' : `${count / 60} minutes`]);
+  if (value && !options.some(([key]) => key === String(value))) options.unshift([String(value), `${value} seconds`]);
+  return select([...options, ['0', never]], String(value), (next) => action(Number(next)));
+};
+
+const tabs = {
+  security(view) {
+    const { settings, platform } = view;
+    const save = saver(view);
+    const current = levelOf(settings);
+    const locks = Object.entries(MINUTES);
+    if (settings.lockMinutes && !MINUTES[settings.lockMinutes]) locks.unshift([String(settings.lockMinutes), `${settings.lockMinutes} minutes`]);
+    return [
+      h('div', { class: 'levels', role: 'group', 'aria-label': 'Security level' }, Object.entries(LEVELS).map(([key, { name, glyph: drawing, hint, settings: changes }]) =>
+        button([glyph(drawing), h('strong', {}, name), h('small', {}, hint)], () => key !== current && save(changes), { id: `level-${key}`, class: 'level', 'aria-pressed': String(key === current) }))),
+      h('p', { class: 'hint' }, `${current ? 'Changing something below makes your own mix.' : 'You have your own mix.'} A vault, an entry or an agent can still have its own rules.`),
+      h('div', { class: 'card' },
+        toggle(platform === 'macos' ? 'Ask for Touch ID or the Mac’s password' : 'Ask for the main password', settings.confirm, (confirm) => save({ confirm }), 'Before you approve something, see a value or change what agents can do. Agents with free access aren’t interrupted.').row,
+        setting('Lock when nobody uses it', 'Agents have to wait for you to unlock it again.', select([['', 'Never'], ...locks], String(settings.lockMinutes ?? ''), (minutes) => save({ lockMinutes: minutes ? Number(minutes) : null }))),
+        toggle('Unlock by itself when the app starts', view.remembers, (on) => call('set_remembers', { on }), 'Keeps the key in this computer’s keychain, so agents keep working after a restart.').row,
+        toggle('Open at login', view.opensAtLogin, (on) => call('set_opens_at_login', { on })).row),
+      h('div', { class: 'card' },
+        setting('Hide a value again after', null, seconds(settings.showSeconds, 'Leave it', (showSeconds) => save({ showSeconds }))),
+        setting('Clear the clipboard after', null, seconds(settings.clipboardSeconds, 'Never', (clipboardSeconds) => save({ clipboardSeconds }))),
+        setting('Main password', 'Opens the app and the vaults linked to it.', button('Change…', changeMain))),
+    ];
+  },
+
+  agents(view) {
+    const { settings } = view;
+    const save = saver(view);
+    return [
+      h('section', {}, h('h2', {}, 'What agents can do'), h('p', { class: 'hint' }, 'For every vault and entry that doesn’t say otherwise.'),
+        accessEditor('everything', settings, above({}), null, view.agents, (access, agents) => save({ access, agents }))),
+      h('section', {}, h('h2', {}, 'Connect your agents'),
+        h('div', { class: 'card' }, view.connections.map(({ id, name, command }) => h('div', { class: 'setting' }, h('span', {}, name, h('code', {}, command)),
+          iconButton('copy', `Copy the command for ${name}`, () => call('copy_text', { text: command })), id !== 'other' && button('Connect', async () => say(await call('connect_agent', { agent: id }))))),
+          setting('akv in the terminal', 'For scripts, and for agents without MCP.', button('Install', async () => say(await call('install_tool')))))),
+    ];
+  },
+
+  notices(view) {
+    const { settings, platform } = view;
+    const save = saver(view);
+    const system = platform === 'macos' ? 'System Settings › Notifications' : 'your system’s settings';
+    return [
+      view.notificationsBlocked && settings.alert !== 'quiet' && h('p', { class: 'banner' }, `Notifications are off, so requests open a small window in the corner instead. Turn them on in ${system}.`),
+      h('div', { class: 'card' },
+        setting('When an agent needs you', 'Nothing takes the keyboard or appears under your pointer.', select([['notification', 'A notification'], ['window', 'A notification and a small window'], ['quiet', 'Only the icon']], settings.alert, (alert) => save({ alert }))),
+        toggle('Play a sound', settings.sound, (sound) => save({ sound })).row,
+        setting('Refuse by itself after', 'In minutes. The agent is told you didn’t answer.', number(settings.requestMinutes, (requestMinutes) => save({ requestMinutes }), { fallback: 15, max: 1440 }))),
+      h('div', { class: 'card' },
+        setting('Warn before something expires', 'In days.', number(settings.expiryDays, (expiryDays) => save({ expiryDays }), { fallback: 7, max: 365 })),
+        setting('Check that everything still works', 'With a harmless request to each service. You hear about it only when something stops working.',
+          select([['', 'Only when asked'], ['1', 'Every day'], ['7', 'Every week'], ['30', 'Every month']], String(settings.testDays ?? ''), (days) => save({ testDays: days ? Number(days) : null })))),
+    ];
+  },
+
+  data(view, go) {
+    const { settings } = view;
+    const activity = (changes) => saver(view)({ activity: { ...settings.activity, ...changes } });
+    return [
+      h('section', {}, h('h2', {}, 'Folders with vaults'),
+        h('div', { class: 'card' }, view.folders.map((folder) => h('div', { class: 'setting' }, h('span', {}, h('code', {}, folder)), button('Remove', () => call('remove_folder', { folder }), { class: 'quiet' }))),
+          setting('Another folder', 'Every .akv file in it appears in the list. Removing a folder doesn’t delete its files.', button('Add…', async () => {
+            const folder = await call('pick_folder');
+            if (folder) await call('add_folder', { folder });
+          })))),
+      h('section', {}, h('h2', {}, 'Activity'),
+        h('div', { class: 'card' },
+          setting('Keep at most', 'In records. Leave it empty for no limit.', number(settings.activity.records, (records) => activity({ records }))),
+          setting('Keep for', 'In days. Leave it empty for no limit.', number(settings.activity.days, (days) => activity({ days }))))),
+      h('section', {}, h('h2', {}, 'Credentials in plain text'),
+        h('div', { class: 'card' }, setting('Find the ones on this computer', 'In .env files, shell profiles and the settings of common tools.', button([glyph('scan'), 'Find…'], () => go({ name: 'find' }))))),
+    ];
+  },
+};
 
 function changeMain() {
   const current = passwordInput('Current main password', { autofocus: true });

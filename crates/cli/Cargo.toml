@@ -1,6 +1,6 @@
 [package]
 name = "akv"
-description = "Use keys from Agent Key Vault without seeing them"
+description = "Use credentials from Agent Key Vault without seeing them"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
