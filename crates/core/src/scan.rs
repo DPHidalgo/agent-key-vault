@@ -180,7 +180,8 @@ fn is_interesting(path: &Path) -> bool {
 }
 
 fn short(path: &Path, home: &Path) -> String {
-    path.strip_prefix(home).map_or_else(|_| path.display().to_string(), |rest| format!("~/{}", rest.display()))
+    path.strip_prefix(home)
+        .map_or_else(|_| path.display().to_string(), |rest| format!("~/{}", rest.display().to_string().replace(std::path::MAIN_SEPARATOR, "/")))
 }
 
 struct Pair {
@@ -482,7 +483,10 @@ mod tests {
         write(".aws/credentials", "[default]\naws_access_key_id = AKIAIOSFODNN7REALKEY\naws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYREALKEY00\n");
         write(".netrc", "machine api.heroku.com login me@shop.dev password 12345678-90ab-cdef");
         write(".private_keys/AuthKey_2X9R4HXF34.p8", "-----BEGIN PRIVATE KEY-----\nMIGTAgEAMBMG\n-----END PRIVATE KEY-----\n");
-        write("Downloads/.env", "OPENAI_API_KEY=sk-proj-notHereEither1234567890");
+        // macOS asks the person before a program can read it.
+        if cfg!(target_os = "macos") {
+            write("Downloads/.env", "OPENAI_API_KEY=sk-proj-notHereEither1234567890");
+        }
 
         let environment = [("GITHUB_TOKEN".to_string(), "ghp_0123456789abcdefghijABCDEFGHIJ012345".to_string()), ("HOME".into(), "/Users/me".into())];
         let looked = look(&[], home, environment.into_iter());
