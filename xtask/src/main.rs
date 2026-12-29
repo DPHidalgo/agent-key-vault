@@ -6,6 +6,8 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
+    thread::sleep,
+    time::Duration,
 };
 
 const DISTRIBUTION: &str = "Developer ID Application";
@@ -109,8 +111,17 @@ fn install() -> Result {
     }
     // Any certificate lets macOS know it's the same app after an update, so it doesn't ask again for the key it remembers.
     build(&["--bundles".into(), "app".into()], &[DISTRIBUTION, "Apple Development"])?;
-    let _ = Command::new("osascript").args(["-e", "quit app id \"com.dphidalgo.agent-key-vault\""]).output();
     let app = "/Applications/Agent Key Vault.app";
+    let _ = Command::new("osascript").args(["-e", "quit app id \"com.dphidalgo.agent-key-vault\""]).output();
+    // macOS doesn't open an app that is still closing.
+    let program = format!("{app}/Contents/MacOS/agent-key-vault");
+    let is_open = || Command::new("pgrep").args(["-f", &program]).output().is_ok_and(|o| o.status.success());
+    for _ in 0..50 {
+        if !is_open() {
+            break;
+        }
+        sleep(Duration::from_millis(200));
+    }
     if Path::new(app).exists() {
         fs::remove_dir_all(app).map_err(|e| e.to_string())?;
     }
