@@ -1,4 +1,4 @@
-# A tag like v1.2.3 makes a draft release with the installers for Windows and Linux. The ones for macOS come from a Mac,
+# A tag like v1.2.3 makes a draft release with the installers for Windows and Linux. The one for macOS comes from a Mac,
 # as the README explains. Run by hand, it only builds and tries them.
 name: Release
 

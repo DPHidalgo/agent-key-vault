@@ -17,7 +17,7 @@ Get it from [Releases](https://github.com/DPHidalgo/agent-key-vault/releases/lat
 
 | | |
 | --- | --- |
-| **macOS 14 or later** | `aarch64.dmg` for Apple chips, `x64.dmg` for Intel. Drag it to Applications. |
+| **macOS 14 or later** | `aarch64.dmg`, for Macs with an Apple chip. Drag it to Applications. |
 | **Windows** | `x64-setup.exe` |
 | **Linux** | `.deb`, `.rpm` or `.AppImage`, for 64-bit Intel and AMD |
 
@@ -146,6 +146,6 @@ cargo xtask test        # Those, and the real app on a throwaway vault
 
 `crates/core` has the vaults, the rules and everything that touches a key. `crates/cli` is `akv`. `app` is the window, built with [Tauri](https://tauri.app), and its interface is plain JavaScript with no dependencies. The known services are in `crates/core/src/services.rs`, one line each, if you want to add yours.
 
-To release, push a tag such as `v1.2.3`. GitHub makes a draft with the installers for Windows and Linux. On a Mac, add the other two with `cargo xtask build --bundles dmg --target aarch64-apple-darwin`, the same for `x86_64-apple-darwin`, and `gh release upload`. The programs don't have the folders of your computer in them, and they're only signed with your name if you have a Developer ID certificate.
+To release, push a tag such as `v1.2.3`. GitHub makes a draft with the installers for Windows and Linux. On a Mac with an Apple chip, add the other one with `cargo xtask build --bundles dmg` and `gh release upload`. The programs don't have the folders of your computer in them, and they're only signed with your name if you have a Developer ID certificate.
 
 [MIT](LICENSE)
