@@ -69,6 +69,14 @@ fn key(agent: &str, entry: &str) -> String {
 }
 
 impl State {
+    /// What the person has allowed this agent again and again, and still asks. They may have changed it by hand since.
+    fn asks(&self, agent: &str, entry: &str) -> Vec<Capability> {
+        let allowed = self.notes().and_then(|n| n.allowed.get(&key(agent, entry)));
+        let (Some(allowed), Some((vault, entry))) = (allowed, self.entry(entry)) else { return vec![] };
+        let contents = &vault.open.as_ref().expect("it has entries").contents;
+        allowed.capabilities.iter().copied().filter(|c| self.decide(contents, entry, agent, *c) == Decision::Ask).collect()
+    }
+
     pub(super) fn allowed(&self, agent: &str, entry: &str) -> u32 {
         self.notes().and_then(|n| n.allowed.get(&key(agent, entry))).map_or(0, |a| a.count)
     }
@@ -99,8 +107,9 @@ impl State {
         let ids: BTreeSet<_> = self.entries().map(|(_, e)| e.id.clone()).collect();
         let Some(notes) = self.notes() else { return };
         let new: Vec<_> = ids.iter().filter(|id| !notes.since.contains_key(*id)).cloned().collect();
-        // An entry in a vault that's locked just now isn't gone.
-        let is_whole = self.vaults.iter().all(|v| v.open.is_some());
+        // An entry in a vault that's locked, or on a disk that's off, isn't gone.
+        let is_open = |id: &String| self.vaults.iter().any(|v| v.file.id == *id && v.open.is_some());
+        let is_whole = self.vaults.iter().all(|v| v.open.is_some()) && self.keyring.iter().flat_map(|k| k.contents.vaults.keys()).all(is_open);
         let has_gone = is_whole && notes.since.keys().any(|id| !ids.contains(id));
         if new.is_empty() && !has_gone {
             return;
@@ -139,9 +148,7 @@ impl Hub {
         for (key, allowed) in notes.allowed.iter().filter(|(_, a)| a.count >= ENOUGH) {
             let Some((agent, entry)) = key.rsplit_once('/') else { continue };
             let Some((vault, e)) = state.entry(entry) else { continue };
-            let Ok(contents) = state.contents(&vault.file.id) else { continue };
-            // The person may have changed the permission by hand since.
-            let asks: Vec<_> = allowed.capabilities.iter().copied().filter(|c| state.decide(contents, e, agent, *c) == Decision::Ask).collect();
+            let asks = state.asks(agent, entry);
             let id = format!("allow:{key}");
             if !asks.is_empty() && was_dismissed(&id) == 0 {
                 let (agent, vault, name) = (agent.to_string(), vault.file.id.clone(), e.name.clone());
@@ -187,10 +194,13 @@ impl Hub {
     pub fn always_allow(&self, agent: &str, vault: &str, entry: &str) -> Result<()> {
         let mut state = self.lock_state();
         state.needs_confirmation()?;
-        let allowed = state.notes().and_then(|n| n.allowed.get(&key(agent, entry)).cloned()).unwrap_or_default();
+        let asks = state.asks(agent, entry);
+        if asks.is_empty() {
+            bail!("It doesn't ask for anything there any more.");
+        }
         state.vault(vault)?.change(&self.backups(), |contents| {
             let mut changed = contents.entries.iter().find(|e| e.id == entry).cloned().ok_or_else(|| Error("The entry was deleted.".into()))?;
-            changed.agents.entry(agent.into()).or_default().extend(allowed.capabilities.iter().map(|c| (*c, Decision::Always)));
+            changed.agents.entry(agent.into()).or_default().extend(asks.iter().map(|c| (*c, Decision::Always)));
             contents.put(changed)
         })?;
         state.forget_allowed(agent, Some(entry));
