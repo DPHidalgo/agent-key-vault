@@ -486,6 +486,11 @@ impl Contents {
                 if !newer(mine.changed, theirs.changed, &text(&mine), &text(&theirs)) {
                     std::mem::swap(&mut mine, &mut theirs);
                 }
+                // Checking an entry doesn't change it, so the last check counts wherever it was.
+                let time = |e: &Entry| e.tested.as_ref().map_or(0, |t| t.time);
+                if time(&theirs) > time(&mine) && theirs.test == mine.test && theirs.fields == mine.fields {
+                    mine.tested = theirs.tested.clone();
+                }
                 for version in &theirs.previous {
                     mine.remember(version.time, &version.fields);
                 }
@@ -534,6 +539,32 @@ mod tests {
         assert_eq!(saved.previous.len(), VERSIONS_KEPT);
         assert_eq!(saved.previous[0].fields[0].value, "11");
         assert!(vault.put(entry("a", "same name")).is_err());
+    }
+
+    #[test]
+    fn a_check_doesnt_undo_a_change() {
+        let mut one = Contents::new("Test");
+        one.put(entry("A", "old")).unwrap();
+        let mut two = one.clone();
+        let mut changed = one.entries[0].clone();
+        changed.set("KEY", "new", FieldKind::Secret, 0);
+        one.put(changed).unwrap();
+        // The other one hasn't heard about the new key yet, and checks the old one a little later.
+        let tested = |time| Some(Tested { time, verdict: Verdict::Works, detail: String::new() });
+        two.entries[0].tested = tested(now() + 5000);
+        let mut merged = one.clone();
+        merged.merge(two.clone());
+        two.merge(one);
+        assert_eq!(merged, two);
+        assert_eq!((merged.entries[0].fields[0].value.as_str(), &merged.entries[0].tested), ("new", &None));
+
+        // With the same values, the last check counts.
+        let mut three = two.clone();
+        (two.entries[0].tested, three.entries[0].tested) = (tested(1), tested(2));
+        let before = two.clone();
+        two.merge(three.clone());
+        three.merge(before);
+        assert_eq!((&two, &two.entries[0].tested), (&three, &tested(2)));
     }
 
     #[test]

@@ -1148,7 +1148,6 @@ impl Hub {
         state.vault(vault)?.change(&self.backups(), |contents| {
             if let Some(entry) = contents.entries.iter_mut().find(|e| e.id == id) {
                 entry.tested = Some(result.clone());
-                entry.changed = now().max(entry.changed + 1);
             }
             Ok(())
         })?;
