@@ -3,8 +3,8 @@
   const { invoke } = window.__TAURI__.core;
   const log = (text) => invoke('test_log', { text });
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const until = async (what, find) => {
-    for (let turn = 0; turn < 200; turn += 1) {
+  const until = async (what, find, seconds = 10) => {
+    for (let turn = 0; turn < seconds * 20; turn += 1) {
       const found = find();
       if (found) return found;
       await pause(50);
@@ -267,7 +267,8 @@
     // The brake
     await invoke('set_settings', { settings: { ...settings, brake: 10 } });
     await log('TOO MUCH');
-    (await until('the brake', () => document.querySelector('#go-requests'))).click();
+    // On Windows, each of the requests before that can take more than a second.
+    (await until('the brake', () => document.querySelector('#go-requests'), 60)).click();
     card = await until('its card', () => document.querySelector('article'));
     expect(card.innerText.includes('is stopped') && card.innerText.includes('Echo'), 'It says why');
     await until('the buttons', () => getComputedStyle(buttons(card).find((item) => item.textContent === 'Let it go on')).pointerEvents !== 'none');
