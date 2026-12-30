@@ -11,8 +11,6 @@ use crate::{
     scan,
 };
 
-const DAY: u64 = 24 * 60 * MINUTE;
-
 /// Replaced values that the service may still accept. The vault forgets an entry's earlier versions after a while, so
 /// they're also here, encrypted with the vault's own key.
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -103,8 +101,9 @@ impl Hub {
         let entry = self.entry(vault, id)?;
         let mut new = entry.clone();
         for field in fields.iter().filter(|f| !f.value.trim().is_empty()) {
-            let kind = entry.field(&field.name)?.kind;
-            new.set(&field.name, field.value.trim(), kind, 0);
+            let mut next = Field::new(&field.name, field.value.trim(), entry.field(&field.name)?.kind);
+            next.file = field.file.clone();
+            new.set_field(&next);
         }
         if new.fields == entry.fields {
             bail!("Those are the values it already has.");
@@ -154,9 +153,7 @@ impl Hub {
             let mut state = self.lock_state();
             state.keyring()?;
             let Some((vault, entry)) = state.entry(id) else { bail!("That entry isn't here any more.") };
-            let secret =
-                |f: Field| Secret { vault: vault.file.id.clone(), entry: id.into(), field: f.name.clone(), value: f.value.clone().into(), is_old: true };
-            state.old_fields(entry).into_iter().map(secret).collect()
+            state.old_fields(entry).iter().filter_map(|f| Secret::of(&vault.file.id, id, f, true)).collect()
         };
         let ours = self.ours();
         let search = Search { paths: &[], home: &self.user, since: 0, conversations: false, gently: false, ours: &ours };

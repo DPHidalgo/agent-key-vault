@@ -2,7 +2,7 @@
 
 import { CAPABILITIES, PRESETS } from './access.js';
 import { lineEditor, hostsBox, readHosts } from './editor.js';
-import { agentName, button, call, doubt, h, icon, labeled, nameOf, numberButtons, passwordInput, plural, say, select, toggle, valueInput, whyNumber } from './dom.js';
+import { agentName, button, call, doubt, filler, h, icon, labeled, nameOf, numberButtons, passwordInput, plural, say, select, toggle, whyNumber } from './dom.js';
 import { glyph } from './glyphs.js';
 import { unlockForm } from './vault.js';
 
@@ -70,6 +70,14 @@ function allAtOnce(requests) {
     h('menu', {}, lasts, button('Refuse all', () => answerAll({ allow: false })), button(`Allow all ${requests.length}`, () => answerAll({ allow: true, lasts: lasts.value }), { class: 'primary' })));
 }
 
+/** Why the person hears about each one of these, if they do. */
+export function whyOnce({ isOnce, used, trust, agent }) {
+  if (!isOnce) return null;
+  if (used !== null) return `It’s been used ${plural(used, 'time')} in 24 hours. That’s all you allow, so each one asks.`;
+  if (trust === 'guess' || trust === 'doubtful') return `${nameOf(agent)} can’t show its number here, so each one asks.`;
+  return 'A rule of this entry asks about each one of these.';
+}
+
 const cards = {
   unlock(request, view) {
     const vault = view.vaults.find(({ id }) => id === request.vault);
@@ -85,7 +93,8 @@ const cards = {
     const { entryName, vaultName, newHost, capabilities } = request;
     const message = messageBox();
     const scope = select([['entry', `Only ${entryName}`], ['vault', `Everything in ${vaultName}`]], 'entry', null, { hidden: true, 'aria-label': 'For what' });
-    const lasts = select(LASTS, 'once', null, { 'aria-label': 'For how long', onchange: () => (scope.hidden = lasts.value === 'once') });
+    const why = whyOnce(request);
+    const lasts = select(LASTS, 'once', null, { hidden: Boolean(why), 'aria-label': 'For how long', onchange: () => (scope.hidden = lasts.value === 'once') });
     // Something that doesn't exist yet can only be approved once, or together with the rest of the vault.
     if (!request.entry) scope.replaceChildren(h('option', { value: 'vault' }, `Everything in ${vaultName}`));
     return [
@@ -95,9 +104,10 @@ const cards = {
       request.directory && h('p', { class: 'path' }, request.directory),
       newHost && h('p', { class: 'banner' }, h('strong', {}, newHost), ' isn’t on the list of this entry. Refuse if you don’t recognize it.'),
       capabilities.map((key) => h('p', { class: 'hint' }, `${CAPABILITIES[key][0]}: ${CAPABILITIES[key][1]}`)),
+      why && h('p', { class: 'hint' }, why),
       request.allowed > 1 && !newHost && h('p', { class: 'hint' }, `You’ve already allowed it ${request.allowed} times.`),
       message,
-      h('menu', {}, lasts, scope, refuse(request, message), button('Allow', () => call('answer', {
+      h('menu', {}, lasts, scope, refuse(request, message), button(why ? 'Allow once' : 'Allow', () => call('answer', {
         request: request.id,
         answer: { allow: true, lasts: lasts.value, whole_vault: lasts.value !== 'once' && scope.value === 'vault', message: message.value },
       }), { class: 'primary' })),
@@ -134,8 +144,9 @@ const cards = {
     if (!vaults.length) return [title, h('p', { class: 'banner' }, 'Unlock or create a vault first. This will wait.'), h('menu', {}, button('Open Agent Key Vault', () => call('show_main')), refuse(request))];
 
     const fields = wanted.fields.map(({ name, kind, hint }) => {
-      const value = valueInput(kind, '', hint ? { placeholder: hint } : {});
-      return { name, kind, value, row: h('label', { class: 'labeled' }, h('span', {}, h('code', {}, name)), h('div', { class: 'row' }, value.input, value.show)) };
+      const { nodes, read } = filler(kind, hint ? { placeholder: hint } : {});
+      // A label would press the button of a file when it's clicked.
+      return { name, read, row: h(kind === 'file' ? 'div' : 'label', { class: 'labeled' }, h('span', {}, h('code', {}, name)), h('div', { class: 'row' }, nodes, kind === 'file' && hint && h('small', {}, hint))) };
     });
     const extra = lineEditor([]);
     const target = select(vaults.map(({ id, name }) => [id, name]), vaults[0].id);
@@ -148,7 +159,7 @@ const cards = {
       event.preventDefault();
       submit.disabled = true;
       try {
-        const filled = [...fields.map(({ name, kind, value }) => ({ name, kind, value: value.input.value })), ...extra.read()];
+        const filled = [...fields.map(({ name, read }) => ({ name, ...read() })), ...extra.read()];
         await fillIn(request, target.value, existing, filled, { name: name.value, hosts: readHosts(hosts), message: message.value, agents: free.input.checked ? { [agent]: PRESETS.free } : {} });
       } catch (error) {
         if (error !== 'cancelled') say(error);
@@ -160,7 +171,7 @@ const cards = {
       fields.map(({ row }) => row), extra.node,
       h('div', {}, button([glyph('plus'), 'Line'], () => extra.add().focus(), { class: 'quiet' })),
       !existing && h('div', { class: 'row' }, labeled('Save as', name), vaults.length > 1 && labeled('Vault', target)),
-      labeled('Where web requests can send it', hosts, 'Suggested by the agent. Leave only places you recognize.'),
+      labeled('Where it can go', hosts, 'Suggested by the agent. Leave only places you recognize.'),
       free.row, message, h('menu', {}, refuse(request, message), submit));
   },
 };

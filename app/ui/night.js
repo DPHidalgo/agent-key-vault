@@ -29,7 +29,7 @@ function start({ settings, vaults }) {
   const which = select([['all', 'All of them'], ['some', 'Only these']], entries ? 'some' : 'all', null, { onchange: () => (list.hidden = which.value === 'all') });
   const silence = toggle('Do not disturb', quiet, null, 'Requests that still need you wait in silence.');
   dialog('Night mode', [
-    h('p', { class: 'hint' }, 'Agents work without asking you. Seeing a key, sending it somewhere new and whatever you’ve set to Never stay as they are.'),
+    h('p', { class: 'hint' }, 'Agents work without asking you. Seeing a key, deleting things, sending it somewhere new and whatever you’ve set to Never stay as they are.'),
     h('div', { class: 'card' }, setting(['Until', about], null, time), setting('At most', 'Uses in total.', limit), silence.row, setting('Entries', null, which)), list,
     h('p', { class: 'hint' }, 'The computer has to stay awake.'),
   ], 'Good night', async () => {

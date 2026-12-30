@@ -232,6 +232,37 @@ export function valueInput(kind, value = '', props = {}) {
   return { input, show, setKind, set };
 }
 
+const LARGEST_FILE = 512 * 1024;
+
+/** A button that takes a file, such as a certificate. `read()` gives its name and what's inside, in base64. */
+export function fileInput({ file = '', value = '', certificate } = {}, onchange) {
+  let chosen = { file, value, certificate };
+  const label = h('span', { class: 'file-name' });
+  const picker = h('input', { type: 'file', hidden: true, onchange: () => picker.files[0] && take(picker.files[0]).catch(say) });
+  const draw = () => (label.textContent = chosen.file || (chosen.value ? 'A file' : ''));
+  const take = async (from) => {
+    if (from.size > LARGEST_FILE) throw `${from.name} is larger than ${LARGEST_FILE / 1024} KB.`;
+    const contents = (await readFile(from)).split(',')[1];
+    if (!contents) throw `${from.name} is empty.`;
+    // The certificate it had stays until the app reads the new one, to know if the expiry date was the old one's.
+    chosen = { ...chosen, file: from.name, value: contents };
+    draw();
+    onchange?.(chosen);
+  };
+  draw();
+  return { input: h('div', { class: 'file-box' }, h('button', { type: 'button', onclick: () => picker.click() }, 'Choose file…'), label, picker), take, read: () => chosen };
+}
+
+/** The box where a person fills in a line of that kind. */
+export function filler(kind, props) {
+  if (kind === 'file') {
+    const { input, read } = fileInput();
+    return { nodes: input, read: () => ({ kind, value: read().value, file: read().file }) };
+  }
+  const { input, show } = valueInput(kind, '', props);
+  return { nodes: [input, show], read: () => ({ kind, value: input.value }) };
+}
+
 /** Without `cancel` it only has one button, for something that's already done. */
 export function dialog(title, body, label, action, { danger = false, wide = false, cancel = 'Cancel' } = {}) {
   const problem = h('p', { class: 'problem', role: 'alert', hidden: true });

@@ -2,7 +2,7 @@
 
 use akv_core::{
     leaks::Place,
-    model::{Capability, Decision, FieldKind, Verdict},
+    model::{Capability, Decision, Exception, FieldKind, Verdict},
     now,
     proto::{FieldSummary, Outcome, Reply, Sighting, Summary},
     when,
@@ -58,16 +58,36 @@ fn summary(entry: &Summary) -> Vec<String> {
     if entry.renews {
         lines.push("gets a new token by itself".into());
     }
+    if entry.signs {
+        lines.push("signs tokens: write {{jwt}} where one goes".into());
+    }
+    let mut may = access(entry);
+    if entry.per_day != 0 {
+        may.push(format!("after {} uses in a day, it asks the user each time", entry.per_day));
+    }
+    lines.extend(may);
+    lines
+}
+
+/// What the agent may do, from the most to the least.
+fn access(entry: &Summary) -> Vec<String> {
+    let mut lines = Vec::new();
     let has_code = entry.fields.iter().any(|f| f.kind == FieldKind::Otp);
+    let has_git = !entry.ssh.is_empty() || entry.hosts.iter().any(|h| h.contains("git"));
     for (decision, title) in [(Decision::Always, "allowed"), (Decision::Ask, "asks the user"), (Decision::Never, "not allowed")] {
         let names: Vec<_> = entry
             .access
             .iter()
-            .filter(|(capability, d)| **d == decision && (**capability != Capability::Code || has_code))
+            .filter(|(capability, d)| **d == decision && (**capability != Capability::Code || has_code) && (!capability.is_git() || has_git))
             .map(|(capability, _)| match capability {
                 Capability::Fetch => "http GET",
                 Capability::Send => "http POST and others",
+                Capability::Delete => "http that deletes",
                 Capability::Elsewhere => "http to other hosts",
+                Capability::Pull => "git pull",
+                Capability::Push => "git push",
+                Capability::Login => "ssh to other computers",
+                Capability::Sign => "sign commits",
                 Capability::Run => "run",
                 Capability::Code => "code",
                 Capability::Change => "set and edit",
@@ -87,6 +107,7 @@ fn field(field: &FieldSummary) -> String {
         FieldKind::Secret => {}
         FieldKind::Text => notes.push("text".to_string()),
         FieldKind::Otp => notes.push("one-time code".to_string()),
+        FieldKind::File => notes.push(if field.file.is_empty() { "file".to_string() } else { format!("file {}", field.file) }),
     }
     if field.expires != 0 {
         let minutes = field.expires.saturating_sub(now()) / 60_000;
@@ -109,11 +130,27 @@ pub fn entry(entry: &Summary) -> String {
     part("Instructions", entry.instructions.lines().map(String::from).collect());
     part("Documentation", entry.docs.clone());
     part("What the key can access", entry.scopes.clone());
+    let rule = |e: &Exception| {
+        let methods = if e.methods.is_empty() { "Any request".into() } else { e.methods.join(", ") };
+        let what = match e.decision {
+            Decision::Always => "allowed",
+            Decision::Ask => "asks the user each time",
+            Decision::Never => "not allowed",
+        };
+        format!("{methods} to {}: {what}", e.path)
+    };
+    part("Rules for some requests, the first one that matches", entry.exceptions.iter().map(rule).collect());
+    if !entry.ssh.is_empty() {
+        part("Public key, for Git and SSH", vec![entry.ssh.clone()]);
+    }
     let name = if entry.name.contains(' ') { format!("\"{}\"", entry.name) } else { entry.name.clone() };
     let mut examples = Vec::new();
-    if let (Some(host), Some(secret)) = (entry.hosts.first(), entry.fields.iter().find(|f| f.kind == FieldKind::Secret)) {
+    if let (Some(host), Some(secret)) =
+        (entry.hosts.first(), entry.fields.iter().filter(|f| f.kind == FieldKind::Secret).max_by_key(|f| f.name.contains("ACCESS_TOKEN")))
+    {
         let scheme = if host.starts_with("localhost") { "http" } else { "https" };
-        examples.push(format!("akv http {name} GET {scheme}://{}/... -H 'Authorization: Bearer {{{{{}}}}}'", host.trim_start_matches("*."), secret.name));
+        let placeholder = if entry.signs && !entry.renews { "jwt" } else { &secret.name };
+        examples.push(format!("akv http {name} GET {scheme}://{}/... -H 'Authorization: Bearer {{{{{placeholder}}}}}'", host.trim_start_matches("*.")));
     }
     examples.push(format!("akv run -e {name} -- COMMAND"));
     if entry.fields.iter().any(|f| f.kind == FieldKind::Otp) {

@@ -1,9 +1,9 @@
 // One entry: what it is, whether it still works and what agents can do with it.
 
-import { above, accessEditor } from './access.js';
+import { above, accessEditor, presetOf } from './access.js';
 import { ask, button, call, day, fold, fromNow, h, icon, iconButton, menuButton, plural, say } from './dom.js';
 import { canChange, changeKey } from './change.js';
-import { edit } from './editor.js';
+import { DECISIONS, edit } from './editor.js';
 import { glyph, ring } from './glyphs.js';
 
 const DAY = 86_400_000;
@@ -44,7 +44,7 @@ export function entryPage(view, vault, entry, go) {
       button([glyph('edit'), 'Edit'], () => edit(view, vault, entry)),
       menuButton('More', [
         canChange(entry) && ['key', 'Change the key…', () => changeKey(vault, entry)],
-        entry.renew && ['renew', 'Get a new token now', async () => {
+        entry.renews && ['renew', 'Get a new token now', async () => {
           await call('renew_entry', target);
           say('It has a new token.');
         }],
@@ -52,13 +52,16 @@ export function entryPage(view, vault, entry, go) {
       ])),
     h('div', { class: 'chips' }, statusOf(entry, settings).map(({ tone, glyph: name, text }) => h('span', { class: `chip ${tone}` }, glyph(name), text)),
       entry.deleteExpired && entry.expires > 0 && h('span', { class: 'chip plain' }, glyph('trash'), 'Then it’s deleted'),
-      entry.renew && h('span', { class: 'chip plain' }, glyph('renew'), 'Renews itself')),
+      entry.signs && h('span', { class: 'chip plain', title: 'The app signs a token for each request, and only sends that.' }, glyph('key'), 'Its key never leaves the app'),
+      entry.renews && h('span', { class: 'chip plain' }, glyph('renew'), 'Renews itself')),
     entry.description && h('p', { class: 'description' }, entry.description),
     old && h('div', { class: 'banner row' }, h('span', {}, `The key it had until ${fromNow(old.since)} may still work.`),
       old.url && button('Revoke it…', () => call('open_link', { url: old.url })), button('It’s revoked', () => call('dismiss', { id: old.id }))),
 
     entry.fields.length ? h('div', { class: 'card' }, entry.fields.map((field) => fieldRow(view, vault, entry, field)))
       : h('p', { class: 'hint' }, 'Nothing here yet. An agent can ask you for its values, or add them with Edit.'),
+
+    entry.publicKey && publicKey(view, entry),
 
     (entry.instructions || entry.docs.length > 0) && h('section', {}, h('h2', {}, 'For agents'),
       entry.instructions && h('p', { class: 'notes' }, entry.instructions),
@@ -71,17 +74,58 @@ export function entryPage(view, vault, entry, go) {
             entry.scopes.columns.map((column) => h('td', { class: row.has.includes(column) ? 'yes' : 'no', 'aria-label': row.has.includes(column) ? 'Yes' : 'No' }, row.has.includes(column) ? glyph('check') : '–')))))))),
 
     h('section', {}, h('h2', {}, 'What agents can do'),
-      accessEditor(`entry-${entry.id}`, entry, above(settings, vault), 'Same as vault', view.agents, async (access, agents) => call('save_entry', { vault: vault.id, entry: { ...(await whole()), access, agents } }))),
+      accessEditor(`entry-${entry.id}`, entry, above(settings, vault), 'Same as vault', view.agents, async (access, agents) => call('save_entry', { vault: vault.id, entry: { ...(await whole()), access, agents } }), hasGit(entry)),
+      rules(entry)),
 
-    h('section', {}, h('h2', {}, 'Where web requests can send it'),
+    h('section', {}, h('h2', {}, 'Where it can go'),
       entry.hosts.length ? h('p', { class: 'hosts' }, entry.hosts.map((host) => h('code', {}, host))) : h('p', { class: 'hint' }, 'Nowhere yet. The first time an agent needs a new place, you’ll be asked.')),
 
     h('section', { class: 'folds' }, usage(vault, entry), entry.previous.length > 0 && versions(vault, entry, whole)),
   ];
 }
 
+/** Whether there's any way to use it with Git or SSH, so the permissions for that make sense. */
+const hasGit = ({ publicKey, hosts, access, agents }) => Boolean(publicKey) || hosts.some((host) => /git|bitbucket|codeberg|azure/.test(host)) || [access, ...Object.values(agents)].some((rules) => presetOf(rules) === 'custom' && ['pull', 'push', 'login', 'sign'].some((key) => rules[key]));
+
+/** What the person decided about some requests, and how many uses there can be. */
+function rules({ exceptions = [], perDay }) {
+  if (!exceptions.length && !perDay) return null;
+  const names = Object.fromEntries(DECISIONS);
+  return h('ul', { class: 'rules' },
+    exceptions.map(({ methods, path, decision }) => h('li', {}, h('span', { class: `decision ${decision}` }, names[decision]), h('code', {}, `${methods.join(', ') || 'Any'} ${path}`))),
+    perDay > 0 && h('li', {}, h('span', { class: 'decision ask' }, names.ask), `After ${plural(perDay, 'use')} in 24 hours`));
+}
+
+/** The half of an SSH key that others need, and what's left to do so Git uses the other one. */
+function publicKey({ settings, tool }, { id, publicKey: line }) {
+  const copy = (text, label) => iconButton('copy', label, async () => {
+    await call('copy_text', { text });
+    say('Copied.');
+  });
+  const commands = ['gpg.format ssh', `gpg.ssh.program "${tool}"`, `user.signingkey "key::${line}"`, 'commit.gpgsign true'].map((setting) => `git config --global ${setting}`);
+  return h('section', {}, h('h2', {}, 'Public key'),
+    h('div', { class: 'card' }, h('div', { class: 'field' }, h('code', { class: 'long' }, line), copy(line, 'Copy the public key'))),
+    h('p', { class: 'hint' }, 'Give this one to GitHub or to your server. The private one stays in the app, which signs for Git and SSH when you allow it.'),
+    !settings.ssh && h('div', { class: 'banner row' }, h('span', {}, 'Git and SSH don’t ask the app for keys yet.'), button('Turn it on', async () => {
+      await call('set_settings', { settings: { ...settings, ssh: true } });
+      say('Done. Git and SSH ask the app from now on.');
+    })),
+    fold(`commits-${id}`, 'Sign your commits with it', [
+      h('p', { class: 'hint' }, 'Run this once in a terminal, and add the same public key to GitHub as a signing key.'),
+      h('div', { class: 'card' }, h('div', { class: 'field' }, h('code', { class: 'long lines-of-code' }, commands.join('\n')), copy(commands.join('\n'), 'Copy the commands')))]));
+}
+
+function fileRow(vault, entry, { name, file, certificate }) {
+  const about = certificate && [certificate.name, `until ${day(certificate.expires)}`].join(', ');
+  return h('div', { class: 'field' }, h('code', {}, name), h('span', { class: 'shown' }, h('span', {}, file || 'A file', about && h('small', { title: `Issued by ${certificate.issuer}` }, about))),
+    iconButton('download', `Save a copy of ${file || name}…`, async () => {
+      if (await call('save_copy', { vault: vault.id, entry: entry.id, field: name })) say('Saved. That copy isn’t protected, so delete it when you’re done.');
+    }));
+}
+
 function fieldRow(view, vault, entry, field) {
   if (field.kind === 'otp') return codeRow(view, vault, entry, field);
+  if (field.kind === 'file') return fileRow(vault, entry, field);
   const { showSeconds } = view.settings;
   const hidden = field.kind === 'text' ? field.value : '••••••••••••';
   const value = h('span', { class: 'shown' }, hidden);

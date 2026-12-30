@@ -124,7 +124,21 @@ pub struct LockedFile {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     rescue: BTreeMap<String, Rescue>,
     data: String,
+    /// The newest version the app that wrote it understands. The ones before 0.4.0 don't say.
+    #[serde(default)]
+    knows: u32,
+    /// When it was last put right after an older app wrote it. Other computers may still have something it lost.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub mended: u64,
 }
+
+fn is_zero(number: &u64) -> bool {
+    *number == 0
+}
+
+/// Files with things that came in 0.4.0 have a 2, so an older app says so and doesn't save them without those things.
+const NEWEST: u32 = 2;
+pub const TOO_NEW: &str = "This was made by a newer version of Agent Key Vault. Update the app to use it.";
 
 /// Without letters that look like digits, and none of the ones that make words.
 const CODE_LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -165,6 +179,8 @@ impl LockedFile {
             key: String::new(),
             rescue: BTreeMap::new(),
             data: String::new(),
+            knows: NEWEST,
+            mended: 0,
         };
         file.set_password(password, &key)?;
         Ok((file, key))
@@ -175,10 +191,20 @@ impl LockedFile {
         if file.format != format {
             bail!("This isn't the expected kind of file.");
         }
-        if file.version != 1 {
-            bail!("This was made by a newer version of Agent Key Vault.");
+        if !(1..=NEWEST).contains(&file.version) {
+            bail!("{TOO_NEW}");
         }
         Ok(file)
+    }
+
+    /// Whether an app that doesn't know everything this one does wrote it last.
+    pub fn is_from_older_app(&self) -> bool {
+        self.knows < NEWEST
+    }
+
+    /// Whether it was saved at the same moment, on the same computer.
+    pub fn is_copy_of(&self, other: &LockedFile) -> bool {
+        self.data == other.data
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -273,19 +299,22 @@ impl LockedFile {
         serde_json::from_slice(&plain).map_err(|e| Error(format!("This file has contents this version can't read: {e}")))
     }
 
-    pub fn write<T: Serialize>(&mut self, key: &Key, contents: &T) {
+    /// `version` is the oldest one that understands the contents.
+    pub fn write<T: Serialize>(&mut self, key: &Key, contents: &T, version: u32) {
+        (self.version, self.knows) = (version, NEWEST);
         let plain = Zeroizing::new(serde_json::to_vec(contents).expect("plain data"));
         self.data = BASE64.encode(key.seal(&plain, &self.data_context()));
     }
 
     fn key_context(&self) -> String {
         let Kdf { algorithm, memory_kib, iterations, salt } = &self.kdf;
-        format!("{}:{}:{}:key:{algorithm}:{memory_kib}:{iterations}:{salt}:{}", self.format, self.version, self.id, self.password_changed)
+        // The key is the same whatever the version of the contents.
+        format!("{}:1:{}:key:{algorithm}:{memory_kib}:{iterations}:{salt}:{}", self.format, self.id, self.password_changed)
     }
 
     fn rescue_context(&self, sheet: &str, kdf: &Kdf, changed: u64) -> String {
         let Kdf { algorithm, memory_kib, iterations, salt } = kdf;
-        format!("{}:{}:{}:rescue:{sheet}:{algorithm}:{memory_kib}:{iterations}:{salt}:{changed}", self.format, self.version, self.id)
+        format!("{}:1:{}:rescue:{sheet}:{algorithm}:{memory_kib}:{iterations}:{salt}:{changed}", self.format, self.id)
     }
 
     fn data_context(&self) -> String {
@@ -302,7 +331,7 @@ mod tests {
     #[test]
     fn opens_only_with_the_password() {
         let (mut file, key) = LockedFile::create("test", PASSWORD).unwrap();
-        file.write(&key, &vec!["línea", "dos"]);
+        file.write(&key, &vec!["línea", "dos"], 1);
         let bytes = file.to_bytes();
         assert!(!String::from_utf8_lossy(&bytes).contains("dos"));
 
@@ -328,7 +357,7 @@ mod tests {
     #[test]
     fn a_rescue_sheet_opens_it_too() {
         let (mut file, key) = LockedFile::create("test", PASSWORD).unwrap();
-        file.write(&key, &1);
+        file.write(&key, &1, 2);
         let old = file.clone();
         let error = |file: &LockedFile, code: &str| file.unlock_with_code(code).err().unwrap().0;
         assert!(!String::from_utf8(file.to_bytes()).unwrap().contains("rescue"), "nothing new in files without a sheet");
@@ -359,7 +388,7 @@ mod tests {
     #[test]
     fn notices_changes() {
         let (mut file, key) = LockedFile::create("test", PASSWORD).unwrap();
-        file.write(&key, &1);
+        file.write(&key, &1, 2);
         let mut changed = file.clone();
         changed.id = "other".into();
         assert!(changed.unlock(PASSWORD).is_err() && changed.read::<u8>(&key).is_err());

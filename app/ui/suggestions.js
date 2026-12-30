@@ -63,6 +63,11 @@ const cards = {
       ask(`Delete “${name}”?`, 'If the service still accepts it, revoke it there too. Daily backups of the vault keep it for a while.', 'Delete', () => call('delete_entry', { vault, entry })), { class: 'danger' })],
   }),
 
+  update: ({ version, url, ...suggestion }, view) => ({
+    drawing: 'download', title: `Version ${version} is out`, text: `You have ${view.version}. The installer goes over the app you have, and your vaults stay as they are.`,
+    controls: [dismiss('Skip this one', suggestion), button([glyph('link'), 'See what’s new'], () => call('open_link', { url }), { class: 'primary' })],
+  }),
+
   sheet: (suggestion) => ({
     drawing: 'print', title: 'Print a rescue sheet', text: 'It’s the only way back in if you forget the main password: one page with a code, to keep somewhere safe.',
     controls: [dismiss('No, thanks', suggestion), button('Make it…', makeSheet, { class: 'primary' })],

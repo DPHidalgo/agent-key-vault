@@ -27,10 +27,10 @@ pub struct Redactor {
 impl Redactor {
     /// `derived` holds values computed from secrets, such as a basic auth header.
     pub fn new(fields: &[Field], derived: &[String]) -> Self {
-        let secrets = fields.iter().filter(|f| f.kind != FieldKind::Text).map(|f| (f.name.as_str(), f.value.as_str()));
+        let secrets = fields.iter().filter(|f| f.kind != FieldKind::Text).map(|f| (f.name.as_str(), f.text()));
         let mut seen: Vec<(Vec<u8>, &str)> = Vec::new();
-        for (name, value) in secrets.chain(derived.iter().map(|d| ("SECRET", d.as_str()))) {
-            for form in forms(value) {
+        for (name, value) in secrets.chain(derived.iter().map(|d| ("SECRET", d.as_str().into()))) {
+            for form in forms(&value) {
                 if form.len() >= SHORTEST_SECRET && !seen.iter().any(|(bytes, _)| bytes == form.as_bytes()) {
                     seen.push((form.into_bytes(), name));
                 }

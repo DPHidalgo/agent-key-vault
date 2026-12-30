@@ -6,10 +6,12 @@ mod advice;
 mod agents;
 mod brake;
 mod change;
+mod fake;
 mod found;
 mod guard;
 mod night;
 mod rescue;
+mod ssh;
 mod who;
 
 use std::{
@@ -38,10 +40,12 @@ use crate::{
     proof::Program,
     proto::CredentialRequest,
     services,
+    updates::{self, Update},
     vault::{Vault, find_files, write_private},
 };
 
 pub use advice::Suggestion;
+pub use agents::Line;
 pub use change::{Changed, Users};
 pub use guard::{Exposed, Linked, Loose};
 pub use night::{NightChoice, NightReport};
@@ -50,6 +54,8 @@ pub use who::{Connected, Known};
 
 const KEYRING: &str = "agent-key-vault-keyring";
 const MINUTE: u64 = 60 * 1000;
+const HOUR: u64 = 60 * MINUTE;
+const DAY: u64 = 24 * HOUR;
 /// How long a late “allow once” waits for the agent to try again.
 const ONCE_LASTS: u64 = 15 * MINUTE;
 /// How long a refusal answers the same request by itself, so an agent can't nag.
@@ -136,6 +142,10 @@ pub struct Settings {
     pub programs: Vec<Added>,
     /// Ask for a number in each session also to the agents that prove who they are, since a script can start them.
     pub check_all: bool,
+    /// Git and SSH ask the app for the keys in the vault.
+    pub ssh: bool,
+    /// Look once a day for a new version.
+    pub updates: bool,
 }
 
 impl Default for Settings {
@@ -158,6 +168,8 @@ impl Default for Settings {
             night: NightChoice::default(),
             programs: vec![],
             check_all: false,
+            ssh: false,
+            updates: true,
         }
     }
 }
@@ -190,6 +202,8 @@ struct Notes {
     revoke: BTreeMap<String, change::Old>,
     night: Option<night::Night>,
     last_night: Option<NightReport>,
+    /// How many times the entries with a limit were used, by the hour.
+    hours: BTreeMap<String, BTreeMap<u64, u64>>,
 }
 
 struct OpenKeyring {
@@ -203,6 +217,8 @@ struct OpenKeyring {
 #[serde(default)]
 struct Config {
     folders: Vec<PathBuf>,
+    /// The same as in the settings, which can't be read while the app is locked.
+    ssh: bool,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -236,6 +252,10 @@ pub enum RequestKind {
         new_host: Option<String>,
         /// How many times the person has already allowed this agent to use this entry.
         allowed: u32,
+        /// They want to hear about each one, so there's no way to allow more than this.
+        is_once: bool,
+        /// How many uses there have been in 24 hours, if that's all the entry allows.
+        used: Option<u64>,
     },
     /// The person says which number the agent shows, so the app knows it's the one they're looking at.
     Number {
@@ -338,6 +358,11 @@ struct State {
     /// The search for copies that's going on, if there is one.
     looking: Option<Arc<leaks::Progress>>,
     env_files: HashMap<PathBuf, guard::Seen>,
+    /// The ones SSH was told to ask the app about, once that's known.
+    ssh_hosts: Option<Vec<String>>,
+    /// A newer version, and when the app last looked for one.
+    update: Option<Update>,
+    looked_for_update: u64,
     /// Whether there are notes to write down, and when they last were.
     has_new_notes: bool,
     notes_saved: u64,
@@ -425,7 +450,7 @@ impl State {
             found = named(&|e| e.former.iter().any(|f| f.eq_ignore_ascii_case(entry_name)));
         }
         match found[..] {
-            [(vault, _, entry)] => Ok(Found::Entry { vault: vault.file.id.clone(), entry: Box::new(entry.clone()) }),
+            [(vault, _, entry)] => Ok(Found::Entry { vault: vault.file.id.clone(), entry: Box::new(completed(entry)) }),
             [] => {
                 let locked = vaults.iter().find(|v| v.open.is_none());
                 if let (Some(locked), Some(_)) = (locked, vault_name) {
@@ -474,6 +499,20 @@ impl State {
         })
     }
 
+    fn uses_today(&self, entry: &str) -> u64 {
+        let since = (now() / HOUR).saturating_sub(23);
+        self.notes().and_then(|n| n.hours.get(entry)).map_or(0, |hours| hours.range(since..).map(|(_, count)| count).sum())
+    }
+
+    fn count_day_use(&mut self, entry: &str) {
+        let hour = now() / HOUR;
+        if let Some(notes) = self.notes_mut() {
+            let hours = notes.hours.entry(entry.into()).or_default();
+            hours.retain(|old, _| old + 24 > hour);
+            *hours.entry(hour).or_default() += 1;
+        }
+    }
+
     fn record(&mut self, agent: &str, vault: &str, entry: &str, action: &str, outcome: &str) {
         let vault = self.vaults.iter().find(|v| v.file.id == vault).map(|v| v.name().to_string()).unwrap_or_default();
         if let Some(keyring) = &mut self.keyring {
@@ -487,6 +526,16 @@ impl State {
         let none = Rules::default();
         let rules = self.keyring.as_ref().map_or(&none, |k| &k.contents.settings.rules);
         crate::policy::decide(rules, contents, entry, agent, trust, capability)
+    }
+
+    /// Whether this agent may do it with the entry without asking.
+    fn is_free(&self, name: &str, who: &Agent, capability: Capability) -> bool {
+        let Ok(Found::Entry { vault, entry }) = self.find(name, &who.name) else { return false };
+        self.contents(&vault).is_ok_and(|contents| self.decide(contents, &entry, &who.name, self.trust(who), capability) == Decision::Always)
+    }
+
+    fn is_barred(&self, contents: &Contents, entry: &Entry, agent: &str, capability: Capability) -> bool {
+        self.keyring.as_ref().is_some_and(|k| crate::policy::is_barred(&k.contents.settings.rules, contents, entry, agent, capability))
     }
 
     fn is_visible(&self, contents: &Contents, entry: &Entry, agent: &str) -> bool {
@@ -527,6 +576,9 @@ impl Hub {
             stopped: BTreeMap::new(),
             looking: None,
             env_files: HashMap::new(),
+            ssh_hosts: None,
+            update: None,
+            looked_for_update: 0,
             has_new_notes: false,
             notes_saved: now(),
         };
@@ -577,6 +629,9 @@ impl Hub {
     pub fn refresh(&self) {
         let mut state = self.lock_state();
         let is_different = self.rescan(&mut state);
+        if let Err(error) = self.connect_ssh(&mut state) {
+            self.tell(&mut state, Notice::new("SSH can’t use the vault", error.0, "settings"));
+        }
         let time = now();
         let mut expired = Vec::new();
         for request in &mut state.requests {
@@ -712,7 +767,7 @@ impl Hub {
 
     fn save_keyring(&self, state: &mut State) -> Result<()> {
         let keyring = state.keyring()?;
-        keyring.file.write(&keyring.key, &keyring.contents);
+        keyring.file.write(&keyring.key, &keyring.contents, 1);
         write_private(&self.home.join("keyring.json"), &keyring.file.to_bytes())?;
         (state.has_new_notes, state.notes_saved) = (false, now());
         state.locked_keyring = state.keyring.as_ref().map(|k| k.file.clone());
@@ -1104,13 +1159,17 @@ impl Hub {
 
     // MARK: Checking and renewing
 
-    /// Gets a new temporary token if the one it has is about to stop working.
-    fn fresh(&self, vault: &str, entry: Entry) -> Result<Entry> {
+    /// Gets a new temporary token if the one it has is about to stop working. If the app only worked out how to get it, that
+    /// happens when this use needs it.
+    fn fresh(&self, vault: &str, entry: Entry, uses: &dyn Fn(&str) -> bool) -> Result<Entry> {
         let is_old = |entry: &Entry| {
             let soon = now() + MINUTE;
             let renew = entry.renew.as_ref();
             renew.is_some_and(|r| {
-                r.save.keys().any(|name| entry.fields.iter().find(|f| f.name == *name).is_none_or(|f| f.value.is_empty() || f.expires != 0 && f.expires < soon))
+                r.save
+                    .keys()
+                    .filter(|name| !entry.is_completed || uses(name))
+                    .any(|name| entry.fields.iter().find(|f| f.name == *name).is_none_or(|f| f.value.is_empty() || f.expires != 0 && f.expires < soon))
             })
         };
         if !is_old(&entry) {
@@ -1123,7 +1182,8 @@ impl Hub {
 
     fn entry(&self, vault: &str, id: &str) -> Result<Entry> {
         let state = self.lock_state();
-        state.contents(vault)?.entries.iter().find(|e| e.id == id).cloned().ok_or_else(|| Error("That entry isn't here any more.".into()))
+        let entry = state.contents(vault)?.entries.iter().find(|e| e.id == id).ok_or_else(|| Error("That entry isn't here any more.".into()))?;
+        Ok(completed(entry))
     }
 
     fn renew_now(&self, vault: &str, entry: &Entry) -> Result<Entry> {
@@ -1132,8 +1192,12 @@ impl Hub {
             if answer.status >= 300 {
                 bail!("the service answered {}", answer.status);
             }
-            let lasts = if renew.lasts.is_empty() { None } else { http::pick(&answer.body, &renew.lasts).ok().and_then(|s| s.parse::<f64>().ok()) };
-            let expires = lasts.map_or(0, |seconds| now() + (seconds.clamp(0.0, 1e10) * 1000.0) as u64);
+            let lasts = if renew.lasts.is_empty() { None } else { http::pick(&answer.body, &renew.lasts).ok() };
+            // Most say how many seconds it lasts, and some say when it ends.
+            let expires = lasts.map_or(0, |text| match text.parse::<f64>() {
+                Ok(seconds) => now() + (seconds.clamp(0.0, 1e10) * 1000.0) as u64,
+                Err(_) => crate::when::moment(&text).unwrap_or(0),
+            });
             let mut fields = Vec::new();
             for (name, path) in &renew.save {
                 // A service that doesn't send a new refresh token means the old one still works.
@@ -1162,7 +1226,9 @@ impl Hub {
     pub fn test(&self, vault: &str, id: &str) -> Result<Tested> {
         let entry = self.entry(vault, id)?;
         let tested = |verdict, detail: String| Tested { time: now(), verdict, detail };
-        let result = match (test_of(&entry), self.fresh(vault, entry.clone())) {
+        let request = test_of(&entry);
+        let fresh = self.fresh(vault, entry.clone(), &|field| request.as_ref().is_some_and(|r| Entry::mentions(r, field)));
+        let result = match (request, fresh) {
             (None, _) if entry.is_expired(now()) => tested(Verdict::Fails, "Expired".into()),
             (None, _) => return Ok(tested(Verdict::Unsure, "There's no way to check it yet".into())),
             (_, Err(error)) => tested(Verdict::Fails, error.0),
@@ -1227,6 +1293,23 @@ impl Hub {
         }
     }
 
+    /// Looks for a newer version once a day, if the person hasn't turned it off. Call this now and then.
+    pub fn update_due(&self) {
+        {
+            let mut state = self.lock_state();
+            // While it's locked, there's no way to know if they have.
+            let is_on = state.keyring.is_some() && state.settings().updates && paths::overridden().is_none();
+            if !is_on || state.looked_for_update + DAY > now() {
+                return;
+            }
+            state.looked_for_update = now();
+        }
+        if let Ok(update) = updates::look() {
+            self.lock_state().update = update;
+            self.announce();
+        }
+    }
+
     // MARK: Settings and activity
 
     pub fn set_settings(&self, mut settings: Settings) -> Result<()> {
@@ -1238,6 +1321,7 @@ impl Hub {
         keyring.log.trim(settings.activity)?;
         keyring.contents.settings = settings;
         self.save_keyring(&mut state)?;
+        self.connect_ssh(&mut state)?;
         drop(state);
         self.announce();
         Ok(())
@@ -1321,14 +1405,15 @@ impl Hub {
             self.settle(state, id, RequestState::Approved, format!("The user says to go on.{note}"));
             return Ok(());
         }
-        let RequestKind::Access { vault, entry, capabilities, new_host, .. } = &request.kind else {
+        let RequestKind::Access { vault, entry, capabilities, new_host, is_once, .. } = &request.kind else {
             bail!("Fill it in instead.");
         };
+        let answer = if *is_once { Answer { lasts: Lasts::Once, whole_vault: false, ..answer } } else { answer };
         state.needs_confirmation()?;
         let agent = request.agent.clone();
         if answer.lasts == Lasts::Always || answer.whole_vault {
             state.forget_allowed(&agent, entry.as_deref());
-        } else if new_host.is_none() {
+        } else if new_host.is_none() && !is_once {
             state.note_allowed(&agent, entry.as_deref(), capabilities);
         }
         if answer.lasts == Lasts::Always {
@@ -1502,6 +1587,12 @@ pub struct EntryView {
     pub keys_page: String,
     /// One-time codes that change when they're used instead of with time, so they mustn't be read just to show them.
     pub counters: Vec<String>,
+    /// It gets temporary tokens by itself, even if nobody said how.
+    pub renews: bool,
+    /// The private key stays in the app, which makes a signed token for each request.
+    pub signs: bool,
+    /// The public half of its SSH key, for the services that ask for it.
+    pub public_key: Option<String>,
 }
 
 impl EntryView {
@@ -1514,6 +1605,9 @@ impl EntryView {
             service: service.map(|s| s.name),
             keys_page: change::page_of(entry),
             counters: entry.fields.iter().filter(is_counter).map(|f| f.name.clone()).collect(),
+            renews: completed(entry).renew.is_some(),
+            signs: services::sign_of(entry, "").is_some(),
+            public_key: ssh::public_line(entry),
         }
     }
 }
@@ -1533,6 +1627,13 @@ fn without_values(entry: &Entry) -> Entry {
     entry
 }
 
+/// An entry with what the app knows about its service. Never for saving.
+fn completed(entry: &Entry) -> Entry {
+    let mut entry = entry.clone();
+    services::complete(&mut entry);
+    entry
+}
+
 fn contents_name(state: &State, vault: &str) -> String {
     state.contents(vault).map(|c| c.name.clone()).unwrap_or_default()
 }
@@ -1541,7 +1642,12 @@ fn refusal(capability: Capability, entry: &str) -> String {
     let what = match capability {
         Capability::Fetch => "be used in web requests",
         Capability::Send => "be used in web requests that change something",
+        Capability::Delete => "be used in web requests that delete something",
         Capability::Elsewhere => "be sent to a host that isn't on its list",
+        Capability::Pull => "be used to get code",
+        Capability::Push => "be used to push code",
+        Capability::Login => "be used to log in to other computers",
+        Capability::Sign => "be used to sign",
         Capability::Run => "be used in commands. Try `akv http`",
         Capability::Code => "give out one-time codes",
         Capability::Change => "be changed",

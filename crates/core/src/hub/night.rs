@@ -68,10 +68,10 @@ impl State {
         self.night().is_some_and(|n| n.choice.quiet)
     }
 
-    /// New places and reading values always wait for the person, and so does anything set to Never.
+    /// New places, deleting and reading values always wait for the person, and so does anything set to Never.
     pub(super) fn night_covers(&self, entry: &Entry, capability: Capability) -> bool {
         let is_covered = |n: &Night| n.used < n.choice.most && n.choice.entries.as_ref().is_none_or(|ids| ids.contains(&entry.id));
-        !entry.id.is_empty() && !matches!(capability, Capability::See | Capability::Elsewhere) && self.night().is_some_and(is_covered)
+        !entry.id.is_empty() && !matches!(capability, Capability::See | Capability::Elsewhere | Capability::Delete) && self.night().is_some_and(is_covered)
     }
 
     /// False if there are none left.

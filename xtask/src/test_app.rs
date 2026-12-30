@@ -103,6 +103,22 @@ pub fn run() -> Result {
         })?;
     }
 
+    until(&lines, "GIT")?;
+    // The one that comes with Windows: Git's doesn't know its pipes.
+    let ssh_add = if cfg!(windows) { r"C:\Windows\System32\OpenSSH\ssh-add.exe" } else { "ssh-add" };
+    let config = || fs::read_to_string(app.home.join("user/.ssh/config")).unwrap_or_default();
+    let text = config();
+    check(text.contains("Host git.example.com\n"), "The SSH settings say to ask the app", &text)?;
+    let endpoint = text.split('"').nth(1).unwrap_or_default().replace(r"\\", r"\");
+    let output = Command::new(ssh_add).arg("-L").env("SSH_AUTH_SOCK", endpoint).stdin(Stdio::null()).output();
+    let output = output.map_err(|e| format!("{ssh_add}: {e}"))?;
+    let keys = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+    check(keys.contains("ssh-ed25519 ") && keys.contains(" Shop key"), "SSH sees the key", &keys)?;
+    // It tells the window that this is over.
+    akv(&["request", "Nothing", "--field", "X", "--reason", "Done", "--wait", "0"])?;
+    until(&lines, "a certificate and rules are saved")?;
+    check(config().is_empty(), "Turning it off takes them away", &config())?;
+
     until(&lines, "TOO MUCH")?;
     // Without waiting, because the window lets it go on as soon as it can.
     let again = || akv(&[&["--wait", "0"], &http[..]].concat()).is_ok_and(|(_, text)| text.contains("stopped you"));

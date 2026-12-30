@@ -68,7 +68,9 @@ fn instructions() -> String {
          - Before asking the user for a credential, look for it with list_entries. If it's missing, use request_credentials, never the chat.\n\
          - describe_entry has the user's instructions, the documentation links and what each key can access. Read it before you use an entry for the first time.\n\
          - For web APIs use http_request with {{{{FIELD}}}} placeholders.\n\
+         - To send or save files, or for answers that take more than a minute, run in your shell: '{tool}' http ENTRY METHOD URL -F file=@PATH -o FILE\n\
          - For command line tools that need a key, run in your shell: '{tool}' run -e ENTRY -- COMMAND\n\
+         - If you don't trust what a command does with a key, add --fake after run: it gets a made-up one, and the app puts the real one in its https requests.\n\
          - In .env files, write links instead of values: API_KEY=akv://Entry/FIELD, and run with '{tool}' run --env-file .env -- COMMAND\n\
          - If the user asks you to save the keys on this computer, call scan_credentials with save \"working\". It finds them, checks which still work and saves those, without showing them to you. Don't read the files yourself. Don't change or delete the originals unless the user asks.\n\
          - Never commit or publish a file with a key in it. check_leaks says if a folder has any of the vault's.\n\
@@ -105,7 +107,7 @@ fn tools() -> Value {
         },
         {
             "name": "http_request",
-            "description": "Make a web request with a stored key you never see. Write {{FIELD}} where a value goes, in the URL or a header, for example Authorization: Bearer {{API_KEY}}. For basic auth use Basic {{basic USER_FIELD:PASSWORD_FIELD}}. Redirects aren't followed. The user may be asked for permission.",
+            "description": "Make a web request with a stored key you never see. Write {{FIELD}} where a value goes, in the URL or a header, for example Authorization: Bearer {{API_KEY}}. For basic auth use Basic {{basic USER_FIELD:PASSWORD_FIELD}}. If describe_entry says it signs tokens, {{jwt}} is a new one, and {{jwt NAME=VALUE}} adds a claim. Redirects aren't followed. The user may be asked for permission.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -133,7 +135,7 @@ fn tools() -> Value {
                             "type": "object",
                             "properties": {
                                 "name": text("Like an environment variable: API_KEY"),
-                                "kind": { "type": "string", "enum": ["secret", "text", "otp"], "description": "text for plain IDs, otp for the setup of a one-time code" },
+                                "kind": { "type": "string", "enum": ["secret", "text", "otp", "file"], "description": "text for plain IDs, otp for the setup of a one-time code, file for a certificate" },
                                 "hint": text("Where to find it")
                             },
                             "required": ["name"]
@@ -228,6 +230,18 @@ fn tools() -> Value {
                             "lasts": text("Path to how many seconds it lasts, such as expires_in")
                         },
                         "required": ["request", "save"]
+                    },
+                    "sign": {
+                        "type": "object",
+                        "description": "How to sign a token (JWT) with a private key of the entry, for {{jwt}}. App Store Connect, Google service accounts and GitHub Apps need nothing here",
+                        "properties": {
+                            "key": text("The field with the private key"),
+                            "algorithm": text("Only HS256, for a shared secret. Private keys say it themselves"),
+                            "header": { "type": "object", "description": "{\"kid\": \"{{KEY_ID}}\"}" },
+                            "claims": { "type": "object", "description": "{\"iss\": \"{{TEAM_ID}}\"}" },
+                            "lasts": { "type": "integer", "description": "Seconds each one works. 600 if you leave it out" }
+                        },
+                        "required": ["key"]
                     }
                 },
                 "required": ["entry"]
@@ -266,8 +280,15 @@ fn use_tool(name: &str, arguments: &Value) -> Result<String> {
         "list_entries" => Op::List { search: text("search") },
         "http_request" => Op::Http {
             entry: text("entry"),
-            request: HttpRequest { method: text("method"), url: text("url"), headers: texts("headers").into_iter().collect(), body: text("body").into_bytes() },
+            request: HttpRequest {
+                method: text("method"),
+                url: text("url"),
+                headers: texts("headers").into_iter().collect(),
+                body: text("body").into_bytes(),
+                ..Default::default()
+            },
             save: texts("save").into_iter().collect(),
+            stream: false,
         },
         "request_credentials" => Op::Request(CredentialRequest {
             entry: text("entry"),
@@ -284,6 +305,7 @@ fn use_tool(name: &str, arguments: &Value) -> Result<String> {
             length: arguments["length"].as_u64().map(|n| n as usize),
             kind: FieldKind::Secret,
             expires: 0,
+            file: String::new(),
         },
         "get_code" => code_op(text("entry"), text("field"), WAIT)?,
         "test_credentials" => Op::Test { entries: list("entries") },

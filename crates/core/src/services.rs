@@ -2,9 +2,10 @@
 //! with a request that changes nothing and costs nothing.
 
 use serde::Serialize;
+use serde_json::json;
 
 use crate::{
-    model::{Entry, Field, FieldKind, Icon, Verdict, WebRequest},
+    model::{Entry, Field, FieldKind, Icon, Renew, Sign, Verdict, WebRequest},
     proto::HttpAnswer,
 };
 
@@ -39,6 +40,9 @@ pub struct Service {
 
 const BEARER: &[(&str, &str)] = &[("Authorization", "Bearer {{KEY}}")];
 
+const SIGNED: &[(&str, &str)] = &[("Authorization", "Bearer {{jwt}}")];
+const ACCESS: &[(&str, &str)] = &[("Authorization", "Bearer {{ACCESS_TOKEN}}")];
+
 const fn get(url: &'static str, headers: &'static [(&'static str, &'static str)]) -> Option<Test> {
     Some(Test { method: "GET", url, headers, body: "", works: "", limited: "" })
 }
@@ -62,7 +66,7 @@ services! {
         Some(Test { limited: "missing_permissions", ..const_get("https://api.elevenlabs.io/v1/user", &[("xi-api-key", "{{KEY}}")]) });
     "Stripe" "#5b4a9c" ["stripe"] ["sk_live_" "sk_test_" "rk_live_" "rk_test_"] ["api.stripe.com" "files.stripe.com"] "https://docs.stripe.com/api"
         get("https://api.stripe.com/v1/balance", BEARER);
-    "GitHub" "#24292f" ["github" "gh_token"] ["ghp_" "gho_" "ghs_" "ghu_" "github_pat_"] ["api.github.com" "uploads.github.com"] "https://docs.github.com/rest"
+    "GitHub" "#24292f" ["github" "gh_token"] ["ghp_" "gho_" "ghs_" "ghu_" "github_pat_"] ["api.github.com" "uploads.github.com" "github.com"] "https://docs.github.com/rest"
         get("https://api.github.com/user", BEARER);
     "GitLab" "#a8661f" ["gitlab"] ["glpat-"] ["gitlab.com"] "https://docs.gitlab.com/api/rest/"
         get("https://gitlab.com/api/v4/user", &[("PRIVATE-TOKEN", "{{KEY}}")]);
@@ -130,9 +134,13 @@ services! {
         get("https://discord.com/api/v10/users/@me", &[("Authorization", "Bot {{KEY}}")]);
     "DataForSEO" "#2d5d8a" ["dataforseo"] [] ["api.dataforseo.com"] "https://docs.dataforseo.com/v3/"
         get("https://api.dataforseo.com/v3/appendix/user_data", &[("Authorization", "Basic {{basic LOGIN:PASSWORD}}")]);
-    "App Store Connect" "#2d5d8a" ["appstoreconnect" "app_store_connect" "asc_"] [] ["api.appstoreconnect.apple.com"] "https://developer.apple.com/documentation/appstoreconnectapi" None;
-    "Apple In-App Purchase" "#2d5d8a" ["in_app_purchase" "inapppurchase" "storekit"] [] ["api.storekit.itunes.apple.com" "api.storekit-sandbox.itunes.apple.com"] "https://developer.apple.com/documentation/appstoreserverapi" None;
-    "Apple Ads" "#2d5d8a" ["apple_ads" "search_ads" "searchads"] [] ["appleid.apple.com" "api.searchads.apple.com"] "https://developer.apple.com/documentation/apple_ads" None;
+    "App Store Connect" "#2d5d8a" ["appstoreconnect" "app_store_connect" "asc_"] [] ["api.appstoreconnect.apple.com"] "https://developer.apple.com/documentation/appstoreconnectapi"
+        get("https://api.appstoreconnect.apple.com/v1/apps?limit=1", SIGNED);
+    "Apple In-App Purchase" "#2d5d8a" ["in_app_purchase" "inapppurchase" "storekit"] [] ["api.storekit.itunes.apple.com" "api.storekit-sandbox.itunes.apple.com"] "https://developer.apple.com/documentation/appstoreserverapi"
+        // Nobody has bought this, and it only says so to a good key.
+        get("https://api.storekit.itunes.apple.com/inApps/v1/transactions/1", SIGNED);
+    "Apple Ads" "#2d5d8a" ["apple_ads" "search_ads" "searchads"] [] ["appleid.apple.com" "api.searchads.apple.com"] "https://developer.apple.com/documentation/apple_ads"
+        get("https://api.searchads.apple.com/api/v5/acls", ACCESS);
     "Meta app" "#2d5d8a" ["meta_app" "facebook_app" "fb_app"] [] ["graph.facebook.com"] "https://developers.facebook.com/docs/graph-api"
         get("https://graph.facebook.com/v23.0/{{LOGIN}}?fields=name&access_token={{LOGIN}}%7C{{PASSWORD}}", &[]);
     "Meta" "#2d5d8a" ["meta_access" "meta_token" "meta_ads" "facebook" "fb_access"] ["EAA"] ["graph.facebook.com"] "https://developers.facebook.com/docs/graph-api"
@@ -242,6 +250,12 @@ impl Service {
     /// Its test, with the entry's own field names.
     pub fn test_for(&self, fields: &[Field]) -> Option<WebRequest> {
         let test = self.test.as_ref()?;
+        let is_signed = test.headers.iter().any(|(_, value)| value.contains("{{jwt}}") || value.contains("{{ACCESS_TOKEN}}"));
+        let has = |name: &str| fields.iter().any(|f| f.name == name);
+        // Without its app, a good key for purchases looks like a bad one.
+        if is_signed && !(has("KEY_ID") && (has("BUNDLE_ID") || !test.url.contains("storekit"))) {
+            return None;
+        }
         let named = |words: &[&str]| fields.iter().find(|f| words.iter().any(|w| f.name.to_uppercase().contains(w))).map(|f| f.name.clone());
         let needs_login = test.url.contains("LOGIN") || test.headers.iter().any(|(_, v)| v.contains("LOGIN"));
         let (login, password) = if needs_login { (named(&["LOGIN", "USER", "APP_ID"])?, named(&["PASSWORD", "APP_SECRET"])?) } else { Default::default() };
@@ -269,6 +283,9 @@ impl Service {
         }
         // Its test asks about something that doesn't exist, which it only says to a good key.
         if self.name == "Higgsfield" && answer.status == 404 {
+            return judge(200);
+        }
+        if self.name == "Apple In-App Purchase" && [400, 404].contains(&answer.status) {
             return judge(200);
         }
         // Google says 400 to a wrong key, and Telegram 404 to a wrong address with the key in it.
@@ -303,11 +320,149 @@ pub fn recognize(value: &str, words: &str) -> Option<&'static Service> {
     SERVICES.iter().find(by_start).or_else(|| SERVICES.iter().find(|s| s.words.iter().any(|word| words.contains(word))))
 }
 
+/// How keys like this one start, such as `sk-ant-`. It's the same for everyone, so it gives nothing away.
+pub fn start_of(value: &str) -> &'static str {
+    let starts = SERVICES.iter().flat_map(|s| s.starts).filter(|start| value.starts_with(*start) && value.len() > start.len() + 12);
+    starts.max_by_key(|start| start.len()).copied().unwrap_or_default()
+}
+
+/// The line with the key or the token that an entry sends.
+pub fn key_of(entry: &Entry) -> Option<String> {
+    let renewed = entry.renew.as_ref().filter(|_| entry.is_completed).and_then(|r| r.save.keys().next().cloned());
+    renewed.or_else(|| of_entry(entry).or_else(|| named("GitHub")).and_then(|s| s.key(&entry.fields)).map(String::from))
+}
+
+/// How an entry signs the tokens it sends to `host`: its own way, or the one its service needs.
+pub fn sign_of(entry: &Entry, host: &str) -> Option<Sign> {
+    if entry.sign.is_some() {
+        return entry.sign.clone();
+    }
+    let sign = |key: &str, header: &[(&str, &str)], claims: &[(&str, &str)]| {
+        let filled = |pairs: &[(&str, &str)]| pairs.iter().map(|(name, value)| (name.to_string(), json!(value))).collect();
+        Some(Sign { key: key.into(), header: filled(header), claims: filled(claims), ..Default::default() })
+    };
+    match signer(entry)? {
+        Signer::Apple { key } => {
+            let mut claims = vec![("iss", "{{ISSUER_ID}}"), ("aud", "appstoreconnect-v1")];
+            if host.contains("storekit") && has(entry, "BUNDLE_ID") {
+                claims.push(("bid", "{{BUNDLE_ID}}"));
+            }
+            sign(key, &[("kid", "{{KEY_ID}}")], &claims)
+        }
+        Signer::AppleAds { key } => {
+            sign(key, &[("kid", "{{KEY_ID}}")], &[("sub", "{{CLIENT_ID}}"), ("iss", "{{TEAM_ID}}"), ("aud", "https://appleid.apple.com")])
+        }
+        Signer::Google { file } => {
+            let [key, email, id] = ["private_key", "client_email", "private_key_id"].map(|name| format!("{file}.{name}"));
+            let (email, id) = (format!("{{{{{email}}}}}"), format!("{{{{{id}}}}}"));
+            let scope = "https://www.googleapis.com/auth/cloud-platform";
+            sign(&key, &[("kid", &id)], &[("iss", &email), ("scope", scope), ("aud", "https://oauth2.googleapis.com/token")])
+        }
+        Signer::GitHub { key } => sign(key, &[], &[("iss", "{{APP_ID}}")]),
+    }
+}
+
+/// How an entry gets a temporary token with one it signs. Its own way, if it has one, is the one that counts.
+fn renew_of(entry: &Entry) -> Option<Renew> {
+    let form = |url: &str, body: &str| WebRequest {
+        method: "POST".into(),
+        url: url.into(),
+        headers: [("Content-Type".into(), "application/x-www-form-urlencoded".into())].into(),
+        body: body.into(),
+    };
+    let (request, name, path, lasts) = match signer(entry)? {
+        Signer::Apple { .. } => return None,
+        Signer::AppleAds { .. } => {
+            let body = "grant_type=client_credentials&client_id={{CLIENT_ID}}&client_secret={{jwt}}&scope=searchadsorg";
+            (form("https://appleid.apple.com/auth/oauth2/token", body), "ACCESS_TOKEN", "access_token", "expires_in")
+        }
+        Signer::Google { .. } => {
+            let body = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion={{jwt}}";
+            (form("https://oauth2.googleapis.com/token", body), "ACCESS_TOKEN", "access_token", "expires_in")
+        }
+        Signer::GitHub { .. } => {
+            let headers = [("Authorization", "Bearer {{jwt}}"), ("Accept", "application/vnd.github+json")];
+            let request = WebRequest {
+                method: "POST".into(),
+                url: "https://api.github.com/app/installations/{{INSTALLATION_ID}}/access_tokens".into(),
+                headers: headers.map(|(name, value)| (name.to_string(), value.to_string())).into(),
+                body: String::new(),
+            };
+            (request, "TOKEN", "token", "expires_at")
+        }
+    };
+    Some(Renew { request, save: [(name.to_string(), path.to_string())].into(), lasts: lasts.into() })
+}
+
+/// Fills in what the app knows about an entry and nobody has written, such as how it gets a token. It's never saved.
+pub fn complete(entry: &mut Entry) {
+    if entry.renew.is_some() {
+        return;
+    }
+    let Some(renew) = renew_of(entry) else { return };
+    for name in renew.save.keys().filter(|name| !entry.fields.iter().any(|f| f.name == **name)).collect::<Vec<_>>() {
+        entry.fields.push(Field::new(name, "", FieldKind::Secret));
+    }
+    entry.renew = Some(renew);
+    entry.is_completed = true;
+}
+
+/// The services whose keys sign instead of being sent, by what the entry has.
+enum Signer<'a> {
+    /// App Store Connect and in-app purchases.
+    Apple {
+        key: &'a str,
+    },
+    AppleAds {
+        key: &'a str,
+    },
+    Google {
+        file: &'a str,
+    },
+    GitHub {
+        key: &'a str,
+    },
+}
+
+fn has(entry: &Entry, name: &str) -> bool {
+    entry.fields.iter().any(|f| f.name == name)
+}
+
+fn signer(entry: &Entry) -> Option<Signer<'_>> {
+    let hidden = || entry.fields.iter().filter(|f| matches!(f.kind, FieldKind::Secret | FieldKind::File));
+    if let Some(field) = hidden().find(|f| f.text().contains("\"service_account\"") && f.text().contains("\"private_key\"")) {
+        return Some(Signer::Google { file: &field.name });
+    }
+    let key = hidden().find(|f| f.text().contains("PRIVATE KEY-----")).or_else(|| hidden().find(|f| f.name == "PRIVATE_KEY"))?.name.as_str();
+    let all = |names: &[&str]| names.iter().all(|name| has(entry, name));
+    if all(&["KEY_ID", "ISSUER_ID"]) {
+        Some(Signer::Apple { key })
+    } else if all(&["KEY_ID", "TEAM_ID", "CLIENT_ID"]) {
+        Some(Signer::AppleAds { key })
+    } else if all(&["APP_ID", "INSTALLATION_ID"]) {
+        Some(Signer::GitHub { key })
+    } else {
+        None
+    }
+}
+
 /// The service an entry is for, if its values go where that service lives.
 pub fn of_entry(entry: &Entry) -> Option<&'static Service> {
     let goes_to = |s: &&Service| s.hosts.iter().any(|h| entry.hosts.iter().any(|e| e == h));
     let start = |s: &&Service| entry.fields.iter().any(|f| f.kind == FieldKind::Secret && s.starts.iter().any(|start| f.value.starts_with(start)));
-    SERVICES.iter().filter(goes_to).find(start).or_else(|| SERVICES.iter().find(goes_to))
+    SERVICES.iter().filter(goes_to).find(start).or_else(|| SERVICES.iter().find(goes_to)).or_else(|| named_after(entry))
+}
+
+/// The keys that only sign are often saved without saying where they go. Those of Apple are easy to tell by their lines.
+fn named_after(entry: &Entry) -> Option<&'static Service> {
+    let words = entry.name.to_lowercase().replace([' ', '-'], "_");
+    let is_called = |name: &str| named(name).is_some_and(|s| s.words.iter().any(|word| words.contains(word)));
+    match signer(entry).filter(|_| entry.hosts.is_empty())? {
+        Signer::AppleAds { .. } => named("Apple Ads"),
+        Signer::Apple { .. } if is_called("App Store Connect") => named("App Store Connect"),
+        Signer::Apple { .. } if is_called("Apple In-App Purchase") || has(entry, "BUNDLE_ID") => named("Apple In-App Purchase"),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -324,7 +479,42 @@ mod tests {
             Field::new("API_KEY", &format!("{start}0123456789abcdef0123456789abcdef"), FieldKind::Secret),
         ];
         entry.hosts = service.hosts.iter().map(|h| h.to_string()).collect();
+        if service.name.starts_with("App") && service.docs.contains("developer.apple.com") {
+            let more = if service.name == "Apple Ads" { ["TEAM_ID", "CLIENT_ID"] } else { ["ISSUER_ID", "BUNDLE_ID"] };
+            entry.fields.extend(["KEY_ID"].iter().chain(&more).map(|name| Field::new(name, "ABC", FieldKind::Text)));
+            entry.fields.push(Field::new("PRIVATE_KEY", &crate::sign::key_for_tests(), FieldKind::Secret));
+        }
+        complete(&mut entry);
         entry
+    }
+
+    #[test]
+    fn knows_who_signs() {
+        let text = |name: &str| Field::new(name, "ABC", FieldKind::Text);
+        let entry = |fields: Vec<Field>| {
+            let mut entry = Entry::new("E");
+            entry.fields = fields;
+            complete(&mut entry);
+            entry
+        };
+        let key = || Field::new("PRIVATE_KEY", &crate::sign::key_for_tests(), FieldKind::Secret);
+        let apple = entry(vec![key(), text("KEY_ID"), text("ISSUER_ID"), text("BUNDLE_ID")]);
+        assert!(apple.renew.is_none());
+        // Each one needs something different from the same key.
+        assert!(!sign_of(&apple, "api.appstoreconnect.apple.com").unwrap().claims.contains_key("bid"));
+        assert_eq!(sign_of(&apple, "api.storekit.itunes.apple.com").unwrap().claims["bid"], "{{BUNDLE_ID}}");
+
+        let account =
+            json!({ "type": "service_account", "private_key": crate::sign::key_for_tests(), "client_email": "me@x.iam", "private_key_id": "1" }).to_string();
+        let ads = entry(vec![key(), text("KEY_ID"), text("TEAM_ID"), text("CLIENT_ID")]);
+        let google = entry(vec![Field::file("ACCOUNT", "account.json", account.as_bytes())]);
+        let github = entry(vec![key(), text("APP_ID"), text("INSTALLATION_ID")]);
+        for (entry, name) in [(ads, "ACCESS_TOKEN"), (google, "ACCESS_TOKEN"), (github, "TOKEN")] {
+            assert!(entry.is_completed && entry.fields.iter().any(|f| f.name == name && f.value.is_empty()));
+            let ready = http::prepare(&entry.renew.as_ref().unwrap().request.http(), &entry, true).unwrap();
+            assert!(!ready.url.as_str().contains("%7B"));
+        }
+        assert!(sign_of(&entry(vec![key(), text("OTHER")]), "x.com").is_none());
     }
 
     #[test]

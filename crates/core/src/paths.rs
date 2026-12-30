@@ -47,6 +47,11 @@ pub fn endpoint(home: &Path) -> PathBuf {
     }
 }
 
+/// The one Git and SSH connect to.
+pub fn ssh_endpoint(home: &Path) -> PathBuf {
+    if cfg!(windows) { PathBuf::from(format!("{}-ssh", endpoint(home).display())) } else { home.join("ssh.sock") }
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct Suggestion {
     pub name: String,

@@ -19,8 +19,11 @@ use std::{
 
 use akv_core::{
     hub::{Alert, Event, Hub, RequestKind},
-    ipc, paths,
+    ipc,
+    model::Capability,
+    paths,
     peer::{Trust, Verifier},
+    ssh,
 };
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
 
@@ -99,6 +102,10 @@ fn start(app: &AppHandle) -> akv_core::Result<()> {
     ipc::serve(&paths::endpoint(&home), hub.clone(), Verifier::new(&tool())?)?;
     tray::create(app).map_err(|e| akv_core::Error(e.to_string()))?;
     alerts::start(app);
+    // Without it, only Git and SSH stop working.
+    if let Err(error) = ssh::serve(&paths::ssh_endpoint(&home), hub.clone()) {
+        eprintln!("Git and SSH can't use the vault: {error}");
+    }
     if let Some(key) = identity::remembered() {
         let _ = hub.unlock_with(key);
     }
@@ -115,6 +122,7 @@ fn start(app: &AppHandle) -> akv_core::Result<()> {
     every(TEN_MINUTES, &hub, Hub::test_due);
     every(TEN_MINUTES, &hub, Hub::guard_due);
     every(TEN_MINUTES, &hub, Hub::revoke_due);
+    every(TEN_MINUTES, &hub, Hub::update_due);
     every(Duration::from_secs(60), &hub, Hub::watch);
     if std::env::args().any(|a| a == "--hidden") {
         windows::hide_from_dock(app);
@@ -147,9 +155,11 @@ fn react(app: &AppHandle, event: Event) {
                 RequestKind::Brake { reason } => (format!("{} was stopped", request.agent), reason.clone()),
                 RequestKind::Credentials { request: wanted, .. } => (format!("{} needs {}", request.agent, wanted.entry), wanted.reason.clone()),
             };
-            // A new host deserves a proper look, and so does someone the app doesn't know. Confirming needs the window.
+            // A new host and what can't be undone deserve a proper look, and so does someone the app doesn't know.
+            // Confirming needs the window.
             let is_known = matches!(request.trust, Trust::Verified | Trust::Confirmed);
-            let is_simple = is_known && matches!(&request.kind, RequestKind::Access { new_host: None, .. }) && !settings.confirm;
+            let is_plain = matches!(&request.kind, RequestKind::Access { new_host: None, capabilities, .. } if !capabilities.contains(&Capability::Delete));
+            let is_simple = is_known && is_plain && !settings.confirm;
             // Whoever is asleep will see it on the icon.
             if hub.is_quiet() {
                 return;

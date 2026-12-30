@@ -1,12 +1,20 @@
 //! Dates the way people and agents write them.
 
-use time::{Date, OffsetDateTime, Time, format_description::well_known::Iso8601};
+use time::{
+    Date, OffsetDateTime, Time,
+    format_description::well_known::{Iso8601, Rfc3339},
+};
 
 use crate::{Error, Result, now};
 
 /// `2027-01-31`
 pub fn date(ms: u64) -> String {
     OffsetDateTime::from_unix_timestamp((ms / 1000) as i64).map(|t| t.date().to_string()).unwrap_or_default()
+}
+
+/// `2027-01-31T10:00:00Z`, the way services write it.
+pub fn moment(text: &str) -> Option<u64> {
+    OffsetDateTime::parse(text.trim(), &Rfc3339).ok().and_then(|t| u64::try_from(t.unix_timestamp()).ok()).map(|seconds| seconds * 1000)
 }
 
 /// `90m`, `12h`, `30d` or `2027-01-31`, which lasts until that day ends. `never` is 0.
@@ -41,6 +49,8 @@ mod tests {
         assert!(near("90", 90) && near("90m", 5400) && near("12h", 43200) && near("30d", 2_592_000));
         assert_eq!(parse("never"), Ok(0));
         assert_eq!(date(parse("2027-01-31").unwrap()), "2027-01-31");
+        assert_eq!(moment("2027-01-31T10:00:00Z"), Some(1_801_389_600_000));
+        assert_eq!(moment("soon"), None);
         assert!(["", "soon", "31/01/2027", "2027-02-31", "-5d", "99999999999d"].iter().all(|t| parse(t).is_err()));
     }
 }

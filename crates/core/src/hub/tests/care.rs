@@ -583,3 +583,26 @@ fn changes_a_key_without_breaking_anything() {
     keys.lock().unwrap().push("third-key-1234567890".into());
     assert!(!change("third-key-1234567890", false).unwrap().revoke);
 }
+
+#[test]
+fn a_newer_version_is_a_suggestion_until_they_say_no() {
+    let app = app();
+    let update = |version: &str| Update { version: version.into(), url: format!("https://example.com/{version}") };
+    app.hub.lock_state().update = Some(update("9.0.0"));
+    assert_eq!(app.suggestions()[0], "update");
+    app.hub.dismiss("update:9.0.0").unwrap();
+    assert!(!app.suggestions().contains(&"update".to_string()));
+    app.hub.lock_state().update = Some(update("9.1.0"));
+    assert!(app.suggestions().contains(&"update".to_string()), "the next one is news again");
+}
+
+#[test]
+fn deleting_is_never_suggested_as_something_to_allow() {
+    let app = app();
+    app.add("Echo", |_| {});
+    let id = app.hub.view().vaults[0].entries[0].entry.id.clone();
+    for _ in 0..9 {
+        app.hub.lock_state().note_allowed("Codex", Some(&id), &[Capability::Delete]);
+    }
+    assert_eq!(app.hub.lock_state().allowed("Codex", &id), 0);
+}

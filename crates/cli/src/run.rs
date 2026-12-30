@@ -1,25 +1,34 @@
-//! Runs a command with values in its environment and hides them in its output.
+//! Runs a command with values in its environment and hides them in its output, or with fake ones.
 
 use std::{
     collections::BTreeMap,
     io::{Read, Write},
+    path::Path,
     process::{Command, Stdio},
     sync::mpsc::channel,
     time::Duration,
 };
 
-use akv_core::{Error, Result, bail, dotenv, proto::Op, redact::Redactor};
+use akv_core::{
+    Error, Result, bail, dotenv,
+    model::{Field, FieldKind},
+    proto::{Op, Proxy},
+    proxy,
+    redact::Redactor,
+};
 
-use crate::{Arguments, ask};
+use crate::{Arguments, ask_with};
 
 pub fn run(mut arguments: Arguments, wait: u64) -> Result<u8> {
     let (mut entries, mut env_files, mut as_files, mut command) = (vec![], vec![], vec![], vec![]);
+    let mut is_fake = false;
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--" => {
                 command = arguments.0.by_ref().collect();
                 break;
             }
+            "--fake" => is_fake = true,
             "-e" => entries.push(arguments.value("-e")?),
             "--env-file" => env_files.push(arguments.value("--env-file")?),
             "--file" => as_files.push(arguments.value("--file")?),
@@ -42,15 +51,30 @@ pub fn run(mut arguments: Arguments, wait: u64) -> Result<u8> {
         bail!("Usage: akv run -e ENTRY -- COMMAND");
     }
     let directory = std::env::current_dir()?.to_string_lossy().into_owned();
-    let values = ask(Op::Run { entries, references, command: command.clone(), directory }, wait)?.values.unwrap_or_default();
+    let called = command.clone();
+    let op = if is_fake { Op::Fake { entries, references, command, directory } } else { Op::Run { entries, references, command, directory } };
+    // With fake values, the app stops listening when this connection ends.
+    let (reply, _connection) = ask_with(op, wait, None)?;
+    let command = called;
+    let mut values = reply.values.unwrap_or_default();
+    if let Some(message) = reply.message {
+        eprintln!("akv: {message}");
+    }
 
-    variables.extend(values.iter().map(|f| (f.name.clone(), f.value.clone())));
     let folder = tempfile::Builder::new().prefix("akv-").tempdir()?; // Only this user can open it. Deleted at the end.
-    for name in as_files {
-        let field = values.iter().find(|f| f.name == name).ok_or_else(|| Error(format!("There's no field named {name}.")))?;
-        let path = folder.path().join(&name);
-        std::fs::write(&path, &field.value)?;
-        variables.insert(name, path.to_string_lossy().into_owned());
+    for name in &as_files {
+        if !values.iter().any(|f| f.name == *name) {
+            bail!("There's no field named {name}.");
+        }
+    }
+    for field in &values {
+        let value = if field.kind == FieldKind::File || as_files.contains(&field.name) { write(folder.path(), field)? } else { field.value.clone() };
+        variables.insert(field.name.clone(), value);
+    }
+    if let Some(proxy) = reply.proxy {
+        variables.extend(trusting(&proxy, folder.path())?);
+        // Fake ones can be seen by anyone, and hiding them would only confuse.
+        values.clear();
     }
 
     let mut child = program(&command[0]);
@@ -85,6 +109,41 @@ pub fn run(mut arguments: Arguments, wait: u64) -> Result<u8> {
         return Ok(128 + signal as u8);
     }
     Ok(status.code().unwrap_or(1) as u8)
+}
+
+/// Puts a value in a file of its own and returns where. A certificate keeps its name, because some programs look at it.
+fn write(folder: &Path, field: &Field) -> Result<String> {
+    let name = Path::new(&field.file).file_name().map_or_else(|| field.name.clone().into(), ToOwned::to_owned);
+    let folder = folder.join(&field.name);
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join(name);
+    std::fs::write(&path, field.bytes())?;
+    // SSH refuses private keys that others could read.
+    #[cfg(unix)]
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// What makes programs send their web requests through the app, and trust it. Each one has its own way.
+fn trusting(proxy: &Proxy, folder: &Path) -> Result<BTreeMap<String, String>> {
+    let (all, only) = (folder.join("certificates.pem"), folder.join("certificate.pem"));
+    std::fs::write(&all, proxy::trusted(&proxy.certificate))?;
+    std::fs::write(&only, &proxy.certificate)?;
+    let (all, only) = (all.to_string_lossy().into_owned(), only.to_string_lossy().into_owned());
+    let mut variables = BTreeMap::new();
+    // Ruby looks at the second one also for https.
+    for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+        variables.insert(name.to_string(), proxy.url.clone());
+    }
+    for name in ["NO_PROXY", "no_proxy"] {
+        variables.insert(name.into(), "localhost,127.0.0.1,::1".into());
+    }
+    variables.insert("NODE_USE_ENV_PROXY".into(), "1".into());
+    variables.insert("NODE_EXTRA_CA_CERTS".into(), only);
+    for name in ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "AWS_CA_BUNDLE", "DENO_CERT", "CARGO_HTTP_CAINFO", "PIP_CERT"] {
+        variables.insert(name.into(), all.clone());
+    }
+    Ok(variables)
 }
 
 #[cfg(not(windows))]

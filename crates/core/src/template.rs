@@ -1,8 +1,13 @@
-//! Fills `{{FIELD}}` and `{{basic USER_FIELD:PASSWORD_FIELD}}`.
+//! Fills `{{FIELD}}`, `{{basic USER_FIELD:PASSWORD_FIELD}}` (or `{{basic 'user':PASSWORD_FIELD}}`), `{{FIELD.name}}` for something inside a JSON file, and `{{jwt}}`
+//! for a token signed with the entry's private key.
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 
-use crate::{Result, bail, model::Field};
+use crate::{
+    Result, bail, http,
+    model::{Field, Sign},
+    sign,
+};
 
 pub struct Filled {
     pub text: String,
@@ -11,22 +16,50 @@ pub struct Filled {
     pub changed: bool,
 }
 
+/// The value of a line, or of something inside it if it's JSON.
+pub fn find(name: &str, fields: &[Field]) -> Option<String> {
+    if let Some(field) = fields.iter().find(|f| f.name == name) {
+        return Some(field.text().into_owned());
+    }
+    let (field, path) = name.split_once('.')?;
+    http::pick(&fields.iter().find(|f| f.name == field)?.bytes(), path).ok()
+}
+
 /// Text that isn't a placeholder for one of `fields` is an error, or stays as it is if `keep_unknown`.
-pub fn fill(text: &str, fields: &[Field], keep_unknown: bool, encode: fn(&str) -> String) -> Result<Filled> {
+pub fn fill(text: &str, fields: &[Field], sign: Option<&Sign>, keep_unknown: bool, encode: fn(&str) -> String) -> Result<Filled> {
     let mut filled = Filled { text: String::with_capacity(text.len()), derived: Vec::new(), changed: false };
     let mut rest = text;
     while let Some(start) = rest.find("{{") {
         let Some(length) = rest[start..].find("}}") else { break };
         let (before, inside) = (&rest[..start], rest[start + 2..start + length].trim());
         filled.text.push_str(before);
-        let find = |name: &str| fields.iter().find(|f| f.name == name).map(|f| f.value.as_str());
+        let find = |name: &str| self::find(name, fields);
+        let mut words = inside.split_whitespace();
         let value = match inside.strip_prefix("basic ").and_then(|pair| pair.trim().split_once(':')) {
-            Some((user, password)) => find(user).zip(find(password)).map(|(user, password)| {
-                let basic = BASE64.encode(format!("{user}:{password}"));
-                filled.derived.push(basic.clone());
-                basic
-            }),
-            None => find(inside).map(String::from),
+            // `'me'` is just that, and not the name of a line.
+            Some(pair) => [pair.0, pair.1]
+                .map(|part| part.strip_prefix('\'').and_then(|p| p.strip_suffix('\'')).map(String::from).or_else(|| find(part)))
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+                .map(|pair| {
+                    let basic = BASE64.encode(pair.join(":"));
+                    filled.derived.push(basic.clone());
+                    basic
+                }),
+            None => match (find(inside), sign, words.next()) {
+                (None, Some(sign), Some("jwt")) => {
+                    let extra: Vec<_> = words.filter_map(|word| word.split_once('=')).collect();
+                    let token = sign::token(sign, fields, &extra)?;
+                    filled.derived.push(token.clone());
+                    Some(token)
+                }
+                (value, ..) => {
+                    if inside.contains('.') {
+                        filled.derived.extend(value.clone());
+                    }
+                    value
+                }
+            },
         };
         match value {
             Some(value) => {
@@ -40,6 +73,9 @@ pub fn fill(text: &str, fields: &[Field], keep_unknown: bool, encode: fn(&str) -
             }
             None => {
                 let names: Vec<_> = fields.iter().map(|f| f.name.as_str()).collect();
+                if inside == "jwt" || inside.starts_with("jwt ") {
+                    bail!("The app doesn't know how to sign tokens for this entry. Say how with `akv edit ENTRY --json '{{\"sign\": …}}'`.");
+                }
                 bail!("{{{{{inside}}}}} doesn't match a field. Fields: {}.", names.join(", "));
             }
         }

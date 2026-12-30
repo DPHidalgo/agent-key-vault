@@ -3,26 +3,41 @@
 import { button, call, choices, dialog, fold, h, iconButton, labeled, select } from './dom.js';
 import { glyph } from './glyphs.js';
 
-export const CAPABILITIES = {
-  fetch: ['Read from the web', 'Web requests that only read. The values stay in the app.'],
-  send: ['Change things on the web', 'Web requests that can change something. The values stay in the app.'],
-  elsewhere: ['Use new places', 'Send the values to a site that isn’t on the entry’s list.'],
-  run: ['Run commands', 'The command receives the values. They’re hidden in its output, but a program could still leak them.'],
-  code: ['Read one-time codes', 'Only the current code, never its setup.'],
-  change: ['Save and describe', 'New values, descriptions and new entries. Earlier values are kept.'],
-  see: ['See the values', 'The agent reads them, so they end up in its conversation.'],
+const GROUPS = {
+  'On the web': {
+    fetch: ['Read from the web', 'Web requests that only read. The values stay in the app.'],
+    send: ['Change things on the web', 'Web requests that can change something. The values stay in the app.'],
+    delete: ['Delete things on the web', 'Web requests that delete something, maybe for good. The values stay in the app.'],
+    elsewhere: ['Use new places', 'Send the values to a site that isn’t on the entry’s list.'],
+  },
+  'With Git and SSH': {
+    pull: ['Get code', 'Clone and pull. The key stays in the app.'],
+    push: ['Push code', 'Send commits, branches and tags. The key stays in the app.'],
+    login: ['Log in to other computers', 'Open a session with SSH, and do anything there. The key stays in the app.'],
+    sign: ['Sign as you', 'Put your signature on commits, tags or files. The key stays in the app.'],
+  },
+  'Everything else': {
+    run: ['Run commands', 'The command receives the values. They’re hidden in its output, but a program could still leak them.'],
+    code: ['Read one-time codes', 'Only the current code, never its setup.'],
+    change: ['Save and describe', 'New values, descriptions and new entries. Earlier values are kept.'],
+    see: ['See the values', 'The agent reads them, so they end up in its conversation.'],
+  },
 };
+const GIT = 'With Git and SSH';
+export const CAPABILITIES = Object.assign({}, ...Object.values(GROUPS));
+
 const every = (decision, others) => ({ ...Object.fromEntries(Object.keys(CAPABILITIES).map((key) => [key, decision])), ...others });
+const NEEDS_YOU = { elsewhere: 'ask', delete: 'ask', push: 'ask', login: 'ask', sign: 'ask' };
 export const PRESETS = {
   ask: every('ask', { see: 'never' }),
-  free: every('always', { elsewhere: 'ask', see: 'never' }),
+  free: every('always', { ...NEEDS_YOU, see: 'never' }),
   all: every('always'),
   off: every('never'),
 };
 export const PRESET_NAMES = { ask: 'Ask first', free: 'Don’t ask', all: 'No limits', off: 'No access' };
 const PRESET_HINTS = {
   ask: 'You approve each use, once or for longer.',
-  free: 'Agents use it on their own. They never see the values, and a new place still asks you.',
+  free: 'Agents use it on their own. Deleting, pushing code, signing as you and new places still ask you, and they never see the values.',
   all: 'Agents can do anything, including reading the values and sending them anywhere.',
   off: 'Agents don’t even know it exists.',
   custom: 'Your own mix.',
@@ -36,22 +51,28 @@ const meaning = (name, trust) => ({
 }[trust] ?? `The app doesn’t know who ${name} is, so this is for any program with that name.`);
 const trustOf = (known, agent) => known.find(({ name }) => name === agent)?.trust ?? 'unknown';
 
+/** The permissions that came later, where nobody has said anything about them. The app decides the same in `policy.rs`. */
+export function filled(access) {
+  const later = (key, wider, isFree = access.see === 'always') => ({ [key]: access[key] ?? (access[wider] === 'never' ? 'never' : isFree ? 'always' : 'ask') });
+  return { ...access, ...later('delete', 'send'), ...later('pull', 'run', access.see === 'always' || access.fetch === 'always'), ...later('push', 'run'), ...later('login', 'run'), ...later('sign', 'run') };
+}
 const isSame = (a, b) => Object.keys(CAPABILITIES).every((key) => a[key] === b[key]);
 
 /** Which preset it is, `same` if it follows the level above, or `custom`. */
 export function presetOf(access) {
   if (!Object.keys(access).length) return 'same';
-  return Object.keys(PRESETS).find((key) => isSame(PRESETS[key], access)) ?? 'custom';
+  return Object.keys(PRESETS).find((key) => isSame(PRESETS[key], filled(access))) ?? 'custom';
 }
 
-/** What applies to a vault, or to an entry in it, where they say nothing. */
-export const above = (settings, vault) => ({ ...PRESETS.ask, ...settings.access, ...(vault?.access ?? {}) });
+const { delete: _delete, pull: _pull, push: _push, login: _login, sign: _sign, ...FIRST } = PRESETS.ask;
+/** What's been said about a vault, or about an entry in it, where they say nothing. The later permissions may be missing. */
+export const above = (settings, vault) => ({ ...FIRST, ...settings.access, ...(vault?.access ?? {}) });
 
 /**
  * `item` has `access` for everyone and `agents` with exceptions. `base` is what applies where it says nothing, and
  * `sameLabel` what to call that. The settings have nothing above them. `save(access, agents)` stores both.
  */
-export function accessEditor(id, item, base, sameLabel, known, save) {
+export function accessEditor(id, item, base, sameLabel, known, save, hasGit = true) {
   const { access, agents } = item;
   const effective = { ...base, ...access };
   const current = sameLabel ? presetOf(access) : presetOf(effective);
@@ -69,29 +90,28 @@ export function accessEditor(id, item, base, sameLabel, known, save) {
     choices(id, options, current, (key) => key !== 'custom' && save(key === 'same' ? {} : PRESETS[key], agents)),
     h('p', { class: 'hint' }, hint),
     fold(`${id}-details`, 'Choose each permission, or make exceptions for one agent', [
-      matrix(id, columns),
+      matrix(id, columns, hasGit),
       Object.keys(agents).map((agent) => [agent, trustOf(known, agent)]).filter(([, trust]) => trust !== 'verified').map(([agent, trust]) => h('p', { class: 'hint' }, meaning(agent, trust))),
       button([glyph('plus'), 'Exception for one agent…'], () => addException(known.filter(({ name }) => !agents[name]), change), { class: 'quiet' }),
     ], columns.length > 1),
   ];
 }
 
-/** Permissions down, agents across. */
-function matrix(id, columns) {
+/** Permissions down, agents across. The ones for Git only take up room where there's something to use them with. */
+function matrix(id, columns, hasGit) {
   const cell = ({ title, access, base, own, set }, key) => {
-    const value = access[key] ?? base[key];
+    const { [key]: _, ...rest } = access;
+    const value = filled({ ...base, ...access })[key];
     const options = Object.entries(DECISIONS);
-    if (own) options.unshift(['', `Same: ${DECISIONS[base[key]].toLowerCase()}`]);
-    return select(options, own ? (access[key] ?? '') : value, (decision) => {
-      const { [key]: _, ...rest } = access;
-      return set(decision ? { ...rest, [key]: decision } : rest);
-    }, { id: `${id}-${title.replace(/\W/g, '')}-${key}`, class: `decision ${value}${own && !access[key] ? ' same' : ''}`, 'aria-label': `${CAPABILITIES[key][0]}, ${title}` });
+    if (own) options.unshift(['', `Same: ${DECISIONS[filled({ ...base, ...rest })[key]].toLowerCase()}`]);
+    return select(options, own ? (access[key] ?? '') : value, (decision) => set(decision ? { ...rest, [key]: decision } : rest), { id: `${id}-${title.replace(/\W/g, '')}-${key}`, class: `decision ${value}${own && !access[key] ? ' same' : ''}`, 'aria-label': `${CAPABILITIES[key][0]}, ${title}` });
   };
+  const row = ([key, [name, hint]]) => h('tr', {}, h('th', { scope: 'row' }, name, h('small', {}, hint)), columns.map((column) => h('td', {}, cell(column, key))));
   return h('div', { class: 'scroll' }, h('table', { class: 'matrix' },
     h('thead', {}, h('tr', {}, h('th', {}), columns.map(({ title, remove }) =>
       h('th', { scope: 'col' }, h('span', { class: 'column' }, title, remove && iconButton('close', `Remove the exception for ${title}`, remove)))))),
-    h('tbody', {}, Object.entries(CAPABILITIES).map(([key, [name, hint]]) =>
-      h('tr', {}, h('th', { scope: 'row' }, name, h('small', {}, hint)), columns.map((column) => h('td', {}, cell(column, key))))))));
+    Object.entries(GROUPS).filter(([group]) => hasGit || group !== GIT).map(([group, keys]) => h('tbody', {},
+      h('tr', { class: 'group-name' }, h('th', { scope: 'rowgroup', colSpan: columns.length + 1 }, group)), Object.entries(keys).map(row)))));
 }
 
 function addException(known, save) {

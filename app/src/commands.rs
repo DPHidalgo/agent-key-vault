@@ -18,6 +18,8 @@ use akv_core::{
     proto::Outcome,
     scan::{self, Found},
     services::{SERVICES, Service},
+    sign, updates,
+    vault::write_private,
 };
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde::Serialize;
@@ -129,6 +131,8 @@ struct Screen {
     opens_at_login: bool,
     notifications_blocked: bool,
     connections: Vec<connect::Agent>,
+    version: &'static str,
+    tool: PathBuf,
 }
 
 #[tauri::command(async)]
@@ -140,6 +144,8 @@ fn view(app: AppHandle, hub: App<'_>) -> Screen {
         opens_at_login: app.autolaunch().is_enabled().unwrap_or(false),
         notifications_blocked: alerts::are_blocked(),
         connections: connect::agents(),
+        version: updates::CURRENT,
+        tool: crate::tool(),
     }
 }
 
@@ -177,6 +183,19 @@ fn set_opens_at_login(app: AppHandle, on: bool) -> Reply {
 #[tauri::command(async)]
 fn pick_folder(app: AppHandle) -> Option<PathBuf> {
     app.dialog().file().blocking_pick_folder()?.into_path().ok()
+}
+
+/// Writes a file of an entry wherever the person says. Only they can read it.
+#[tauri::command(async)]
+fn save_copy(app: AppHandle, hub: App<'_>, vault: String, entry: String, field: String) -> Reply<bool> {
+    hub.touch();
+    let entry = plain(hub.reveal(&vault, &entry))?;
+    let field = plain(entry.field(&field))?;
+    let Some(path) = app.dialog().file().set_file_name(&field.file).blocking_save_file() else { return Ok(false) };
+    let path = path.into_path().map_err(|e| e.to_string())?;
+    hub.used_by_person(&entry.id);
+    write_private(&path, &field.bytes()).map_err(|e| format!("Couldn't save it: {e}"))?;
+    Ok(true)
 }
 
 #[tauri::command(async)]
@@ -277,6 +296,12 @@ fn services() -> &'static [Service] {
 #[tauri::command]
 fn random_password(length: usize) -> String {
     random_text(length.clamp(8, 1024))
+}
+
+/// A private key for Git and SSH. The page of its entry shows the public half.
+#[tauri::command(async)]
+fn new_ssh_key(name: String) -> String {
+    sign::new_ssh_key(&name).to_string()
 }
 
 /// What the last search of this computer found. The values stay here; the window only gets the outcomes.
@@ -389,6 +414,8 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         read_setup,
         services,
         random_password,
+        new_ssh_key,
+        save_copy,
         find_credentials,
         save_found,
         set_settings,

@@ -2,9 +2,9 @@
 // and stays in its place until all of them are, so nothing moves under the pointer.
 
 import { CAPABILITIES } from './access.js';
-import { agentName, button, call, doubt, h, icon, iconButton, nameOf, numberButtons, passwordInput, place, plural, say, toggle, valueInput, whyNumber } from './dom.js';
+import { agentName, button, call, doubt, filler, h, icon, iconButton, nameOf, numberButtons, passwordInput, place, plural, say, toggle, whyNumber } from './dom.js';
 import { emblem, glyph } from './glyphs.js';
-import { fillIn, hostOf } from './requests.js';
+import { fillIn, hostOf, whyOnce } from './requests.js';
 
 const SETTLES_AFTER = 800;
 const SAYS_SO_FOR = 1300;
@@ -14,8 +14,10 @@ const STILL_STOPPED = 'Still stopped';
 const WRONG = 'Refused: not its number';
 /** What each kind of use is called when there's little room, its drawing, and its name where there's no host. */
 const USES = {
-  fetch: ['Read', 'globe'], send: ['Change', 'globe'], run: ['Command', 'terminal', 'Run a command'], code: ['Code', 'clock', 'Read the current code'], change: ['Edit', 'edit', 'Change the entry'], see: ['Shows it', 'show', 'See the values'], elsewhere: ['New place', 'globe'],
+  fetch: ['Read', 'globe'], send: ['Change', 'globe'], delete: ['Delete', 'trash'], run: ['Command', 'terminal', 'Run a command'], code: ['Code', 'clock', 'Read the current code'], change: ['Edit', 'edit', 'Change the entry'], see: ['Shows it', 'show', 'See the values'], elsewhere: ['New place', 'globe'],
+  pull: ['Pull', 'terminal', 'Get code'], push: ['Push', 'terminal', 'Push code'], login: ['Log in', 'terminal', 'Log in with SSH'], sign: ['Sign', 'edit', 'Sign as you'],
 };
+const DOES = { fetch: 'Read from', send: 'Change something on', delete: 'Delete something on' };
 
 const card = h('section', { class: 'notice', role: 'dialog', 'aria-label': 'Agent Key Vault' });
 let view;
@@ -138,9 +140,9 @@ const choose = (row, number) => answer(async () => {
     ended(row, WRONG);
   }
 });
-const allow = (list) => answerEach(list, ({ entry }) => {
+const allow = (list) => answerEach(list, ({ entry, isOnce }) => {
   // There's nowhere to keep a rule for something that doesn't exist yet.
-  const [key, , outcome] = LASTS.find(([name]) => name === (entry ? lasts : 'once'));
+  const [key, , outcome] = LASTS.find(([name]) => name === (entry && !isOnce ? lasts : 'once'));
   return [outcome, { allow: true, lasts: key }];
 });
 
@@ -181,15 +183,15 @@ function splitLink(link) {
 
 /** What an agent wants to do, in one place and one line. */
 function describe({ action, capabilities, newHost }) {
-  const main = ['see', 'run', 'send', 'fetch', 'code', 'change'].find((key) => capabilities.includes(key)) ?? capabilities[0];
+  const main = ['see', 'run', 'delete', 'send', 'push', 'login', 'sign', 'pull', 'fetch', 'code', 'change'].find((key) => capabilities.includes(key)) ?? capabilities[0];
   const [short, drawing, name] = USES[main];
   const [, method, link] = /^(\S+) (https?:\/\/\S+)/.exec(action) ?? [];
-  const parts = link && ['fetch', 'send'].includes(main) && splitLink(link);
+  const parts = link && main in DOES && splitLink(link);
   return {
-    drawing, tag: newHost ? 'New place' : short, isRisky: Boolean(newHost) || main === 'see',
+    drawing, tag: newHost ? 'New place' : short, isRisky: Boolean(newHost) || ['see', 'delete'].includes(main),
     title: newHost ?? parts?.host ?? name ?? CAPABILITIES[main][0],
     text: parts ? `${method} ${parts.rest}${action.slice(method.length + 1 + link.length)}` : action,
-    line: newHost ?? (parts ? `${main === 'fetch' ? 'Read from' : 'Change something on'} ${parts.host}` : action.split('\n')[0]),
+    line: newHost ?? (parts ? `${DOES[main]} ${parts.host}` : action.split('\n')[0]),
     warning: newHost ? null : ['see', 'run'].includes(main) && CAPABILITIES[main][1],
   };
 }
@@ -198,6 +200,7 @@ const cards = {
   access(row) {
     const { icon: image, entry, entryName, vaultName, newHost, directory, allowed } = row.request;
     const { drawing, tag, isRisky, title, text, warning } = describe(row.request);
+    const why = whyOnce(row.request);
     return [
       head(badge(image, entryName), [agentName(row.request), ` wants to use ${entryName}`], vaultName),
       doubt(row.request),
@@ -206,8 +209,8 @@ const cards = {
       newHost && hint(`${entryName} has never been sent there. Allow it only if you recognize it.`),
       warning && hint(warning),
       allowed > 1 && !newHost && hint(`You’ve already allowed it ${allowed} times.`),
-      entry && duration(),
-      actions(button('Refuse', () => refuse([row])), button('Allow', () => allow([row]), { class: 'primary' })),
+      why ? hint(why) : entry && duration(),
+      actions(button('Refuse', () => refuse([row])), button(why ? 'Allow once' : 'Allow', () => allow([row]), { class: 'primary' })),
     ];
   },
 
@@ -239,11 +242,11 @@ const cards = {
     const vault = vaults.find((item) => item.entries.includes(existing)) ?? vaults[0];
     const hosts = [...new Set([...(existing?.hosts ?? []), ...wanted.hosts])];
     const fields = wanted.fields.map(({ name: field, kind, hint: help }) => {
-      const value = valueInput(kind, '', help ? { placeholder: help } : {});
-      return { name: field, kind, value, row: h('label', {}, h('span', {}, field), h('div', {}, value.input, value.show)) };
+      const { nodes, read } = filler(kind, help ? { placeholder: help } : {});
+      return { name: field, read, row: h(kind === 'file' ? 'section' : 'label', { class: 'fill' }, h('span', {}, field), h('div', {}, nodes)) };
     });
     return h('form', { onsubmit: submitted(async () => {
-      await fillIn(row.request, vault.id, existing, fields.map(({ name: field, kind, value }) => ({ name: field, kind, value: value.input.value })), { name, hosts });
+      await fillIn(row.request, vault.id, existing, fields.map(({ name: field, read }) => ({ name: field, ...read() })), { name, hosts });
       ended(row, 'Saved');
     }) }, top, doubt(row.request), h('div', { class: 'fields' }, fields.map(({ row: line }) => line)),
       hint(`Saved in ${vault.name}. ${agent} never sees it${hosts.length ? `, and it can only be sent to ${hosts.join(', ')}` : ''}. `,
@@ -309,7 +312,7 @@ function listCard() {
           request.kind !== 'brake' && iconButton('close', `Refuse ${name}`, () => refuse([row]), { class: 'round' }),
           isUse ? iconButton('check', `Allow ${name}`, () => allow([row]), { class: 'round primary' }) : iconButton(drawing, `${step} ${name}`, open, { class: 'round primary' })]);
     })),
-    allowed.length > 0 && duration(),
+    allowed.some(({ request }) => !request.isOnce) && duration(),
     actions(button(left.length > 1 ? 'Refuse all' : 'Refuse', () => refuse(left)),
       allowed.length > 0 && button(allowed.length === 1 ? `Allow ${allowed[0].request.entryName}` : allowed.length === left.length ? `Allow all ${allowed.length}` : `Allow ${allowed.length}`, () => allow(allowed), { class: 'primary' })),
   ];

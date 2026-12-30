@@ -1,4 +1,4 @@
-import { above, accessEditor, PRESETS } from './access.js';
+import { above, accessEditor, filled, PRESETS } from './access.js';
 import { yourAgents } from './agents.js';
 import { button, call, choices, day, dialog, h, iconButton, menuButton, newPassword, passwordInput, say, select, setting, toggle } from './dom.js';
 import { glyph } from './glyphs.js';
@@ -24,7 +24,7 @@ const LEVELS = {
 
 const levelOf = (settings) => Object.keys(LEVELS).find((key) => {
   const { access, confirm, lockMinutes } = LEVELS[key].settings;
-  const now = above(settings);
+  const now = filled(above(settings));
   return Object.keys(access).every((name) => access[name] === now[name]) && confirm === settings.confirm && lockMinutes === settings.lockMinutes;
 });
 
@@ -108,7 +108,8 @@ const tabs = {
       h('section', {}, h('h2', {}, 'Connect your agents'),
         h('div', { class: 'card' }, view.connections.map(({ id, name, command }) => h('div', { class: 'setting' }, h('span', {}, name, h('code', {}, command)),
           iconButton('copy', `Copy the command for ${name}`, () => call('copy_text', { text: command })), id !== 'other' && button('Connect', async () => say(await call('connect_agent', { agent: id }))))),
-          setting('akv in the terminal', 'For scripts, and for agents without MCP.', button('Install', async () => say(await call('install_tool')))))),
+          setting('akv in the terminal', 'For scripts, and for agents without MCP.', button('Install', async () => say(await call('install_tool')))),
+          toggle('Git and SSH use the keys in the vault', settings.ssh, (ssh) => save({ ssh }), 'Only for the servers of the entries with an SSH key. It adds a few lines to your SSH settings, and turning it off takes them away.').row)),
     ];
   },
 
@@ -126,7 +127,8 @@ const tabs = {
       h('div', { class: 'card' },
         setting('Warn before something expires', 'In days.', number(settings.expiryDays, (expiryDays) => save({ expiryDays }), { fallback: 7, max: 365 })),
         setting('Check that everything still works', 'With a harmless request to each service. You hear about it only when something stops working.',
-          select([['', 'Only when asked'], ['1', 'Every day'], ['7', 'Every week'], ['30', 'Every month']], String(settings.testDays ?? ''), (days) => save({ testDays: days ? Number(days) : null })))),
+          select([['', 'Only when asked'], ['1', 'Every day'], ['7', 'Every week'], ['30', 'Every month']], String(settings.testDays ?? ''), (days) => save({ testDays: days ? Number(days) : null }))),
+        toggle('Say when there’s a new version', settings.updates, (updates) => save({ updates }), `You have ${view.version}. It asks GitHub once a day, and never installs anything by itself.`).row),
     ];
   },
 

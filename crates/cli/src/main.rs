@@ -1,12 +1,13 @@
 //! `akv`: how agents and scripts use Agent Key Vault.
 
+mod http;
 mod mcp;
 mod run;
 mod show;
 
 use std::{
-    collections::BTreeMap,
-    io::{IsTerminal, Read, Write},
+    fs::File,
+    io::{IsTerminal, Read, Seek, Write},
     path::PathBuf,
     process::{Command, ExitCode, Stdio},
     time::Duration,
@@ -14,10 +15,10 @@ use std::{
 
 use akv_core::{
     Error, Result, bail, git, ipc,
-    model::{FieldKind, Scopes, Verdict},
+    model::{Field, FieldKind, LARGEST_FILE, Scopes, Verdict},
     otp::Otp,
     paths,
-    proto::{Call, Changes, CredentialRequest, HttpRequest, Op, Outcome, Reply, Save, Summary, WantedField},
+    proto::{Call, Changes, CredentialRequest, Op, Outcome, Reply, Save, Summary, WantedField},
     scan, when,
 };
 
@@ -32,16 +33,22 @@ FIND
       Everything about one entry: instructions, documentation, scopes and examples.
 
 USE
-  akv http ENTRY METHOD URL [-H 'Name: value']... [-d DATA|@FILE|@-] [-i] [--save FIELD=path.in.json]...
+  akv http ENTRY METHOD URL [-H 'Name: value']... [-d DATA|@FILE|@-] [-F NAME=VALUE|NAME=@FILE]...
+           [-o FILE] [-i] [--timeout SECONDS] [--save FIELD=path.in.json]...
       Makes a web request from the app. Write {{FIELD}} where a value goes, in the URL or a header.
       Basic auth: -H 'Authorization: Basic {{basic USER_FIELD:PASSWORD_FIELD}}'
+      Signed token: -H 'Authorization: Bearer {{jwt}}', if `akv show` says the entry signs them.
+      -F sends a form, with files of any size. -o saves the answer in a file.
       --save keeps part of a JSON answer as a field, such as a new token, without showing it.
       -i also prints the status and headers. Exits with 22 for a 4xx or 5xx answer.
 
-  akv run [-e ENTRY]... [--env-file FILE]... [--file FIELD]... -- COMMAND [ARGS]...
+  akv run [--fake] [-e ENTRY]... [--env-file FILE]... [--file FIELD]... -- COMMAND [ARGS]...
       Runs a command with each field as an environment variable. Values are hidden in its output.
+      --fake gives it made-up values, and the app puts the real ones in its https requests. Each
+      request needs the same permission as with `akv http`.
       --env-file reads a .env where values can be links: STRIPE_KEY=akv://Stripe/API_KEY
-      --file writes a field to a temporary file and sets the variable to its path.
+      --file writes a field to a temporary file and sets the variable to its path. Certificates and
+      other files always go like that.
 
   akv code ENTRY [FIELD]
       Prints the current one-time code.
@@ -50,19 +57,22 @@ USE
       Prints a value. Off unless the user allowed it for this entry.
 
 SAVE
-  akv request ENTRY --field NAME[:text|:otp][=HINT]... [--host HOST]... [--reason TEXT] [--url LINK]
+  akv request ENTRY --field NAME[:text|:otp|:file][=HINT]... [--host HOST]... [--reason TEXT] [--url LINK]
       Asks the user to fill in credentials, and waits. Use it instead of asking for keys in the chat.
 
-  akv set ENTRY FIELD [--generate [LENGTH]] [--text|--otp] [--otp-image FILE] [--expires WHEN]
+  akv set ENTRY FIELD [--generate [LENGTH]] [--text|--otp] [--file PATH] [--otp-image FILE]
+           [--expires WHEN]
       Saves standard input, or a random value nobody sees:  gh auth token | akv set GitHub TOKEN
+      --file saves a certificate or any other file under 512 KB.
       --otp-image reads the QR code of a one-time code from a picture.
 
   akv edit ENTRY [--description TEXT] [--instructions TEXT] [--docs LINK]... [--host HOST]...
            [--scope 'NAME=read,write']... [--expires WHEN] [--delete-expired] [--json TEXT|@FILE|@-]
-      Describes an entry, or creates one. --json also takes how to check it and how to renew it:
+      Describes an entry, or creates one. --json also takes how to check it, renew it and sign with it:
       {\"test\": {\"url\": \"https://api.example.com/me\", \"headers\": {\"Authorization\": \"Bearer {{TOKEN}}\"}},
        \"renew\": {\"request\": {\"method\": \"POST\", \"url\": ..., \"body\": \"refresh_token={{REFRESH_TOKEN}}\"},
-                 \"save\": {\"ACCESS_TOKEN\": \"access_token\"}, \"lasts\": \"expires_in\"}}
+                 \"save\": {\"ACCESS_TOKEN\": \"access_token\"}, \"lasts\": \"expires_in\"},
+       \"sign\": {\"key\": \"PRIVATE_KEY\", \"header\": {\"kid\": \"{{KEY_ID}}\"}, \"claims\": {\"iss\": \"{{TEAM_ID}}\"}}}
 
   akv scan [PATH]... [--save|--save-all] [--only NAME]... [--vault VAULT] [--json]
       Looks for credentials in plain text on this computer (.env files, shell profiles, ~/.config, tools)
@@ -120,7 +130,7 @@ fn main() -> ExitCode {
             print!("{}", show::entry(&find(&name, wait)?));
             Ok(0)
         }),
-        "http" => http(rest, wait),
+        "http" => http::http(rest, wait),
         "run" => run::run(rest, wait),
         "request" => request(rest, wait),
         "wait" => rest.exactly("akv wait ID").and_then(|[id]| message(&ask(Op::Wait { id }, wait)?)),
@@ -131,7 +141,7 @@ fn main() -> ExitCode {
         "renew" => rest.exactly("akv renew ENTRY").and_then(|[entry]| message(&ask(Op::Renew { entry }, wait)?)),
         "code" => code(rest, wait),
         "get" => rest.exactly("akv get ENTRY FIELD").and_then(|[entry, field]| {
-            print!("{}", ask(Op::Get { entry, field }, wait)?.values.unwrap_or_default()[0].value);
+            std::io::stdout().write_all(&ask(Op::Get { entry, field }, wait)?.values.unwrap_or_default()[0].bytes())?;
             Ok(0)
         }),
         "leaks" => leaks(rest, wait),
@@ -141,6 +151,8 @@ fn main() -> ExitCode {
             mcp::serve();
             Ok(0)
         }
+        // What Git says to whatever signs its commits, if that's this: `gpg.ssh.program`.
+        "-Y" => keygen(rest),
         "help" | "-h" | "--help" => {
             println!("{USAGE}");
             Ok(0)
@@ -197,44 +209,72 @@ impl Arguments {
     }
 }
 
+fn connect() -> Result<ipc::Stream> {
+    let endpoint = paths::endpoint(&paths::home());
+    if let Ok(stream) = ipc::connect(&endpoint) {
+        return Ok(stream);
+    }
+    let missing = || Error("Agent Key Vault isn't running. Ask the user to open it.".into());
+    start_app().ok_or_else(missing)?;
+    let mut tries = (0..100).map(|_| std::thread::sleep(Duration::from_millis(100)));
+    tries.find_map(|_| ipc::connect(&endpoint).ok()).ok_or_else(missing)
+}
+
 /// Sends a request to the app, starting it if needed.
 pub fn call(op: Op, wait: u64) -> Result<Reply> {
-    let endpoint = paths::endpoint(&paths::home());
-    let mut stream = match ipc::connect(&endpoint) {
-        Ok(stream) => stream,
-        Err(_) => {
-            let missing = || Error("Agent Key Vault isn't running. Ask the user to open it.".into());
-            start_app().ok_or_else(missing)?;
-            (0..100)
-                .find_map(|_| {
-                    std::thread::sleep(Duration::from_millis(100));
-                    ipc::connect(&endpoint).ok()
-                })
-                .ok_or_else(missing)?
-        }
-    };
+    call_with(op, wait, None).map(|(reply, _)| reply)
+}
+
+/// `file` is what the request takes with it. The connection is for what comes after the reply.
+pub fn call_with(op: Op, wait: u64, mut file: Option<&mut File>) -> Result<(Reply, ipc::Stream)> {
+    let stream = connect()?;
     let call = Call { op, wait };
-    let _ = ipc::write(&mut stream, &call); // If the app turned us away, its reply says why.
-    let reply: Reply = ipc::read(&mut stream)?;
-    match (reply.error, reply.number, &reply.pending) {
-        (Some(error), ..) => Err(Error(error)),
-        // Whoever is looking at this terminal can read it now. An agent has to say it first.
-        (None, Some(number), Some(id)) if std::io::stderr().is_terminal() => {
-            eprintln!("akv: choose {number} in Agent Key Vault.");
-            let answer = self::call(Op::Wait { id: id.clone() }, wait)?;
-            if answer.pending.is_some() { Ok(answer) } else { self::call(call.op, wait) }
-        }
-        (error, ..) => Ok(Reply { error, ..reply }),
+    let _ = ipc::write(&stream, &call); // If the app turned us away, its reply says why.
+    let mut reply: Reply = ipc::read(&stream)?;
+    if reply.is_ready {
+        let file = file.as_mut().ok_or_else(|| Error("The app wants a file, and there's none.".into()))?;
+        file.rewind()?;
+        ipc::send(&stream, file)?;
+        reply = ipc::read(&stream)?;
     }
+    if let Some(error) = reply.error {
+        return Err(Error(error));
+    }
+    // Whoever is looking at this terminal can read it now. An agent has to say it first.
+    if let (Some(number), Some(id), true) = (reply.number, &reply.pending, std::io::stderr().is_terminal()) {
+        eprintln!("akv: choose {number} in Agent Key Vault.");
+        let (answer, stream) = call_with(Op::Wait { id: id.clone() }, wait, None)?;
+        return if answer.pending.is_some() { Ok((answer, stream)) } else { call_with(call.op, wait, file) };
+    }
+    Ok((reply, stream))
 }
 
 /// Like [`call`], but a request the person hasn't answered yet is an error that says what to do.
 fn ask(op: Op, wait: u64) -> Result<Reply> {
-    let reply = call(op, wait)?;
+    ask_with(op, wait, None).map(|(reply, _)| reply)
+}
+
+pub fn ask_with(op: Op, wait: u64, file: Option<&mut File>) -> Result<(Reply, ipc::Stream)> {
+    let (reply, stream) = call_with(op, wait, file)?;
     match &reply.pending {
         Some(id) => bail!("{} Run `akv wait {id}`, then repeat this command.", reply.message.unwrap_or_default()),
-        None => Ok(reply),
+        None => Ok((reply, stream)),
     }
+}
+
+/// Signs with a key of the vault: the system's own `ssh-keygen` does everything except that.
+fn keygen(arguments: Arguments) -> Result<u8> {
+    let system = PathBuf::from(r"C:\Windows\System32\OpenSSH\ssh-keygen.exe");
+    let program = if cfg!(windows) && system.exists() { system } else { "ssh-keygen".into() };
+    let mut command = Command::new(program);
+    let arguments: Vec<_> = arguments.0.collect();
+    let is_signing = arguments.first().is_some_and(|a| a == "sign");
+    command.arg("-Y").args(arguments).env("SSH_AUTH_SOCK", paths::ssh_endpoint(&paths::home()));
+    let status = command.status().map_err(|e| Error(format!("Couldn't run ssh-keygen: {e}")))?;
+    if !status.success() && is_signing {
+        eprintln!("akv: to sign with a key in the vault, turn on “Git and SSH use the keys in the vault” in the app's settings.");
+    }
+    Ok(status.code().unwrap_or(1) as u8)
 }
 
 fn start_app() -> Option<()> {
@@ -410,9 +450,9 @@ fn check_commit() -> u8 {
     }
     let (sender, answer) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let reply = ipc::connect(&paths::endpoint(&paths::home())).ok().and_then(|mut stream| {
-            ipc::write(&mut stream, &Call { op: Op::Leaks { paths: vec![], pieces, is_commit: true }, wait: 0 }).ok()?;
-            ipc::read::<Reply>(&mut stream).ok()?.leaks
+        let reply = ipc::connect(&paths::endpoint(&paths::home())).ok().and_then(|stream| {
+            ipc::write(&stream, &Call { op: Op::Leaks { paths: vec![], pieces, is_commit: true }, wait: 0 }).ok()?;
+            ipc::read::<Reply>(&stream).ok()?.leaks
         });
         let _ = sender.send(reply);
     });
@@ -530,58 +570,6 @@ fn read_input() -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn http(mut arguments: Arguments, wait: u64) -> Result<u8> {
-    let (mut positional, mut show_head) = (Vec::new(), false);
-    let (mut request, mut save) = (HttpRequest::default(), BTreeMap::new());
-    while let Some(argument) = arguments.next() {
-        match argument.as_str() {
-            "-H" => {
-                let header = arguments.value("-H")?;
-                let (name, value) = header.split_once(':').ok_or_else(|| Error("-H needs 'Name: value'.".into()))?;
-                request.headers.insert(name.trim().into(), value.trim().into());
-            }
-            "-d" => {
-                let data = arguments.value("-d")?;
-                request.body = match data.strip_prefix('@') {
-                    Some("-") => read_input()?,
-                    Some(path) => std::fs::read(path).map_err(|e| Error(format!("Couldn't read {path}: {e}")))?,
-                    None => data.into_bytes(),
-                };
-            }
-            "--save" => {
-                let pair = arguments.value("--save")?;
-                let (field, path) = pair.split_once('=').ok_or_else(|| Error("--save needs FIELD=path.in.json.".into()))?;
-                save.insert(field.into(), path.into());
-            }
-            "-i" => show_head = true,
-            option if option.starts_with('-') => bail!("Unknown option {option}."),
-            _ => positional.push(argument),
-        }
-    }
-    let [entry, method, url] = <[String; 3]>::try_from(positional).map_err(|_| Error("Usage: akv http ENTRY METHOD URL".into()))?;
-    (request.method, request.url) = (method, url);
-    let reply = ask(Op::Http { entry, request, save }, wait)?;
-    let Some(answer) = reply.http else { bail!("The app sent no answer.") };
-    let mut output = std::io::stdout().lock();
-    if show_head {
-        writeln!(output, "HTTP {}", answer.status)?;
-        for (name, value) in &answer.headers {
-            writeln!(output, "{name}: {value}")?;
-        }
-        writeln!(output)?;
-    }
-    output.write_all(&answer.body)?;
-    output.flush()?;
-    if let Some(message) = reply.message {
-        eprintln!("\nakv: {message}");
-    }
-    if answer.status >= 400 {
-        eprintln!("\nakv: the server answered {}", answer.status);
-        return Ok(22);
-    }
-    Ok(0)
-}
-
 /// `NAME`, `NAME:text`, `NAME=hint` or `NAME:otp=hint`.
 fn wanted_field(text: &str) -> Result<WantedField> {
     let (name, hint) = text.split_once('=').unwrap_or((text, ""));
@@ -590,7 +578,8 @@ fn wanted_field(text: &str) -> Result<WantedField> {
         "secret" => FieldKind::Secret,
         "text" => FieldKind::Text,
         "otp" => FieldKind::Otp,
-        other => bail!("“{other}” isn't a kind of field. Use secret, text or otp."),
+        "file" => FieldKind::File,
+        other => bail!("“{other}” isn't a kind of field. Use secret, text, otp or file."),
     };
     Ok(WantedField { name: name.into(), kind, hint: hint.into() })
 }
@@ -617,13 +606,14 @@ fn request(mut arguments: Arguments, wait: u64) -> Result<u8> {
 
 fn set(mut arguments: Arguments, wait: u64) -> Result<u8> {
     let (mut positional, mut length, mut generate, mut kind) = (Vec::new(), None, false, FieldKind::Secret);
-    let (mut picture, mut expires) = (None, 0);
+    let (mut picture, mut file, mut expires) = (None, None, 0);
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--generate" => generate = true,
             "--text" => kind = FieldKind::Text,
             "--otp" => kind = FieldKind::Otp,
             "--otp-image" => (picture, kind) = (Some(arguments.value("--otp-image")?), FieldKind::Otp),
+            "--file" => (file, kind) = (Some(arguments.value("--file")?), FieldKind::File),
             "--expires" => expires = when::parse(&arguments.value("--expires")?)?,
             number if generate && length.is_none() && positional.len() == 2 && number.parse::<usize>().is_ok() => length = number.parse().ok(),
             option if option.starts_with('-') => bail!("Unknown option {option}."),
@@ -631,8 +621,17 @@ fn set(mut arguments: Arguments, wait: u64) -> Result<u8> {
         }
     }
     let [entry, field] = <[String; 2]>::try_from(positional).map_err(|_| Error("Usage: akv set ENTRY FIELD [--generate [LENGTH]]".into()))?;
+    let mut name = String::new();
     let value = if generate {
         None
+    } else if let Some(path) = file {
+        let contents = std::fs::read(&path).map_err(|e| Error(format!("Couldn't read {path}: {e}")))?;
+        if contents.len() > LARGEST_FILE {
+            bail!("{path} is larger than {} KB. The vault is for keys and certificates.", LARGEST_FILE / 1024);
+        }
+        let file = Field::file(&field, &path, &contents);
+        name = file.file.clone();
+        Some(file.value.clone())
     } else if let Some(path) = picture {
         let bytes = std::fs::read(&path).map_err(|e| Error(format!("Couldn't read {path}: {e}")))?;
         match &Otp::from_image(&bytes)?[..] {
@@ -644,5 +643,5 @@ fn set(mut arguments: Arguments, wait: u64) -> Result<u8> {
         // Commands end their output with a line break that isn't part of the value.
         Some(text.strip_suffix('\n').map(|t| t.strip_suffix('\r').unwrap_or(t)).unwrap_or(&text).to_string())
     };
-    message(&ask(Op::Set { entry, field, value, length, kind, expires }, wait)?)
+    message(&ask(Op::Set { entry, field, value, length, kind, expires, file: name }, wait)?)
 }

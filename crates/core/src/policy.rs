@@ -4,7 +4,9 @@
 //! 2. What the entry says, or what the vault says about this agent. If both do, the stricter.
 //! 3. What the vault says for everyone, or what the settings say about this agent. If both do, the stricter.
 //! 4. What the settings say for everyone.
-//! 5. Ask, except reading values directly, which is off until someone turns it on.
+//! 5. Ask, except reading values directly, which is off until someone turns it on. The permissions that came later follow
+//!    the ones there were: deleting is off if sending is, and Git and SSH are off if commands can't have the key. Whoever
+//!    may read the key can do anything with it, so it isn't asked, and neither is bringing code if it may read.
 //!
 //! What's always allowed to one agent is only for whoever is known to be that agent.
 
@@ -24,10 +26,6 @@ pub struct Rules {
     pub access: Access,
     /// Exceptions for one agent, by name.
     pub agents: BTreeMap<String, Access>,
-}
-
-pub fn default_for(capability: Capability) -> Decision {
-    if capability == Capability::See { Decision::Never } else { Decision::Ask }
 }
 
 pub fn decide(rules: &Rules, vault: &Contents, entry: &Entry, agent: &str, trust: Trust, capability: Capability) -> Decision {
@@ -51,7 +49,30 @@ pub fn decide(rules: &Rules, vault: &Contents, entry: &Entry, agent: &str, trust
         .or_else(|| either(all(&entry.access), one(&vault.agents)))
         .or_else(|| either(all(&vault.access), one(&rules.agents)))
         .or_else(|| all(&rules.access))
-        .unwrap_or_else(|| default_for(capability))
+        .unwrap_or_else(|| {
+            let now = |other: Capability| decide(rules, vault, entry, agent, trust, other);
+            let wider = match capability {
+                Capability::Delete => Capability::Send,
+                git if git.is_git() => Capability::Run,
+                Capability::See => return Decision::Never,
+                _ => return Decision::Ask,
+            };
+            if now(wider) == Decision::Never {
+                Decision::Never
+            } else if now(Capability::See) == Decision::Always || capability == Capability::Pull && now(Capability::Fetch) == Decision::Always {
+                Decision::Always
+            } else {
+                Decision::Ask
+            }
+        })
+}
+
+/// Someone turned this off for this agent in particular, so what the entry says about some requests isn't for it.
+pub fn is_barred(rules: &Rules, vault: &Contents, entry: &Entry, agent: &str, capability: Capability) -> bool {
+    [&entry.agents, &vault.agents, &rules.agents].iter().any(|agents| {
+        let access = agents.get(agent).or_else(|| agents.get(claimed(agent)?));
+        access.is_some_and(|access| access.get(&capability) == Some(&Decision::Never))
+    })
 }
 
 /// Entries an agent can't use in any way aren't mentioned to it.
@@ -119,7 +140,16 @@ mod tests {
         let (vault, mut entry) = (Contents::new("V"), Entry::new("E"));
         assert_eq!(decide(&Rules::default(), &vault, &entry, "Codex", Trust::Verified, See), Never);
         assert!(is_visible(&Rules::default(), &vault, &entry, "Codex"));
+        // Deleting always asks until someone says something about it, but not if it can't even send.
+        entry.access = [(Send, Always), (Run, Always)].into();
+        let now = |entry: &Entry, c| decide(&Rules::default(), &vault, entry, "Codex", Trust::Verified, c);
+        assert_eq!([Send, Delete, Pull, Push].map(|c| now(&entry, c)), [Always, Ask, Ask, Ask]);
+        entry.access.insert(Fetch, Always);
+        assert_eq!([Delete, Pull, Push, Login, Sign].map(|c| now(&entry, c)), [Ask, Always, Ask, Ask, Ask]);
+        entry.access.insert(See, Always);
+        assert_eq!([Delete, Pull, Push, Login, Sign].map(|c| now(&entry, c)), [Always; 5]);
         entry.access = [Fetch, Send, Run, Change, Code].map(|c| (c, Never)).into();
+        assert_eq!([Delete, Push, Login, Sign].map(|c| now(&entry, c)), [Never; 4]);
         assert!(!is_visible(&Rules::default(), &vault, &entry, "Codex"));
     }
 }

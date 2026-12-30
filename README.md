@@ -15,7 +15,7 @@ So I built them somewhere to live: an encrypted vault that coding agents can use
 
 1. **Your agent finds your keys, because you won't.** The app goes through your files, checks which keys still work and encrypts them. The agent only gets their names.
 2. **It asks when it needs one.** A notice drops from the menu bar and you say yes, no or always. On Windows and Linux it's a notification.
-3. **The app does the part with the key.** It calls the API itself and gives the agent only the answer. If a command needs the key, the command gets it and the app hides it from the output.
+3. **The app does the part with the key.** It calls the API itself and gives the agent only the answer. It signs too, for Git, SSH and the services that want a signed token. If a command needs the key, it can have a fake one, and the app puts the real one in on the way out.
 4. **It's all in one encrypted file.** Put it in iCloud, Dropbox or any other folder and your other computers have it too. One password, no account, no server.
 5. **It finds the ones that got away.** It knows your exact keys, so it can look for copies in your projects, in the terminal's history and in what your agents wrote down. Then it cleans up after you.
 
@@ -51,6 +51,8 @@ You don't have to learn any commands. That's what the agent is for.
 - *"Which of my keys are dead?"*
 - *"I need a RevenueCat key in the vault. Send me the form."*
 - *"Make a new webhook secret, and don't show it to anyone. Not even me."*
+- *"What did last week's downloads look like? Sign in to App Store Connect with my key."*
+- *"Run that script, but give it fake keys. I don't like its face."*
 - *"Write down what each key is for, because I won't remember."*
 
 ## What an entry can hold
@@ -60,13 +62,18 @@ You don't have to learn any commands. That's what the agent is for.
   <img src="assets/entry-light.png" width="860" alt="The list of entries, and one of them open with its values, instructions for agents, scopes and permissions">
 </picture>
 
-- **As many lines as you need**: keys, passwords, user names, whole files, one-time codes.
+- **As many lines as you need**: keys, passwords, user names, one-time codes.
+- **Certificates and other files**, up to 512 KB each: `.p12`, `.cer`, `.pem`, `.mobileprovision`, that `.p8` Apple lets you download once in your life. It reads who a certificate is for, and warns you before it expires. Commands get a temporary file.
+- **SSH keys**, for Git and for your servers. Bring yours or make a new one here.
 - **Where it can be sent**: one or more hosts, such as `api.stripe.com` or `*.example.com`.
+- **Rules by address**: `GET /v1/customers/*` without asking, `/v1/refunds` never, and the rest as always.
+- **A limit per day**: after 100 uses it asks you, even if it was allowed.
 - **Help for agents**: a description to find the right one, instructions, and links to documentation.
 - **What it has access to**: an optional table of scopes, such as *Customers: read* and *Refunds: no access*.
 - **When it expires**: you're told in advance, and it can delete itself.
 - **How to check it**: a harmless request that says if it still works. It's filled in for more than 40 known services, and you can write your own.
 - **How to renew it**: for temporary tokens. The app gets a new one with the refresh token when the old one is about to expire.
+- **How to sign with it**: for services that want a token signed with a private key. App Store Connect, in-app purchases, Apple Ads, Google service accounts and GitHub Apps are filled in, and you can write others.
 
 One-time codes can be based on time or on a counter, and Steam's work too. Paste the setup key or the `otpauth://` link, or drop a picture of the QR code. Exports from Google Authenticator are read as well.
 
@@ -94,6 +101,10 @@ It looks once a day without getting in the way, and nothing it reads leaves your
 | **Find the right one** | `akv list stripe refunds`, then `akv show Stripe`<br>Everything about it, except the values. |
 | **Call an API** | `akv http Stripe GET https://api.stripe.com/v1/balance -H 'Authorization: Bearer {{API_KEY}}'`<br>The app makes the request. The key never reaches the agent, even if the server repeats it. |
 | **Run a command** | `akv run -e Cloudflare -- npx wrangler deploy`<br>Each line of the entry becomes an environment variable, hidden in the output. |
+| **Run it with fake keys** | `akv run --fake -e Stripe -- node report.js`<br>The app puts the real ones in its requests to Stripe. The command can print the fake ones, leak them or frame them. |
+| **Sign a token** | `akv http 'App Store' GET https://api.appstoreconnect.apple.com/v1/apps -H 'Authorization: Bearer {{jwt}}'`<br>A new one for each request. The private key stays home. |
+| **Use Git and SSH** | `git pull`, `git push`, `ssh my-server`<br>As always. Only the app has the key. |
+| **Move big files** | `akv http Storage PUT https://files.example.com/video.mp4 -d @video.mp4`<br>Any size, and up to an hour. `-o` saves the answer in a file. |
 | **Log in with two factors** | `akv code GitHub`<br>The current code, never the setup key. |
 | **Ask you for credentials** | `akv request RevenueCat --field SECRET_KEY --reason 'For the weekly report'`<br>You get a form. The agent waits and hears when you've filled it in. |
 | **Save a new one** | `akv set Webhook SECRET --generate`<br>A random value nobody sees. Earlier values are kept. |
@@ -104,7 +115,7 @@ It looks once a day without getting in the way, and nothing it reads leaves your
 | **Tidy up a project** | `akv clean .env`<br>The keys go to the vault and the file gets links. |
 | **Look for leaks** | `akv leaks`<br>Where there are copies of your keys, without showing them. |
 
-The MCP server offers the same things as tools, except running commands and reading values.
+The MCP server offers the same things as tools, except running commands, reading values, and sending or saving files.
 
 <details>
 <summary><b>Every command, for people who read manuals</b></summary>
@@ -118,16 +129,22 @@ FIND
       Everything about one entry: instructions, documentation, scopes and examples.
 
 USE
-  akv http ENTRY METHOD URL [-H 'Name: value']... [-d DATA|@FILE|@-] [-i] [--save FIELD=path.in.json]...
+  akv http ENTRY METHOD URL [-H 'Name: value']... [-d DATA|@FILE|@-] [-F NAME=VALUE|NAME=@FILE]...
+           [-o FILE] [-i] [--timeout SECONDS] [--save FIELD=path.in.json]...
       Makes a web request from the app. Write {{FIELD}} where a value goes, in the URL or a header.
       Basic auth: -H 'Authorization: Basic {{basic USER_FIELD:PASSWORD_FIELD}}'
+      Signed token: -H 'Authorization: Bearer {{jwt}}', if `akv show` says the entry signs them.
+      -F sends a form, with files of any size. -o saves the answer in a file.
       --save keeps part of a JSON answer as a field, such as a new token, without showing it.
       -i also prints the status and headers. Exits with 22 for a 4xx or 5xx answer.
 
-  akv run [-e ENTRY]... [--env-file FILE]... [--file FIELD]... -- COMMAND [ARGS]...
+  akv run [--fake] [-e ENTRY]... [--env-file FILE]... [--file FIELD]... -- COMMAND [ARGS]...
       Runs a command with each field as an environment variable. Values are hidden in its output.
+      --fake gives it made-up values, and the app puts the real ones in its https requests. Each
+      request needs the same permission as with `akv http`.
       --env-file reads a .env where values can be links: STRIPE_KEY=akv://Stripe/API_KEY
-      --file writes a field to a temporary file and sets the variable to its path.
+      --file writes a field to a temporary file and sets the variable to its path. Certificates and
+      other files always go like that.
 
   akv code ENTRY [FIELD]
       Prints the current one-time code.
@@ -136,19 +153,22 @@ USE
       Prints a value. Off unless the user allowed it for this entry.
 
 SAVE
-  akv request ENTRY --field NAME[:text|:otp][=HINT]... [--host HOST]... [--reason TEXT] [--url LINK]
+  akv request ENTRY --field NAME[:text|:otp|:file][=HINT]... [--host HOST]... [--reason TEXT] [--url LINK]
       Asks the user to fill in credentials, and waits. Use it instead of asking for keys in the chat.
 
-  akv set ENTRY FIELD [--generate [LENGTH]] [--text|--otp] [--otp-image FILE] [--expires WHEN]
+  akv set ENTRY FIELD [--generate [LENGTH]] [--text|--otp] [--file PATH] [--otp-image FILE]
+           [--expires WHEN]
       Saves standard input, or a random value nobody sees:  gh auth token | akv set GitHub TOKEN
+      --file saves a certificate or any other file under 512 KB.
       --otp-image reads the QR code of a one-time code from a picture.
 
   akv edit ENTRY [--description TEXT] [--instructions TEXT] [--docs LINK]... [--host HOST]...
            [--scope 'NAME=read,write']... [--expires WHEN] [--delete-expired] [--json TEXT|@FILE|@-]
-      Describes an entry, or creates one. --json also takes how to check it and how to renew it:
+      Describes an entry, or creates one. --json also takes how to check it, renew it and sign with it:
       {"test": {"url": "https://api.example.com/me", "headers": {"Authorization": "Bearer {{TOKEN}}"}},
        "renew": {"request": {"method": "POST", "url": ..., "body": "refresh_token={{REFRESH_TOKEN}}"},
-                 "save": {"ACCESS_TOKEN": "access_token"}, "lasts": "expires_in"}}
+                 "save": {"ACCESS_TOKEN": "access_token"}, "lasts": "expires_in"},
+       "sign": {"key": "PRIVATE_KEY", "header": {"kid": "{{KEY_ID}}"}, "claims": {"iss": "{{TEAM_ID}}"}}}
 
   akv scan [PATH]... [--save|--save-all] [--only NAME]... [--vault VAULT] [--json]
       Looks for credentials in plain text on this computer (.env files, shell profiles, ~/.config, tools)
@@ -186,9 +206,17 @@ Prefer `akv http`: the value never leaves the app. Don't print or copy values.
 
 </details>
 
+### Your SSH key can move out of `~/.ssh`
+
+Turn on *Git and SSH use the keys in the vault* in Settings. From then on they ask the app, which signs without letting go of the key. It knows what each signature is for, so you can let your agent pull all day, and still be asked before it pushes, logs in to your server or signs something as you.
+
+It adds a few lines to `~/.ssh/config`, only for the servers of those entries, and takes them away if you turn it off. The other keys you use keep working.
+
+To sign your commits too, open the entry and copy the commands in **Sign your commits with it**. Your agent can write the commit, but it only gets your name on it if you say so.
+
 ### Go to sleep, it's got this
 
-- **Night mode.** Until 8:00, these keys, 200 uses at most, and don't wake me. The agent gets on with it, anywhere new still waits for you, and in the morning there's a list of everything it got up to.
+- **Night mode.** Until 8:00, these keys, 200 uses at most, and don't wake me. The agent gets on with it, deleting things and anywhere new still wait for you, and in the morning there's a list of everything it got up to.
 - **It has a brake.** If an agent uses the vault 120 times in a minute, or suddenly goes through keys it has never touched, it's stopped until you decide. It's probably just a loop. Probably.
 - **Commit your `.env`.** Write `STRIPE_KEY=akv://Stripe/API_KEY` instead of the key, and start with `akv run --env-file .env -- npm start`. It works on every computer that has the vault, even after you change the key or rename the entry.
 - **Answer when you can.** If you take too long, the agent gets an ID. It can leave `akv wait ID` running in the background and carry on with something else.
@@ -230,7 +258,12 @@ Below that, each use can be *Ask*, *Allow* or *Never*:
 | --- | --- | --- |
 | Read from the web | Only the service | Ask |
 | Change things on the web | Only the service | Ask |
+| Delete things on the web | Only the service | Ask |
 | Use new places | A site that isn't on the entry's list | Ask |
+| Get code with Git | Nobody | Ask |
+| Push code | Nobody | Ask |
+| Log in to other computers | Nobody | Ask |
+| Sign as you | Nobody | Ask |
 | Run commands | The command | Ask |
 | Read one-time codes | The agent gets the current code | Ask |
 | Save and describe | Nobody | Ask |
@@ -238,13 +271,15 @@ Below that, each use can be *Ask*, *Allow* or *Never*:
 
 Set it for everything, for a vault, for one entry, or for one agent in any of them. The most exact choice wins.
 
+Deleting is on its own because "clean up the test data" has ended careers. Allowing an agent to change things doesn't let it delete them, whether it uses `DELETE` or hides it in a `POST`.
+
 ## Vaults
 
 A vault is one encrypted `.akv` file, in any folder you like: iCloud Drive, Dropbox, OneDrive, Syncthing or a USB stick. Have as many as you want, each with its own name, icon and password.
 
 The main password opens the app and every vault linked to it. A vault that isn't linked asks for its own.
 
-On another computer, install the app, choose **Open…**, pick the folder, and type that vault's password once. If two computers change a vault at the same time, the changes are merged entry by entry and the older values are kept as earlier versions. There are ten days of encrypted backups as well.
+On another computer, install the app, choose **Open…**, pick the folder, and type that vault's password once. If two computers change a vault at the same time, the changes are merged entry by entry and the older values are kept as earlier versions. Keep the app up to date on all of them: an old one can't open a vault with something it doesn't know. There are ten days of encrypted backups as well.
 
 **Nobody can reset your password.** Not even me, and I made it. Print the rescue sheet: one page with a code that opens everything and lets you choose a new password. Without the sheet or the password, your keys are gone.
 
@@ -253,8 +288,10 @@ On another computer, install the app, choose **Open…**, pick the folder, and t
 A stranger on the internet wants you to put your keys in their app. Be suspicious. It's young, nobody has audited it, and all the code is here. No jokes in this part.
 
 - Files use XChaCha20-Poly1305, with the key wrapped by your password through Argon2id (128 MiB). Names and values are encrypted. A vault's own name and icon aren't, so you can tell which one is locked.
-- There's no server, no account and no telemetry. The app connects to what your agents ask for, and to a credential's own service to check or renew it. On Linux it also asks Anthropic and OpenAI which programs they've published, to check that an agent is the real one.
+- There's no server, no account and no telemetry. The app connects to what your agents ask for, and to a credential's own service to check or renew it. Once a day it asks GitHub if there's a new version. It only tells you, never installs anything, and you can turn it off. On Linux it also asks Anthropic and OpenAI which programs they've published, to check that an agent is the real one.
 - Only the `akv` that came with the app can talk to it, and only as your user. On macOS that's checked by its code signature. On Linux and Windows it's checked by its file, which is weaker.
+- If you turn on Git and SSH, there's a second door that any program of yours can knock on, as with `ssh-agent`. It gives out public keys and signatures, never a private key, and each signature needs its permission. What it's for is read from the `ssh` program that asks. If that isn't the one that came with your system, or it does more than get or push code, it counts as logging in. If the app can't tell where it goes, it says so and asks.
+- With `--fake`, the requests of the command go through the app, on your computer. It opens the ones to the services of its entries, with a certificate made for that command and forgotten when it ends, and checks the permission of each one. The rest pass through closed. Lines that aren't secret, such as a user name, go as they are.
 - Claude Code, Codex and Zed have to prove who they are. On macOS and Windows, their program has to be signed by the company that makes it. On Linux, where Zed can't do it, it has to be one that only the administrator could install, or one its company says it published. Anything else using their name appears as “unverified” and is treated like the rest.
 - The other agents can't prove it. Some aren't signed, and others are but let other programs get inside, which makes the signature worth little. They show you a number, and until you choose it they get none of the permissions you gave to that name. It counts for the one that's open, until it closes, you lock the app or 12 hours go by. Even then, you can't let one of them see the values for good.
 - A program the app doesn't know appears as “unknown”, with its file. *Always* is then for anything with that name, so add it in *Settings › Agents* if it's an agent of yours.
@@ -265,7 +302,12 @@ A stranger on the internet wants you to put your keys in their app. Be suspiciou
 
 What it can't do:
 
-- **A command you run has the values.** `akv run` hides them in what it prints, but a script could write them to a file or send them somewhere. Prefer `akv http` where you can.
+- **A command you run has the values.** `akv run` hides them in what it prints, but a script could write them to a file or send them somewhere. Prefer `akv http` or `akv run --fake` where you can.
+- **Fake values don't work everywhere.** They're for `https` requests that carry the key as it is. A program that signs with the key, such as the one for AWS, needs the real one. So does one with its own list of certificates: on a Mac, the ones written in Go, such as `gh`, and the Ruby that comes with it. Those requests fail, and nothing gets out. Files, private keys and one-time codes have no fake version.
+- **Uploads from Xcode need the real key file.** `akv run` gives it a temporary one.
+- **A key that's still in `~/.ssh` can be used without asking.** The app only looks after the ones it has. Once it works from the vault, it's up to you to delete the file.
+- **An SSH signature doesn't say what it's for.** The app trusts what the `ssh` of your system says, so a program written to fool it could ask to get code and then push some, or make a server look like another by touching your SSH settings. For what you can't afford to lose, use a key that can only read. Agents that can't prove who they are need a yes every single time, because there's no way to show a number there.
+- **It recognizes the usual ways of deleting**, not all the ones a service could invent. If something can't be undone, use a key that can't do it.
 - **It checks who the agent is, not who gives it orders.** A script can start the real Claude Code and make it ask, unless you turn on the number for all of them in *Settings › Agents*. Whatever an agent runs counts as the agent, and that includes the terminal of an editor once you've chosen its number. The number says you're looking at the right one, not that nothing else has got inside it. On Windows and Linux, a program written to fool the check can do it. *Always* still means “anything running as me” to someone determined.
 - **Scopes are notes.** They tell agents what a credential should be able to do. Only the service can limit it.
 - **Keys that were in plain text were in plain text.** Cleaning up doesn't reach your backups, the history of a repository or whatever a service has already received. If one may have leaked, change it.

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     leaks::Place,
-    model::{Capability, Decision, Field, FieldKind, Renew, Scopes, Tested, Verdict, WebRequest},
+    model::{Capability, Decision, Exception, Field, FieldKind, Renew, Scopes, Sign, Tested, Verdict, WebRequest},
     scan::Found,
 };
 
@@ -33,8 +33,20 @@ pub enum Op {
         /// Saves parts of a JSON answer: field name to a path such as `data.access_token`.
         #[serde(default)]
         save: BTreeMap<String, String>,
+        /// Sends the body of a good answer after the reply, in pieces, whatever its size.
+        #[serde(default)]
+        stream: bool,
     },
     Run {
+        #[serde(default)]
+        entries: Vec<String>,
+        #[serde(default)]
+        references: Vec<Reference>,
+        command: Vec<String>,
+        directory: String,
+    },
+    /// Like `Run`, but the command gets fake values, and the app puts the real ones in its web requests.
+    Fake {
         #[serde(default)]
         entries: Vec<String>,
         #[serde(default)]
@@ -56,6 +68,9 @@ pub enum Op {
         /// When the value stops working, or 0.
         #[serde(default)]
         expires: u64,
+        /// What the file is called, if it's one.
+        #[serde(default)]
+        file: String,
     },
     /// Changes everything about an entry except its values.
     Edit {
@@ -161,6 +176,8 @@ pub struct Changes {
     pub test: Option<WebRequest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub renew: Option<Renew>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign: Option<Sign>,
 }
 
 impl Changes {
@@ -176,6 +193,7 @@ impl Changes {
             scopes: self.scopes.or(other.scopes),
             test: self.test.or(other.test),
             renew: self.renew.or(other.renew),
+            sign: self.sign.or(other.sign),
         }
     }
 }
@@ -211,6 +229,26 @@ pub struct HttpRequest {
     pub headers: BTreeMap<String, String>,
     #[serde(default, with = "base64_bytes")]
     pub body: Vec<u8>,
+    /// A file that goes as the body. `akv` sends it once the app is ready for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<Upload>,
+    /// Seconds to wait until the service starts answering. 0 is the usual.
+    #[serde(default)]
+    pub timeout: u64,
+    /// The body has no placeholders, even if it looks like it.
+    #[serde(skip)]
+    pub is_literal: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Upload {
+    pub name: String,
+    pub size: u64,
+    /// So that a yes is only for this file.
+    pub hash: String,
+    /// Whether it could be an order to delete something. Only whoever has the file can tell.
+    #[serde(default)]
+    pub deletes: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -267,6 +305,22 @@ pub struct Reply {
     pub outcomes: Option<Vec<Outcome>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub leaks: Option<Vec<Sighting>>,
+    /// The app is waiting for the file.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_ready: bool,
+    /// The body comes next, in pieces.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub has_more: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<Proxy>,
+}
+
+/// Where a command with fake values sends its web requests while it runs.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Proxy {
+    pub url: String,
+    /// The certificate it has to trust, only good for this run.
+    pub certificate: String,
 }
 
 /// What agents are told about an entry. Never includes values.
@@ -284,6 +338,16 @@ pub struct Summary {
     pub expires: u64,
     pub tested: Option<Tested>,
     pub renews: bool,
+    /// It signs tokens with `{{jwt}}`.
+    #[serde(default)]
+    pub signs: bool,
+    /// The public half of its SSH key.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ssh: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exceptions: Vec<Exception>,
+    #[serde(default)]
+    pub per_day: u64,
     pub access: BTreeMap<Capability, Decision>,
 }
 
@@ -292,6 +356,9 @@ pub struct FieldSummary {
     pub name: String,
     pub kind: FieldKind,
     pub expires: u64,
+    /// What a file is called.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
 }
 
 mod base64_bytes {

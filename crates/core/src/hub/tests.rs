@@ -1,4 +1,5 @@
 mod care;
+mod ways;
 mod who;
 
 use std::{
@@ -335,6 +336,7 @@ fn agents_can_save_values_without_seeing_them() {
         length: Some(40),
         kind: FieldKind::Secret,
         expires: 0,
+        file: String::new(),
     };
     let id = app.call(set("Database", None), 0).pending.unwrap();
     app.hub.answer(&id, answer(true, Lasts::Once, false)).unwrap();
@@ -366,7 +368,9 @@ fn echo_server() -> u16 {
             }
             let text = String::from_utf8_lossy(&request).into_owned();
             let length = text.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length: ")?.parse().ok());
-            let _ = stream.read_exact(&mut vec![0; length.unwrap_or(0)]);
+            let mut body = vec![0; length.unwrap_or(0)];
+            let _ = stream.read_exact(&mut body);
+            let text = text + &String::from_utf8_lossy(&body);
             let (head, body) = if text.contains("/redirect") {
                 ("302 Found\r\nLocation: https://example.com/", String::new())
             } else if text.contains("/token") {
@@ -386,7 +390,7 @@ fn echo_server() -> u16 {
 fn http_op(method: &str, url: String, save: &[(&str, &str)]) -> Op {
     let headers = [("Authorization".to_string(), "Bearer {{KEY}}".to_string())].into();
     let save = save.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
-    Op::Http { entry: "Api".into(), request: HttpRequest { method: method.into(), url, headers, body: vec![] }, save }
+    Op::Http { entry: "Api".into(), request: HttpRequest { method: method.into(), url, headers, ..Default::default() }, save, stream: false }
 }
 
 #[test]

@@ -16,7 +16,7 @@ use aho_corasick::{AhoCorasick, MatchKind};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::{redact::forms, scan};
+use crate::{model::Field, redact::forms, scan};
 
 /// Shorter values turn up everywhere by chance.
 const SHORTEST: usize = 8;
@@ -33,6 +33,13 @@ pub struct Secret {
     pub value: Zeroizing<String>,
     /// It has been replaced, but the service may still accept it.
     pub is_old: bool,
+}
+
+impl Secret {
+    /// Nil if there's nothing to look for.
+    pub fn of(vault: &str, entry: &str, field: &Field, is_old: bool) -> Option<Self> {
+        Some(Secret { vault: vault.into(), entry: entry.into(), field: field.name.clone(), value: field.plain_copy()?, is_old })
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

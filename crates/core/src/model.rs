@@ -1,17 +1,26 @@
 //! What a vault holds.
 
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::{Error, Result, bail, now, otp::Otp, proto::HttpRequest};
+use crate::{
+    Error, Result, bail,
+    cert::{self, Certificate},
+    now,
+    otp::Otp,
+    proto::HttpRequest,
+};
 
 /// How many earlier versions of an entry are kept, in case a new value turns out wrong.
 const VERSIONS_KEPT: usize = 10;
 const NAMES_KEPT: usize = 10;
 const LARGEST_IMAGE: usize = 64 * 1024;
+/// The whole vault is written every time something changes, so it isn't a place for big files.
+pub const LARGEST_FILE: usize = 512 * 1024;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -24,6 +33,8 @@ pub enum FieldKind {
     /// The setup of a one-time code. Agents only ever get the current code.
     #[serde(alias = "totp")]
     Otp,
+    /// A certificate or any other file. Commands receive its path.
+    File,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
@@ -37,6 +48,13 @@ pub struct Field {
     /// When this value stops working, for temporary tokens. 0 if it doesn't.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub expires: u64,
+    /// What a file is called, such as `distribution.p12`. Its value is what's inside, in base64.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    /// What the file says about itself, if it's a certificate.
+    #[zeroize(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<Certificate>,
 }
 
 fn is_zero(number: &u64) -> bool {
@@ -45,7 +63,14 @@ fn is_zero(number: &u64) -> bool {
 
 impl Field {
     pub fn new(name: &str, value: &str, kind: FieldKind) -> Self {
-        Field { name: name.into(), value: value.into(), kind, expires: 0 }
+        Field { name: name.into(), value: value.into(), kind, expires: 0, file: String::new(), certificate: None }
+    }
+
+    /// `path` is only for its name.
+    pub fn file(name: &str, path: &str, contents: &[u8]) -> Self {
+        let mut field = Field::new(name, &BASE64.encode(contents), FieldKind::File);
+        field.file = path.rsplit(['/', '\\']).next().unwrap_or_default().into();
+        field
     }
 
     pub fn until(mut self, expires: u64) -> Self {
@@ -55,8 +80,45 @@ impl Field {
 
     /// The value an agent's request or command receives.
     pub fn usable(&self) -> Result<Field> {
-        let value = if self.kind == FieldKind::Otp { Otp::parse(&self.value)?.code(now() / 1000).text } else { self.value.clone() };
-        Ok(Field { name: self.name.clone(), value, kind: self.kind, expires: self.expires })
+        let mut field = self.clone();
+        if self.kind == FieldKind::Otp {
+            field.value = Otp::parse(&self.value)?.code(now() / 1000).text;
+        }
+        Ok(field)
+    }
+
+    /// What's in the file, or the value as it is.
+    pub fn bytes(&self) -> Vec<u8> {
+        if self.kind == FieldKind::File { BASE64.decode(&self.value).unwrap_or_default() } else { self.value.clone().into_bytes() }
+    }
+
+    /// The value, or what the file says if it's text.
+    pub fn text(&self) -> Cow<'_, str> {
+        match self.kind {
+            FieldKind::File => String::from_utf8(self.bytes()).map_or(Cow::Borrowed(&self.value), Cow::Owned),
+            _ => Cow::Borrowed(&self.value),
+        }
+    }
+
+    /// What a copy of it in plain text would look like. The part of a certificate that everyone may see isn't worth
+    /// looking for, and neither is a file that isn't text.
+    pub fn plain_copy(&self) -> Option<Zeroizing<String>> {
+        if self.kind != FieldKind::File {
+            return Some(self.value.clone().into()).filter(|v: &Zeroizing<String>| !v.is_empty() && self.kind != FieldKind::Text);
+        }
+        let text = Zeroizing::new(String::from_utf8(self.bytes()).ok()?);
+        if !text.contains("-----BEGIN CERTIFICATE-----") {
+            return Some(text).filter(|t| !t.is_empty());
+        }
+        let end = text.find("PRIVATE KEY-----")?;
+        let start = text[..end].rfind("-----BEGIN ")?;
+        let stop = text[start..].find("-----END ").and_then(|n| Some(start + n + 9 + text[start + n + 9..].find("-----")? + 5))?;
+        Some(text[start..stop].to_string().into())
+    }
+
+    /// Whether it's a private key that only Git and SSH use.
+    fn is_ssh_key(&self) -> bool {
+        matches!(self.kind, FieldKind::Secret | FieldKind::File) && self.text().contains("-----BEGIN OPENSSH PRIVATE KEY-----")
     }
 }
 
@@ -93,8 +155,18 @@ pub enum Capability {
     Fetch,
     /// Web requests that can change something.
     Send,
+    /// Web requests that delete something.
+    Delete,
     /// Web requests to a host that isn't on the entry's list.
     Elsewhere,
+    /// Bring code from a Git server.
+    Pull,
+    /// Send code to a Git server.
+    Push,
+    /// Open a session in another computer with SSH.
+    Login,
+    /// Sign commits, or anything else, with an SSH key.
+    Sign,
     /// Commands receive the values.
     Run,
     /// Read the current one-time code, never its setup.
@@ -106,7 +178,34 @@ pub enum Capability {
 }
 
 impl Capability {
-    pub const ALL: [Self; 7] = [Self::Fetch, Self::Send, Self::Elsewhere, Self::Run, Self::Code, Self::Change, Self::See];
+    pub const ALL: [Self; 12] = [
+        Self::Fetch,
+        Self::Send,
+        Self::Delete,
+        Self::Elsewhere,
+        Self::Pull,
+        Self::Push,
+        Self::Login,
+        Self::Sign,
+        Self::Run,
+        Self::Code,
+        Self::Change,
+        Self::See,
+    ];
+
+    pub fn is_web(self) -> bool {
+        matches!(self, Self::Fetch | Self::Send | Self::Delete)
+    }
+
+    /// Whether it goes to an address, so the rules of an entry are about it.
+    pub fn has_address(self) -> bool {
+        self.is_web() || matches!(self, Self::Pull | Self::Push)
+    }
+
+    /// What Git and SSH do with a key.
+    pub fn is_git(self) -> bool {
+        matches!(self, Self::Pull | Self::Push | Self::Login | Self::Sign)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,7 +255,7 @@ pub struct WebRequest {
 impl WebRequest {
     pub fn http(&self) -> HttpRequest {
         let method = if self.method.is_empty() { "GET".into() } else { self.method.clone() };
-        HttpRequest { method, url: self.url.trim().into(), headers: self.headers.clone(), body: self.body.clone().into_bytes() }
+        HttpRequest { method, url: self.url.trim().into(), headers: self.headers.clone(), body: self.body.clone().into_bytes(), ..Default::default() }
     }
 }
 
@@ -169,6 +268,33 @@ pub struct Renew {
     pub save: BTreeMap<String, String>,
     /// Where the answer says how many seconds it lasts, such as `expires_in`.
     pub lasts: String,
+}
+
+/// How to make a signed token with a private key that never leaves the app.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Sign {
+    /// The line with the private key, or `LINE.private_key` if it's inside a JSON file.
+    pub key: String,
+    /// Only needed for `HS256`, which uses a shared secret. Otherwise the key says which one it is.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub algorithm: String,
+    /// Texts can have placeholders: `{"kid": "{{KEY_ID}}"}`.
+    pub header: BTreeMap<String, serde_json::Value>,
+    pub claims: BTreeMap<String, serde_json::Value>,
+    /// Seconds each token works. 0 is ten minutes.
+    pub lasts: u32,
+}
+
+/// What happens with some requests, whatever the permissions say.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Exception {
+    /// `GET`, `POST`… None means all of them.
+    #[serde(default)]
+    pub methods: Vec<String>,
+    /// `/v1/customers/*`, or with a host in front: `api.example.com/v1/*`.
+    pub path: String,
+    pub decision: Decision,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,9 +342,24 @@ pub struct Entry {
     pub test: Option<WebRequest>,
     pub tested: Option<Tested>,
     pub renew: Option<Renew>,
+    /// How to sign a token with its private key. Known services have their own way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign: Option<Sign>,
     pub access: Access,
     /// Exceptions for one agent, by name.
     pub agents: BTreeMap<String, Access>,
+    /// Exceptions for some requests. The first one that matches is the one that counts.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exceptions: Vec<Exception>,
+    /// How many uses it allows in 24 hours. After those, each one asks. 0 if there's no limit.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub per_day: u64,
+    /// Its private key is for Git and SSH.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ssh: bool,
+    /// The app worked out how it renews itself, and nobody has said so.
+    #[serde(skip)]
+    pub is_completed: bool,
     pub changed: u64,
     pub previous: Vec<Version>,
 }
@@ -240,13 +381,30 @@ impl Entry {
     }
 
     pub fn set(&mut self, name: &str, value: &str, kind: FieldKind, expires: u64) {
-        match self.fields.iter_mut().find(|f| f.name == name) {
+        self.set_field(&Field::new(name, value, kind).until(expires));
+    }
+
+    /// A line that's already there keeps its kind, unless it starts or stops being a file.
+    pub fn set_field(&mut self, new: &Field) {
+        match self.fields.iter_mut().find(|f| f.name == new.name) {
             Some(field) => {
-                field.value = value.into();
-                field.expires = expires;
+                let kind = if [field.kind, new.kind].contains(&FieldKind::File) { new.kind } else { field.kind };
+                // Until the new file is read, this says whose expiry date the entry has.
+                let certificate = field.certificate.take();
+                *field = new.clone();
+                field.kind = kind;
+                field.certificate = field.certificate.take().or(certificate);
             }
-            None => self.fields.push(Field::new(name, value, kind).until(expires)),
+            None => self.fields.push(new.clone()),
         }
+    }
+
+    /// The private key that Git and SSH can use, and its password if it has one.
+    pub fn ssh_key(&self) -> Option<(&Field, Option<&str>)> {
+        let is_key = |f: &&Field| f.is_ssh_key() || self.ssh && f.kind != FieldKind::Text && f.text().contains("PRIVATE KEY-----");
+        let field = self.fields.iter().find(is_key)?;
+        let password = self.fields.iter().find(|f| f.name.to_uppercase().contains("PASS") && f.kind == FieldKind::Secret);
+        Some((field, password.map(|f| f.value.as_str())))
     }
 
     /// Tidies what a person or an agent typed and says what's wrong with the rest.
@@ -268,6 +426,22 @@ impl Entry {
             if field.kind == FieldKind::Otp && !field.value.is_empty() {
                 Otp::parse(&field.value).map_err(|e| Error(format!("{}: {e}", field.name)))?;
             }
+        }
+        for index in 0..self.fields.len() {
+            if self.fields[index].kind != FieldKind::File {
+                (self.fields[index].file, self.fields[index].certificate) = (String::new(), None);
+                continue;
+            }
+            let field = &self.fields[index];
+            if field.value.len() > LARGEST_FILE / 3 * 4 + 4 {
+                bail!("{} is larger than {} KB.", if field.file.is_empty() { &field.name } else { &field.file }, LARGEST_FILE / 1024);
+            }
+            let known = field.certificate.as_ref().map_or(0, |c| c.expires);
+            let read = cert::of_field(field, self);
+            if let Some(certificate) = read.as_ref().filter(|c| c.expires != known && (self.expires == known || self.expires == 0)) {
+                self.expires = certificate.expires;
+            }
+            self.fields[index].certificate = read;
         }
         let mut names: Vec<_> = self.fields.iter().map(|f| f.name.clone()).collect();
         names.sort();
@@ -292,6 +466,14 @@ impl Entry {
         }
         if self.renew.as_ref().is_some_and(|r| r.save.is_empty()) {
             bail!("Say which line gets the new token.");
+        }
+        if self.sign.as_ref().is_some_and(|s| s.key.trim().is_empty()) {
+            bail!("Say which line has the private key.");
+        }
+        self.exceptions.retain(|e| !e.path.trim().is_empty());
+        for exception in &mut self.exceptions {
+            exception.path = exception.path.trim().trim_start_matches("https://").into();
+            exception.methods = exception.methods.iter().map(|m| m.trim().to_uppercase()).filter(|m| !m.is_empty() && m != "*").collect();
         }
         self.agents.retain(|name, access| !name.is_empty() && !access.is_empty());
         Ok(())
@@ -407,6 +589,68 @@ impl Contents {
         Contents { name: name.into(), info_changed: now(), ..Default::default() }
     }
 
+    /// An older app saved these without what it doesn't know. What was there comes back, except what lets agents do more: the
+    /// person may have taken that away since, and asking again does no harm. If it wasn't the last one to save them, neither
+    /// does anything else they could have turned off.
+    pub fn give_back(&mut self, known: &Contents, is_last: bool) {
+        let fill = |access: &mut Access, from: &Access| {
+            for (capability, decision) in from.iter().filter(|(c, d)| (c.is_git() || **c == Capability::Delete) && **d != Decision::Always) {
+                access.entry(*capability).or_insert(*decision);
+            }
+        };
+        let fill_all = |access: &mut Access, agents: &mut BTreeMap<String, Access>, from: &Access, from_agents: &BTreeMap<String, Access>| {
+            fill(access, from);
+            for (agent, from) in from_agents {
+                let mut theirs = agents.get(agent).cloned().unwrap_or_default();
+                fill(&mut theirs, from);
+                if !theirs.is_empty() {
+                    agents.insert(agent.clone(), theirs);
+                }
+            }
+        };
+        if self.info_changed >= known.info_changed {
+            let before = (self.access.clone(), self.agents.clone());
+            fill_all(&mut self.access, &mut self.agents, &known.access, &known.agents);
+            self.info_changed += u64::from(before != (self.access.clone(), self.agents.clone()));
+        }
+        for entry in &mut self.entries {
+            let Some(from) = known.entries.iter().find(|e| e.id == entry.id && e.changed <= entry.changed) else { continue };
+            let before = entry.clone();
+            fill_all(&mut entry.access, &mut entry.agents, &from.access, &from.agents);
+            let is_same = |a: &Exception, b: &Exception| (&a.methods, &a.path) == (&b.methods, &b.path);
+            let mut rules = from.exceptions.clone();
+            rules.retain(|rule| rule.decision != Decision::Always && !entry.exceptions.iter().any(|known| is_same(known, rule)));
+            // The first one that fits is the one that counts.
+            entry.exceptions.splice(..0, rules);
+            if entry.per_day == 0 {
+                entry.per_day = from.per_day;
+            }
+            if is_last {
+                entry.sign = entry.sign.take().or_else(|| from.sign.clone());
+                entry.ssh |= from.ssh;
+            }
+            // Newer than what the other app saved, so every computer takes it.
+            entry.changed += u64::from(*entry != before);
+        }
+    }
+
+    /// Whether everything in `other` is here, as it was or as it changed later.
+    pub fn follows(&self, other: &Contents) -> bool {
+        let is_known = |old: &Entry| self.deleted.contains_key(&old.id) || self.entries.iter().any(|e| e.id == old.id && e.changed >= old.changed);
+        self.info_changed >= other.info_changed && other.entries.iter().all(is_known)
+    }
+
+    /// The version of the file these need. An older app would drop what it doesn't know, such as the rules of an entry.
+    pub fn version(&self) -> u32 {
+        let is_new = |access: &Access| access.keys().any(|c| c.is_git() || *c == Capability::Delete);
+        let has_new = |access: &Access, agents: &BTreeMap<String, Access>| is_new(access) || agents.values().any(is_new);
+        let is_new_entry = |e: &Entry| {
+            let has_file = e.fields.iter().chain(e.previous.iter().flat_map(|v| &v.fields)).any(|f| f.kind == FieldKind::File);
+            has_file || e.ssh || e.sign.is_some() || e.per_day != 0 || !e.exceptions.is_empty() || has_new(&e.access, &e.agents)
+        };
+        if has_new(&self.access, &self.agents) || self.entries.iter().any(is_new_entry) { 2 } else { 1 }
+    }
+
     pub fn put(&mut self, mut entry: Entry) -> Result<()> {
         entry.clean()?;
         if self.entries.iter().any(|e| e.id != entry.id && e.name.eq_ignore_ascii_case(&entry.name)) {
@@ -436,7 +680,7 @@ impl Contents {
     pub fn refresh(&mut self, id: &str, fields: &[Field]) -> Result<()> {
         let entry = self.entries.iter_mut().find(|e| e.id == id).ok_or_else(|| Error("The entry was deleted, so nothing was saved.".into()))?;
         for field in fields {
-            entry.set(&field.name, &field.value, field.kind, field.expires);
+            entry.set_field(field);
         }
         entry.changed = now().max(entry.changed + 1);
         Ok(())
@@ -523,6 +767,25 @@ mod tests {
         for (typed, name) in [("App ID", "APP_ID"), ("apiKey", "apiKey"), ("2fa-code", "_2fa_code"), ("Contraseña", "Contrasena"), ("  ", "")] {
             assert_eq!(field_name(typed), name);
         }
+    }
+
+    #[test]
+    fn only_the_secret_part_of_a_file_is_worth_looking_for() {
+        let certificate = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        let key = "-----BEGIN RSA PRIVATE KEY-----\nBBBB\n-----END RSA PRIVATE KEY-----";
+        for (contents, copy) in [
+            (certificate.to_string(), None),
+            (format!("{certificate}{key}\n"), Some(key)),
+            (format!("{key}\n{certificate}"), Some(key)),
+            (format!("{certificate}-----BEGIN PRIVATE KEY-----"), None),
+            ("{\"private_key\": 1}".into(), Some("{\"private_key\": 1}")),
+            (String::new(), None),
+        ] {
+            assert_eq!(Field::file("F", "a.pem", contents.as_bytes()).plain_copy().as_ref().map(|t| t.as_str()), copy, "{contents}");
+        }
+        assert!(Field::file("F", "a.p12", b"\xff\x00\x30").plain_copy().is_none());
+        assert!(Field::new("T", "text", FieldKind::Text).plain_copy().is_none());
+        assert_eq!(Field::new("K", "key", FieldKind::Secret).plain_copy().unwrap().as_str(), "key");
     }
 
     #[test]

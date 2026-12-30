@@ -1,6 +1,7 @@
 //! Suggestions: what would save the person clicks, or keys nobody needs. Nothing happens unless they say so.
 
 use super::*;
+use crate::updates::Update;
 
 /// How many times in a row they allow something before the app offers to stop asking.
 const ENOUGH: u32 = 5;
@@ -58,6 +59,12 @@ pub enum Suggestion {
         name: String,
         since: u64,
     },
+    /// There's a newer version of the app.
+    Update {
+        id: String,
+        #[serde(flatten)]
+        update: Update,
+    },
     /// There's no rescue sheet yet.
     Sheet {
         id: String,
@@ -82,9 +89,11 @@ impl State {
     }
 
     pub(super) fn note_allowed(&mut self, agent: &str, entry: Option<&str>, capabilities: &[Capability]) {
-        if let (Some(entry), Some(notes)) = (entry, self.notes_mut()) {
+        // What can't be undone goes on asking, unless the person looks for the setting.
+        let lasting: Vec<_> = capabilities.iter().filter(|c| **c != Capability::Delete).collect();
+        if let (Some(entry), Some(notes), false) = (entry, self.notes_mut(), lasting.is_empty()) {
             let allowed = notes.allowed.entry(key(agent, entry)).or_default();
-            allowed.capabilities.extend(capabilities);
+            allowed.capabilities.extend(lasting);
             allowed.count += 1;
         }
     }
@@ -134,6 +143,10 @@ impl Hub {
             .map(|(agent, s)| Suggestion::Stopped { id: format!("stopped:{agent}"), agent: agent.clone(), reason: s.reason.clone(), since: s.since })
             .collect();
         found.extend(notes.last_night.iter().map(|report| Suggestion::Night { id: "night".into(), report: report.clone() }));
+        found.extend(state.update.iter().filter_map(|update| {
+            let id = format!("update:{}", update.version);
+            (!notes.dismissed.contains_key(&id)).then(|| Suggestion::Update { id, update: update.clone() })
+        }));
         let files = state.loose(&self.user);
         if !files.is_empty() {
             found.push(Suggestion::Loose { id: "loose".into(), files });

@@ -30,6 +30,11 @@ impl Verifier {
     }
 }
 
+/// The process on the other end.
+pub(crate) fn pid(stream: &Stream) -> Option<u32> {
+    platform::pid(stream)
+}
+
 /// What the programs of each agent are called, its name, and who signs it if that proves anything.
 pub(crate) const AGENTS: [(&str, &str, Option<&Publisher>); 15] = [
     ("claude", "Claude Code", Some(&ANTHROPIC)),
@@ -197,7 +202,7 @@ impl Peer {
                 None => {}
             }
             let name = name_of(&ancestor.file);
-            let dull = ["", "login", "env", "launchd", "systemd", "init", "explorer", "akv"];
+            let dull = ["", "login", "env", "launchd", "systemd", "init", "explorer", "akv", "git", "ssh", "ssh-keygen"];
             if fallback.is_none() && !dull.contains(&name.to_lowercase().as_str()) && !is_one_of(&name, &SHELLS) {
                 fallback = Some(found(&name, Trust::Unknown));
             }

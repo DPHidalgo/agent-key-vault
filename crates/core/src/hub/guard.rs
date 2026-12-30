@@ -11,7 +11,6 @@ use crate::{
     vault::rewrite,
 };
 
-const DAY: u64 = 24 * 60 * MINUTE;
 /// More than this is a problem of its own, and the list has to fit in the keyring.
 const MOST_KEPT: usize = 3000;
 /// Someone may still be writing a file that has just changed.
@@ -191,17 +190,11 @@ impl State {
     pub(super) fn secrets(&self) -> Vec<Secret> {
         let mut secrets = Vec::new();
         for (vault, entry) in self.entries() {
-            let is_lasting =
-                |f: &&Field| f.kind != FieldKind::Text && !f.value.is_empty() && entry.renew.as_ref().is_none_or(|r| !r.save.contains_key(&f.name));
-            let secret = |f: &Field, is_old| Secret {
-                vault: vault.file.id.clone(),
-                entry: entry.id.clone(),
-                field: f.name.clone(),
-                value: f.value.clone().into(),
-                is_old,
-            };
-            secrets.extend(entry.fields.iter().filter(is_lasting).map(|f| secret(f, false)));
-            secrets.extend(self.old_fields(entry).iter().filter(is_lasting).map(|f| secret(f, true)));
+            let renew = completed(entry).renew;
+            let is_lasting = |f: &&Field| renew.as_ref().is_none_or(|r| !r.save.contains_key(&f.name));
+            let secret = |f: &Field, is_old| Secret::of(&vault.file.id, &entry.id, f, is_old);
+            secrets.extend(entry.fields.iter().filter(is_lasting).filter_map(|f| secret(f, false)));
+            secrets.extend(self.old_fields(entry).iter().filter(is_lasting).filter_map(|f| secret(f, true)));
         }
         secrets.sort_by_key(|s| s.is_old);
         secrets

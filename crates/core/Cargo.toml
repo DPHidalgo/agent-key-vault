@@ -9,12 +9,23 @@ repository.workspace = true
 [dependencies]
 aho-corasick = "1.1.5"
 argon2 = { version = "0.6", features = ["zeroize"] }
+# The same one that web requests use.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "alloc", "prebuilt-nasm", "ring-io"] }
 base64 = "0.22"
+bcrypt-pbkdf = "0.11"
 chacha20poly1305 = "0.11"
+# The same one that web requests use.
+flate2 = { version = "1", default-features = false }
 getrandom = "0.4"
 hmac = "0.13"
+httparse = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+p12-keystore = "0.4"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 rqrr = "0.11"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs = "0.8"
+rustls-platform-verifier = "0.7"
 ruzstd = "0.9.1"
 serde.workspace = true
 serde_json.workspace = true
@@ -25,6 +36,7 @@ time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 unicode-normalization = "0.1"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
 url = "2"
+x509-parser = "0.18"
 zeroize = { version = "1", features = ["derive"] }
 
 [target.'cfg(unix)'.dependencies]

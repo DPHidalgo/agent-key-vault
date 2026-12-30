@@ -204,6 +204,12 @@ section > :is(.card, details, .banner, .notes, .scroll, .unlock) { width: 100%; 
 .field > .shown, .field > .long { flex: 1; min-width: 0; }
 .field > .when { flex: 0 0 38%; }
 .field .badge { margin-right: 4px; }
+.shown small { font: 12px/1.4 system-ui, sans-serif; }
+.long { overflow-wrap: anywhere; }
+.lines-of-code { white-space: pre-wrap; }
+.rules { display: grid; gap: 6px; justify-items: start; }
+.rules li { display: flex; gap: 10px; align-items: center; }
+.rules .decision { width: 54px; min-height: 0; padding: 1px 0; border-radius: 6px; font-size: 12px; text-align: center; }
 .card .shown { display: flex; align-items: center; gap: 10px; max-height: 160px; overflow: auto; white-space: pre-wrap; font: 12px/1.5 var(--mono); }
 .code { font: 600 21px/1.2 ui-rounded, 'SF Pro Rounded', system-ui; font-variant-numeric: tabular-nums; letter-spacing: 0.03em; color: var(--strong); }
 .ring { width: 18px; height: 18px; transform: rotate(-90deg); visibility: hidden; }
@@ -247,6 +253,9 @@ thead th { padding: 4px 6px 6px; color: var(--soft); font-size: 12px; font-weigh
 tbody th { min-width: 190px; padding-right: 20px; }
 .matrix { width: 100%; }
 .matrix tbody th { font-weight: 500; }
+.group-name th { padding: 14px 0 6px; color: var(--soft); font-size: 11px; }
+.matrix tbody:first-of-type .group-name th { padding-top: 6px; }
+.matrix .group-name + tr { border-top: 0; }
 .matrix td { width: 118px; padding: 0 4px; }
 .column { display: flex; align-items: center; white-space: nowrap; }
 .column .bare { width: 20px; min-height: 20px; }
@@ -363,6 +372,10 @@ input.big { min-height: 40px; font-size: 16px; font-weight: 600; }
 .lines:empty { display: none; }
 .line { display: flex; flex-wrap: wrap; gap: 6px; align-items: start; }
 .line .name { flex: 0 1 28%; min-width: 0; }
+.line .path-rule { flex: 1; min-width: 0; width: auto; font-family: var(--mono); font-size: 12px; }
+.file-box { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; }
+.file-box button { flex: none; }
+.file-name { min-width: 0; overflow: hidden; color: var(--soft); text-overflow: ellipsis; white-space: nowrap; }
 .line .value { flex: 1; min-width: 0; }
 .line select { flex: none; }
 .line button { flex: none; margin-top: 1px; }

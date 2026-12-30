@@ -1,9 +1,9 @@
 // Adding and changing an entry. Only what most entries need is there at first; the rest is one click away.
 
-import { button, call, dialog, h, iconButton, iconPicker, labeled, readFile, say, select, toggle, valueInput } from './dom.js';
+import { button, call, dialog, fileInput, h, iconButton, iconPicker, labeled, readFile, say, select, toggle, valueInput } from './dom.js';
 import { glyph } from './glyphs.js';
 
-const KINDS = [['secret', 'Secret'], ['text', 'Plain text'], ['otp', 'One-time code']];
+const KINDS = [['secret', 'Secret'], ['text', 'Plain text'], ['otp', 'One-time code'], ['file', 'File']];
 const PASSWORD_LENGTH = 32;
 
 let services;
@@ -23,7 +23,9 @@ export function lineEditor(fields) {
   const lines = h('div', { class: 'lines' });
   const add = (field = {}) => {
     const name = h('input', { class: 'name', placeholder: 'API_KEY', 'aria-label': 'Name', spellcheck: false, autocapitalize: 'off', autocomplete: 'off', value: field.name ?? '' });
-    const value = valueInput(field.kind ?? 'secret', field.value ?? '', { 'aria-label': 'Value' });
+    const isFile = field.kind === 'file';
+    const value = valueInput(field.kind ?? 'secret', isFile ? '' : (field.value ?? ''), { 'aria-label': 'Value' });
+    const file = fileInput(isFile ? field : {}, ({ file: chosen }) => (name.value ||= nameOfFile(chosen)));
     const kind = select(KINDS, field.kind ?? 'secret', null, { 'aria-label': 'Kind', onchange: () => settle() });
     const until = h('input', { type: 'datetime-local', value: field.expires ? momentOf(field.expires) : '' });
     const expiry = h('label', { class: 'until', hidden: !field.expires }, 'Stops working', until);
@@ -39,6 +41,9 @@ export function lineEditor(fields) {
     });
     const settle = () => {
       value.setKind(kind.value);
+      value.input.hidden = kind.value === 'file';
+      if (kind.value === 'file') value.show.hidden = true;
+      file.input.hidden = kind.value !== 'file';
       generate.hidden = kind.value !== 'secret';
       temporary.hidden = kind.value !== 'secret';
       picture.hidden = kind.value !== 'otp';
@@ -66,9 +71,10 @@ export function lineEditor(fields) {
         say(error);
       }
     });
-    const line = h('div', { class: 'line' }, name, value.input, h('span', { class: 'tools' }, value.show, generate, picture, temporary), kind,
+    const line = h('div', { class: 'line' }, name, value.input, file.input, h('span', { class: 'tools' }, value.show, generate, picture, temporary), kind,
       iconButton('close', 'Remove line', () => line.remove()), expiry);
-    line.read = () => ({ name: name.value, value: value.input.value, kind: kind.value, expires: until.value ? new Date(until.value).getTime() : 0 });
+    line.read = () => ({ name: name.value, kind: kind.value, ...(kind.value === 'file' ? file.read() : { value: value.input.value, expires: until.value ? new Date(until.value).getTime() : 0 }) });
+    line.take = file.take;
     settle();
     lines.append(line);
     return name;
@@ -77,6 +83,21 @@ export function lineEditor(fields) {
   return {
     node: lines,
     add,
+    /** A line for each file, and one for its password if it has one. */
+    async addFiles(files) {
+      for (const file of files) {
+        const name = add({ kind: 'file' });
+        const line = name.closest('.line');
+        try {
+          await line.take(file);
+        } catch (error) {
+          line.remove();
+          throw error;
+        }
+        const hasPassword = [...lines.children].some((other) => other.read().name.toUpperCase().includes('PASS'));
+        if (/\.(p12|pfx)$/i.test(file.name) && !hasPassword) add({ name: 'PASSWORD' });
+      }
+    },
     names: () => [...lines.children].map((line) => line.read().name),
     dropEmpty: () => [...lines.children].filter((line) => !line.read().name && !line.read().value).forEach((line) => line.remove()),
     read: () => [...lines.children].map((line) => line.read()),
@@ -86,10 +107,14 @@ export function lineEditor(fields) {
 const codeName = (label) => `${(label.split(':')[0] || 'LOGIN').toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_CODE`;
 const codeField = ({ label, link }) => ({ name: codeName(label), value: link, kind: 'otp' });
 
-function pickPictures(action) {
-  const file = h('input', { type: 'file', accept: 'image/*', multiple: true, onchange: () => action([...file.files]).catch(say) });
+const FILES = { p12: 'CERTIFICATE', pfx: 'CERTIFICATE', cer: 'CERTIFICATE', crt: 'CERTIFICATE', pem: 'CERTIFICATE', p8: 'PRIVATE_KEY', key: 'PRIVATE_KEY', mobileprovision: 'PROFILE', provisionprofile: 'PROFILE', json: 'SERVICE_ACCOUNT' };
+const nameOfFile = (file) => FILES[file.split('.').pop().toLowerCase()] ?? 'FILE';
+
+function pickFiles(action, accept = '') {
+  const file = h('input', { type: 'file', accept, multiple: true, onchange: () => action([...file.files]).catch(say) });
   file.click();
 }
+const pickPictures = (action) => pickFiles(action, 'image/*');
 
 async function readPictures(files) {
   const found = [];
@@ -200,7 +225,7 @@ function scopesEditor(scopes) {
 // The optional parts
 
 /** What an entry has when a part isn't there. */
-const NOTHING = { instructions: '', docs: [], expires: 0, deleteExpired: false, scopes: { columns: [], rows: [] }, test: null, renew: null };
+const NOTHING = { instructions: '', docs: [], expires: 0, deleteExpired: false, scopes: { columns: [], rows: [] }, exceptions: [], perDay: 0, test: null, renew: null, sign: null, ssh: false };
 
 const PARTS = {
   instructions: {
@@ -219,13 +244,27 @@ const PARTS = {
     label: 'Expiry', has: (entry) => entry.expires, make(entry) {
       const date = h('input', { type: 'date', required: true, 'aria-label': 'Expires on', value: entry.expires ? dateOf(entry.expires) : '' });
       const remove = toggle('Delete it when it expires', entry.deleteExpired, null, 'Otherwise you just get a warning.');
-      return { node: [date, remove.row], focus: date, read: () => ({ expires: new Date(`${date.value}T23:59:59`).getTime(), deleteExpired: remove.input.checked }) };
+      // The date a certificate says stays as it is, so another certificate can change it.
+      const expires = () => (entry.expires && date.value === dateOf(entry.expires) ? entry.expires : new Date(`${date.value}T23:59:59`).getTime());
+      return { node: [date, remove.row], focus: date, read: () => ({ expires: expires(), deleteExpired: remove.input.checked }) };
     },
   },
   scopes: {
     label: 'Scopes', has: (entry) => entry.scopes.rows.length, make(entry) {
       const editor = scopesEditor(entry.scopes);
       return { node: [h('small', {}, 'What its service lets this key do. It’s a note, so agents pick the right key.'), editor.node], read: () => ({ scopes: editor.read() }) };
+    },
+  },
+  exceptions: {
+    label: 'Rules by address', has: (entry) => entry.exceptions?.length, make(entry) {
+      const editor = exceptionsEditor(entry.exceptions?.length ? entry.exceptions : [{ methods: [], path: '', decision: 'always' }]);
+      return { node: [h('small', {}, 'For some requests, whatever the permissions say. The first one that fits is the one that counts, and * stands for anything.'), editor.node], read: () => ({ exceptions: editor.read() }) };
+    },
+  },
+  perDay: {
+    label: 'Limit per day', has: (entry) => entry.perDay, make(entry) {
+      const most = h('input', { type: 'number', min: 1, required: true, 'aria-label': 'Uses per day', value: entry.perDay || 100 });
+      return { node: [most, h('small', {}, 'Uses in 24 hours, by all agents together. After those, each one asks you.')], focus: most, read: () => ({ perDay: Math.max(1, Math.round(most.valueAsNumber)) }) };
     },
   },
   test: {
@@ -257,7 +296,58 @@ const PARTS = {
       };
     },
   },
+  sign: {
+    label: 'Signed tokens', has: (entry) => entry.sign, make(entry, lines) {
+      const sign = entry.sign ?? { key: '', header: {}, claims: { iss: '' }, lasts: 0 };
+      const key = h('input', { required: true, spellcheck: false, placeholder: 'PRIVATE_KEY', value: sign.key || (lines.names().find((name) => name.includes('PRIVATE')) ?? '') });
+      const box = (pairs, placeholder) => h('textarea', { class: 'value', rows: 2, spellcheck: false, placeholder, value: Object.entries(pairs).map(([name, value]) => `${name} = ${written(value)}`).join('\n') });
+      const claims = box(sign.claims, 'iss = {{ISSUER_ID}}');
+      const header = box(sign.header, 'kid = {{KEY_ID}}');
+      const lasts = h('input', { type: 'number', min: 1, max: 60, value: Math.round((sign.lasts || 600) / 60) });
+      return {
+        node: [h('small', {}, 'For services that want a JWT. The app signs one for each request that has {{jwt}} in it, and the private key never leaves the app. Known services have their own way, so they don’t need this.'),
+          labeled('Line with the private key', key), labeled('Claims', claims, 'One per line. The dates are added for you.'), labeled('Header', header, 'One per line. The algorithm is added for you.'),
+          labeled('Minutes each one works', lasts)],
+        focus: key, read: () => ({ sign: { ...sign, key: key.value.trim(), claims: pairsOf(claims.value), header: pairsOf(header.value), lasts: Math.round((lasts.valueAsNumber || 10) * 60) } }),
+      };
+    },
+  },
+  ssh: {
+    label: 'Key for Git and SSH', has: (entry) => entry.ssh, make: () => ({
+      node: h('small', {}, 'Git and SSH use the private key of this entry. The ones that start with “BEGIN OPENSSH PRIVATE KEY” don’t need this.'), read: () => ({ ssh: true }),
+    }),
+  },
 };
+
+const parsed = (text) => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+};
+/** A text as it is, unless it would be read back as something else. */
+const written = (value) => (typeof value === 'string' && typeof parsed(value) === 'string' && parsed(value) === value ? value : JSON.stringify(value));
+const pairsOf = (text) => Object.fromEntries(text.split('\n').filter((line) => line.includes('=')).map((line) => [line.slice(0, line.indexOf('=')).trim(), parsed(line.slice(line.indexOf('=') + 1).trim())]).filter(([name, value]) => name && value !== ''));
+
+export const DECISIONS = [['always', 'Allow'], ['ask', 'Ask'], ['never', 'Never']];
+function exceptionsEditor(exceptions) {
+  const rows = h('div', { class: 'lines' });
+  const add = ({ methods = [], path = '', decision = 'always' } = {}) => {
+    const chosen = methods.join(', ');
+    const options = [['', 'Any'], ...METHODS];
+    if (chosen && !options.some(([key]) => key === chosen)) options.push([chosen, chosen]);
+    const method = select(options, chosen, null, { 'aria-label': 'Method' });
+    const where = h('input', { class: 'path-rule', spellcheck: false, autocapitalize: 'off', placeholder: '/v1/customers/*', 'aria-label': 'Address', value: path });
+    const what = select(DECISIONS, decision, null, { 'aria-label': 'What happens' });
+    const row = h('div', { class: 'line' }, method, where, what, iconButton('close', 'Remove this rule', () => row.remove()));
+    row.read = () => ({ methods: method.value ? method.value.split(', ') : [], path: where.value.trim(), decision: what.value });
+    rows.append(row);
+    return where;
+  };
+  exceptions.forEach(add);
+  return { node: h('div', { class: 'group' }, rows, h('div', {}, button([glyph('plus'), 'Rule'], () => add().focus(), { class: 'quiet' }))), read: () => [...rows.children].map((row) => row.read()).filter(({ path }) => path) };
+}
 
 /** The parts this entry has, and buttons to add the others. */
 function optionalParts(whole, lines) {
@@ -321,18 +411,25 @@ export async function edit(view, vault, entry, saved) {
     if (!whole.icon.color) picker.setColor(service.color);
   };
 
-  /** A QR code can also be pasted or dropped anywhere on the form. */
-  const takePictures = async (items) => {
-    const pictures = [...items].filter((file) => file.type.startsWith('image/'));
-    if (!pictures.length) return false;
+  /** A QR code can also be pasted or dropped anywhere on the form, and so can a certificate. */
+  const take = async (items) => {
+    const isPicture = (file) => file.type.startsWith('image/');
+    const [pictures, files] = [[...items].filter(isPicture), [...items].filter((file) => !isPicture(file))];
     try {
-      const codes = await readPictures(pictures);
+      const codes = pictures.length ? await readPictures(pictures) : [];
       lines.dropEmpty();
       codes.forEach((code) => lines.add(codeField(code)));
+      await lines.addFiles(files);
     } catch (error) {
       say(error);
     }
-    return true;
+  };
+  /** Its public half is on the page of the entry, once it's saved. */
+  const makeKey = async () => {
+    const value = await call('new_ssh_key', { name: name.value.trim() || 'Agent Key Vault' });
+    lines.dropEmpty();
+    lines.add({ name: lines.names().includes('SSH_KEY') ? '' : 'SSH_KEY', value });
+    say('The new key is in its line. Save the entry to see the public key, which is the one you give to others.');
   };
 
   const box = dialog(entry ? 'Edit entry' : 'New entry', [
@@ -342,8 +439,10 @@ export async function edit(view, vault, entry, saved) {
     h('fieldset', {}, h('legend', {}, 'Lines'), lines.node, h('div', { class: 'row' },
       button([glyph('plus'), 'Line'], () => lines.add().focus(), { class: 'quiet' }),
       button('Paste a .env…', () => pasteEnv(lines), { class: 'quiet' }),
-      button([glyph('qr'), 'One-time code from a picture…'], () => pickPictures(takePictures), { class: 'quiet', title: 'You can also paste or drop a picture of the QR code' }))),
-    h('div', { class: 'group' }, labeled('Where web requests can send it', hosts, 'One per line. *.example.com covers every subdomain. Other places need the “Use new places” permission.'), inBody.row),
+      button([glyph('qr'), 'Code from a QR…'], () => pickPictures(take), { class: 'quiet', title: 'You can also paste or drop a picture of the QR code' }),
+      button([glyph('file'), 'Certificate or file…'], () => pickFiles(take), { class: 'quiet', title: 'You can also drop it here' }),
+      button([glyph('key'), 'New SSH key'], makeKey, { class: 'quiet' }))),
+    h('div', { class: 'group' }, labeled('Where it can go', hosts, 'One per line, for web requests, Git and SSH. *.example.com covers every subdomain. Other places need the “Use new places” permission.'), inBody.row),
     parts.nodes,
   ], 'Save', async () => {
     const vaultId = entry ? vault.id : target.value;
@@ -353,14 +452,14 @@ export async function edit(view, vault, entry, saved) {
     saved?.(vaultId, id);
   }, { wide: true });
   box.addEventListener('paste', async (event) => {
-    if ([...event.clipboardData.files].some((file) => file.type.startsWith('image/'))) {
+    if (event.clipboardData.files.length) {
       event.preventDefault();
-      await takePictures(event.clipboardData.files);
+      await take(event.clipboardData.files);
     }
   });
   box.addEventListener('dragover', (event) => event.preventDefault());
   box.addEventListener('drop', (event) => {
     event.preventDefault();
-    takePictures(event.dataTransfer.files);
+    if (event.dataTransfer.files.length) take(event.dataTransfer.files);
   });
 }

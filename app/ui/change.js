@@ -1,15 +1,16 @@
 // Changing a key step by step: get a new one, check it, save it, find who used the old one and revoke it.
 
-import { button, call, dialog, h, plural, some, valueInput } from './dom.js';
+import { button, call, dialog, filler, h, plural, some } from './dom.js';
 import { glyph } from './glyphs.js';
 
-export const canChange = (entry) => entry.fields.some(({ kind }) => kind === 'secret');
+const isKey = ({ kind }) => kind === 'secret' || kind === 'file';
+export const canChange = (entry) => entry.fields.some(isKey);
 
 export function changeKey(vault, entry) {
   const target = { vault: vault.id, entry: entry.id };
-  const lines = entry.fields.filter(({ kind }) => kind === 'secret').map(({ name }, index) => {
-    const value = valueInput('secret', '', { placeholder: 'New value', autofocus: index === 0, 'aria-label': name });
-    return { name, value, row: h('div', { class: 'labeled' }, h('code', {}, name), h('div', { class: 'row' }, value.input, value.show)) };
+  const lines = entry.fields.filter(isKey).map(({ name, kind }, index) => {
+    const { nodes, read } = filler(kind, { placeholder: 'New value', autofocus: index === 0, 'aria-label': name });
+    return { name, read, row: h('div', { class: 'labeled' }, h('code', {}, name), h('div', { class: 'row' }, nodes)) };
   });
   let isRefused = false;
   const box = dialog(`Change the key of ${entry.name}`, [
@@ -18,7 +19,7 @@ export function changeKey(vault, entry) {
         : h('p', { class: 'hint' }, 'On the site of the service. Don’t revoke the old one yet.')),
       h('li', {}, h('strong', {}, 'Paste it here'), h('p', { class: 'hint' }, lines.length > 1 ? 'Leave what doesn’t change empty. The old one keeps working until you revoke it.' : 'The old one keeps working until you revoke it.'), lines.map(({ row }) => row))),
   ], entry.canTest ? 'Check and save' : 'Save', async () => {
-    const fields = lines.map(({ name, value }) => ({ name, value: value.input.value, kind: 'secret', expires: 0 })).filter(({ value }) => value.trim());
+    const fields = lines.map(({ name, read }) => ({ name, ...read() })).filter(({ value }) => value.trim());
     if (!fields.length) throw 'Paste the new key first.';
     const changed = await call('change_key', { ...target, fields, anyway: isRefused });
     if (!changed.saved) {

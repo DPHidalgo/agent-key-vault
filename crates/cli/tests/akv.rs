@@ -501,10 +501,171 @@ fn knows_the_real_agents() {
 #[test]
 fn turns_other_programs_away() {
     let app = app(tool());
-    let mut stream = ipc::connect(&paths::endpoint(app.folder.path())).unwrap();
+    let stream = ipc::connect(&paths::endpoint(app.folder.path())).unwrap();
     let op = Op::Run { entries: vec!["Open".into()], references: vec![], command: vec!["x".into()], directory: "/far".repeat(300_000) };
     // Large enough that both sides would wait for each other if the app didn't read it.
-    ipc::write(&mut stream, &Call { op, wait: 0 }).unwrap();
-    let reply: Reply = ipc::read(&mut stream).unwrap();
+    ipc::write(&stream, &Call { op, wait: 0 }).unwrap();
+    let reply: Reply = ipc::read(&stream).unwrap();
     assert!(reply.values.is_none() && reply.error.unwrap().contains("Only the akv tool"));
+}
+
+/// Answers with the same body it receives.
+fn mirror() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            use std::io::Read;
+            let mut head = Vec::new();
+            let mut byte = [0];
+            while !head.ends_with(b"\r\n\r\n") && stream.read_exact(&mut byte).is_ok() {
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).to_lowercase();
+            let length = head.lines().find_map(|l| l.strip_prefix("content-length: ")?.parse().ok()).unwrap_or(0);
+            let mut body = vec![0; length];
+            stream.read_exact(&mut body).unwrap();
+            let status = if head.contains("/refuses") { "400 Bad Request" } else { "200 OK" };
+            let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n").and_then(|_| stream.write_all(&body));
+        }
+    });
+    port
+}
+
+#[test]
+fn sends_and_saves_files_of_any_size() {
+    let app = app(tool());
+    let port = mirror();
+    let mut entry = Entry::new("Files");
+    entry.set("KEY", SECRET, FieldKind::Secret, 0);
+    entry.hosts = vec![format!("localhost:{port}")];
+    entry.access = [(Fetch, Decision::Always), (Send, Decision::Always)].into();
+    app.hub.save_entry(&app.vault, entry).unwrap();
+    let path = |name: &str| app.folder.path().join(name).to_string_lossy().into_owned();
+    // More than fits in one message.
+    let large: Vec<u8> = (0..45_000_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(path("large.bin"), &large).unwrap();
+    let url = format!("http://localhost:{port}/files");
+    let (from, to) = (format!("@{}", path("large.bin")), path("copy.bin"));
+    let (code, text) = app.akv(&["http", "Files", "POST", &url, "-H", "X: {{KEY}}", "-d", &from, "-o", &to]);
+    assert!(code == 0 && text.contains("saved 45000000 bytes"), "{text}");
+    assert!(std::fs::read(&to).unwrap() == large);
+
+    std::fs::write(path("photo.png"), "a small {{KEY}}").unwrap();
+    let part = format!("image=@{}", path("photo.png"));
+    let (code, text) = app.akv(&["http", "Files", "POST", &url, "-F", "title=Hello", "-F", &part]);
+    assert!(
+        code == 0 && text.contains("name=\"title\"\n\nHello\n") && text.contains("filename=\"photo.png\"\nContent-Type: image/png\n\na small {{KEY}}\n"),
+        "{text}"
+    );
+    assert!(app.akv(&["http", "Files", "POST", &url, "-F", "key={{KEY}}", "-F", &part]).1.contains("can't have placeholders"));
+
+    // An error isn't the file they wanted.
+    let refused = app.akv(&["http", "Files", "POST", &url.replace("files", "refuses"), "-d", "why", "-o", &path("none")]);
+    assert!(refused.0 == 22 && refused.1.starts_with("why") && !Path::new(&path("none")).exists(), "{}", refused.1);
+
+    // What was there stays as it was, except for what's in it. A place where it can't go is no reason to send anything.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&to, path("link")).unwrap();
+        for (target, saved) in [(path("link"), true), ("/dev/null".into(), true), (path("nowhere/file"), false)] {
+            let (code, text) = app.akv(&["http", "Files", "POST", &url, "-d", "new", "-o", &target]);
+            assert_eq!((code == 0, text.contains("saved 3 bytes")), (saved, saved), "{target}: {text}");
+        }
+        assert!(std::fs::symlink_metadata(path("link")).unwrap().is_symlink());
+        // Where other programs read from.
+        for target in ["-", "/dev/stdout", "/dev/fd/1"] {
+            let (code, text) = app.akv(&["http", "Files", "POST", &url, "-d", "new", "-o", target]);
+            assert!(code == 0 && text.starts_with("new"), "{target}: {text}");
+        }
+        // One that goes nowhere yet, from the folder where it is.
+        std::os::unix::fs::symlink("later", path("early")).unwrap();
+        let (code, text) = app.akv(&["http", "Files", "POST", &url, "-d", "new", "-o", &path("early")]);
+        assert!(code == 0 && std::fs::symlink_metadata(path("early")).unwrap().is_symlink(), "{text}");
+        assert_eq!(std::fs::read(path("later")).unwrap(), b"new");
+        // Like the other ones this computer makes.
+        std::fs::write(path("usual"), "").unwrap();
+        let mode = |name: &str| std::fs::metadata(path(name)).unwrap().permissions().mode();
+        assert_eq!(mode("later"), mode("usual"));
+        assert!(std::fs::read_dir(app.folder.path()).unwrap().flatten().all(|f| !f.file_name().to_string_lossy().starts_with(".akv-")));
+        assert_eq!((std::fs::read(&to).unwrap(), std::fs::metadata(&to).unwrap().permissions().mode() & 0o777), (b"new".to_vec(), 0o600));
+    }
+
+    // A form with a large file isn't an order.
+    let (code, text) = app.akv(&["http", "Files", "POST", &url, "-F", "title=Hello", "-F", &format!("file={from}"), "-o", &path("form"), "--wait", "0"]);
+    assert_eq!(code, 0, "{text}");
+
+    // An order to delete that's hidden in a file is still one.
+    let order = [&b"{\"query\":\"mutation { volumeDelete(id: 1) }\"}"[..], &vec![b' '; 2_000_000]].concat();
+    std::fs::write(path("order.json"), order).unwrap();
+    let order = format!("@{}", path("order.json"));
+    for hidden in [&["-d", &order[..]][..], &["-F", "_method=delete"], &["-F", "_method=delete", "-F", &part]] {
+        assert_eq!(app.akv(&[&["http", "Files", "POST", &url, "--wait", "0"][..], hidden].concat()).0, 3, "{hidden:?}");
+    }
+}
+
+#[test]
+fn commands_get_certificates_as_files() {
+    let app = app(tool());
+    let path = app.folder.path().join("server.pem");
+    std::fs::write(&path, [0, 159, 146, 150, 10]).unwrap();
+    let path = path.to_str().unwrap();
+    assert_eq!(app.akv(&["set", "Open", "CERTIFICATE", "--file", path]), (0, "Saved CERTIFICATE in “Open”.\n".into()));
+    assert!(app.akv(&["list", "Open"]).1.contains("CERTIFICATE (file server.pem)"));
+    let copy = app.folder.path().join("copy.pem");
+    let copy = copy.to_str().unwrap();
+    let command = if cfg!(windows) {
+        ["cmd".into(), "/c".into(), format!("copy /b %CERTIFICATE% {copy}")]
+    } else {
+        ["sh".into(), "-c".into(), format!("cp \"$CERTIFICATE\" '{copy}'; echo $CERTIFICATE")]
+    };
+    let (code, text) = app.akv(&run(&["-e", "Open"], &command));
+    assert!(code == 0, "{text}");
+    assert_eq!(std::fs::read(copy).unwrap(), [0, 159, 146, 150, 10]);
+    if !cfg!(windows) {
+        assert!(text.trim().ends_with("/CERTIFICATE/server.pem") && !Path::new(text.trim()).exists(), "{text}");
+    }
+}
+
+#[test]
+fn commands_can_get_fake_values() {
+    let app = app(tool());
+    assert!(app.akv(&run(&["--fake", "-e", "Open"], &print_variable("API_KEY"))).1.contains("Add its hosts"));
+    let mut entry = app.hub.reveal(&app.vault, &app.hub.view().vaults[0].entries[1].entry.id).unwrap();
+    entry.hosts = vec!["api.example.com".into()];
+    app.hub.save_entry(&app.vault, entry).unwrap();
+    let fake = |name: &str| {
+        let (code, text) = app.akv(&run(&["--fake", "-e", "Open"], &print_variable(name)));
+        assert_eq!(code, 0, "{text}");
+        text.trim().to_string()
+    };
+    let key = fake("API_KEY");
+    assert!(key.len() >= 24 && !key.contains(SECRET) && !key.contains("hidden") && key != fake("API_KEY"), "{key}");
+    assert_eq!(fake("ACCOUNT"), "acct_42");
+    let proxy = fake("HTTPS_PROXY");
+    let address = proxy.strip_prefix("http://akv:").and_then(|p| p.split_once('@')).unwrap().1;
+    assert!(std::net::TcpStream::connect(address).is_err(), "it's gone with the command");
+    assert!(!Path::new(&fake("SSL_CERT_FILE")).exists());
+}
+
+/// What `git commit -S` does when `gpg.ssh.program` is `akv`.
+#[cfg(unix)]
+#[test]
+fn signs_commits_with_a_key_of_the_vault() {
+    let app = app(tool());
+    akv_core::ssh::serve(&paths::ssh_endpoint(app.folder.path()), app.hub.clone()).unwrap();
+    app.hub.set_settings(akv_core::hub::Settings { ssh: true, ..app.hub.settings() }).unwrap();
+    let key = akv_core::sign::new_ssh_key("me");
+    let mut entry = Entry::new("Commits");
+    entry.set("SSH_KEY", &key, FieldKind::Secret, 0);
+    entry.access = [(Sign, Decision::Always)].into();
+    app.hub.save_entry(&app.vault, entry).unwrap();
+    let (text, public) = (app.folder.path().join("commit"), app.folder.path().join("key.pub"));
+    std::fs::write(&text, "a commit").unwrap();
+    std::fs::write(&public, akv_core::sign::public_line(&key, None, "me").unwrap()).unwrap();
+    let (code, said) = app.akv(&["-Y", "sign", "-n", "git", "-f", public.to_str().unwrap(), text.to_str().unwrap()]);
+    assert_eq!(code, 0, "{said}");
+    assert!(std::fs::read_to_string(text.with_extension("sig")).unwrap().contains("BEGIN SSH SIGNATURE"));
 }
