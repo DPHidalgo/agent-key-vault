@@ -9,10 +9,10 @@
       if (found) return found;
       await pause(50);
     }
-    throw new Error(`waited for ${what}. The page says: ${document.body.innerText.slice(0, 600)}`);
+    throw new Error(`waited for ${what}. The page says: ${text().slice(0, 600).replace(/\s+/g, ' ')}`);
   };
   const expect = (is, what) => {
-    if (!is) throw new Error(`${what}. The page says: ${document.body.innerText.slice(0, 600)}`);
+    if (!is) throw new Error(`${what}. The page says: ${text().slice(0, 600).replace(/\s+/g, ' ')}`);
   };
   const buttons = (scope = document) => [...scope.querySelectorAll('button')];
   const button = (label, scope) => until(`“${label}”`, () => buttons(scope).find((item) => [item.textContent.trim(), item.getAttribute('aria-label')].includes(label) && !item.disabled));
@@ -320,7 +320,8 @@
     await invoke('answer', { request: reader, answer: { allow: false } });
     await until('the buttons', () => getComputedStyle(card.querySelector('.numbers button')).pointerEvents !== 'none');
     await press(number, card);
-    await until('the numbers to go', () => !document.querySelector('article'));
+    // The agent may have asked again by then, so there can be another card.
+    await until('the numbers to go', () => !document.querySelector('.numbers'));
     (await until('what it wants', () => document.querySelector('#go-requests'))).click();
     card = await until('its card', () => document.querySelector('article:has(pre)'));
     expect(card.innerText.includes('Gemini') && card.querySelector('.proven.told'), 'It’s confirmed, and not by its signature');
