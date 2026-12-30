@@ -45,7 +45,7 @@ fn the_brake_stops_a_loop() {
     assert!(app.run("A", 0).error.unwrap().contains("let you go on"), "it stays stopped, without asking again");
     assert!(app.call(Op::Test { entries: vec![] }, 0).error.is_some());
     assert!(app.call(Op::List { search: String::new() }, 0).entries.is_some());
-    let other = app.hub.handle(Call { op: run_op(&["A"]), wait: 0 }, "Claude Code", &|| true);
+    let other = app.hub.handle(Call { op: run_op(&["A"]), wait: 0 }, &signed("Claude Code"), &|| true);
     assert_eq!(value(&other), Some("secret-A"), "only the one that's in a loop");
     assert!(app.suggestions().contains(&"stopped".to_string()));
 

@@ -111,6 +111,18 @@ pub fn run() -> Result {
     let (code, text) = akv(&http)?;
     check(code == 0, "It works again once it can go on", &text)?;
 
+    until(&lines, "WHO")?;
+    let folder = plain(&app.home);
+    // One that nobody knows, and one that can't prove who it is.
+    let _hermes = start_as("hermes", "list", &binary("akv"), &app.home, &folder)?;
+    let _gemini = start_as("gemini", "run -e Echo --wait 0 -- git --version", &binary("akv"), &app.home, &folder)?;
+    let number = said(&folder.join("gemini.txt"), "Agent Key Vault is ")?.chars().take(2).collect::<String>();
+    // The person reads it in the agent. The window's script gets it from another request.
+    akv(&["request", "Number", "--field", "X", "--reason", &number, "--wait", "0"])?;
+    until(&lines, "shows a number")?;
+    let result = said(&folder.join("gemini.txt"), "git version")?;
+    check(!result.contains(SECRET), "An agent with the right number gets what it's allowed", &result)?;
+
     until(&lines, "NIGHT")?;
     let (code, text) = akv(&["--wait", "1", "edit", "Weekly", "--description", "Every Monday"])?;
     check(code == 0 && text.contains("Changed"), "Nobody has to approve it at night", &text)?;
@@ -127,6 +139,58 @@ pub fn run() -> Result {
         check(!leaked, &format!("{} has no secrets in plain text", file.strip_prefix(&app.home).unwrap_or(&file).display()), "It has one.")?;
     }
     Ok(())
+}
+
+/// A program called `name` that runs `akv` until it works, and stays open.
+fn start_as(name: &str, arguments: &str, tool: &Path, home: &Path, folder: &Path) -> Result<Running> {
+    let (script, said) = (folder.join(name), folder.join(format!("{name}.txt")));
+    let (tool, to) = (tool.display(), said.display());
+    let mut command = if cfg!(windows) {
+        let (copy, script) = (script.with_extension("exe"), script.with_extension("bat"));
+        fs::copy(env::var("ComSpec").map_err(|e| e.to_string())?, &copy).map_err(|e| e.to_string())?;
+        let wait = "ping -n 2 127.0.0.1 > nul";
+        let text = format!(
+            "@for /l %%i in (1,1,60) do @(\"{tool}\" {arguments} >> \"{to}\" 2>&1 && goto open || {wait})\r\n:open\r\n@for /l %%i in (1,1,60) do @{wait}\r\n"
+        );
+        fs::write(&script, text).map_err(|e| e.to_string())?;
+        let mut command = Command::new(copy);
+        command.arg("/c").arg(script);
+        command
+    } else {
+        let text = format!("while [ -e \"$0\" ]; do\n'{tool}' {arguments} >> '{to}' 2>&1 && break\nsleep 0.2\ndone\nwhile [ -e \"$0\" ]; do sleep 0.2; done\n");
+        fs::write(&script, text).map_err(|e| e.to_string())?;
+        // On its own, because an agent could be running this.
+        let mut command = Command::new("sh");
+        command.args(["-c", "sh \"$0\" &"]).arg(script);
+        command
+    };
+    command.env("AKV_HOME", home).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command.spawn().map(Running).map_err(|e| e.to_string())
+}
+
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// What a file says after `words`, once it does.
+fn said(file: &Path, words: &str) -> Result<String> {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let text = fs::read_to_string(file).unwrap_or_default();
+        if let Some((_, rest)) = text.split_once(words) {
+            return Ok(rest.into());
+        }
+        if Instant::now() > deadline {
+            let last = text.lines().last().unwrap_or_default();
+            return Err(format!("FAIL {} never said “{words}”. The last thing was: {last}", file.display()));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn check(is: bool, what: &str, otherwise: &str) -> Result {

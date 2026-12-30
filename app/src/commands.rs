@@ -14,6 +14,7 @@ use akv_core::{
     hub::{Answer, Changed, Hub, NightChoice, Settings, Sheet, Users, View, random_text},
     model::{Access, Entry, Field, FieldKind, Icon, Tested},
     otp::Otp,
+    programs::{self, Candidate, Proof},
     proto::Outcome,
     scan::{self, Found},
     services::{SERVICES, Service},
@@ -96,6 +97,11 @@ commands! {
     rescue_vault(vault: String, code: String, password: String) { hub => hub.rescue_vault(&vault, &code, &password) }
     change_key(vault: String, entry: String, fields: Vec<Field>, anyway: bool) -> Changed { hub => hub.change_key(&vault, &entry, &fields, anyway) }
     users_of_old(entry: String) -> Users { hub => hub.users_of_old(&entry) }
+    agents() -> Vec<Candidate> { hub => Ok(hub.agents()) }
+    programs() -> Vec<Candidate> { hub => Ok(hub.programs()) }
+    add_agent(name: String, file: String) { hub => hub.add_agent(&name, &file) }
+    remove_agent(name: String) { hub => hub.remove_agent(&name) }
+    disconnect(agent: String) { hub => { hub.disconnect(&agent); Ok(()) } }
 }
 
 /// Doesn't count as someone using the app, because the window asks again every time the code changes.
@@ -171,6 +177,18 @@ fn set_opens_at_login(app: AppHandle, on: bool) -> Reply {
 #[tauri::command(async)]
 fn pick_folder(app: AppHandle) -> Option<PathBuf> {
     app.dialog().file().blocking_pick_folder()?.into_path().ok()
+}
+
+#[tauri::command(async)]
+fn pick_program(app: AppHandle) -> Option<Candidate> {
+    let file = app.dialog().file().blocking_pick_file()?.into_path().ok()?;
+    Some(Candidate::at(&file.to_string_lossy()))
+}
+
+/// Whether a program can prove who it is, and why.
+#[tauri::command(async)]
+fn look_at_program(file: String) -> Proof {
+    programs::look_at(&file)
 }
 
 #[tauri::command(async)]
@@ -310,7 +328,7 @@ fn show_main(app: AppHandle) {
 /// Opens the main window on one of its pages.
 #[tauri::command]
 fn go(app: AppHandle, page: String) {
-    windows::show_page(&app, ["requests", "attention", "suggestions", "guard"].into_iter().find(|p| *p == page));
+    windows::show_page(&app, ["requests", "attention", "suggestions", "guard", "agents"].into_iter().find(|p| *p == page));
 }
 
 /// Whether git checks every commit. It takes a moment, so it isn't part of [`view`].
@@ -416,6 +434,13 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         rescue_vault,
         change_key,
         users_of_old,
+        agents,
+        programs,
+        add_agent,
+        remove_agent,
+        disconnect,
+        pick_program,
+        look_at_program,
         #[cfg(target_os = "macos")]
         fit_notice,
         #[cfg(target_os = "macos")]

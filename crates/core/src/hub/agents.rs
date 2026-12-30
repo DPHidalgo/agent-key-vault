@@ -2,8 +2,10 @@
 
 use std::{collections::BTreeMap, sync::MutexGuard, time::Instant};
 
+use super::who::numbers;
 use super::*;
 use crate::{
+    peer::Peer,
     proto::{Call, Changes, FieldSummary, HttpRequest, Op, Outcome, Piece, Reference, Reply, Save, Sighting, Summary},
     scan, when,
 };
@@ -11,7 +13,7 @@ use crate::{
 /// Why an agent isn't getting what it asked for.
 enum Stop {
     Error(Error),
-    Waiting { id: String, message: String },
+    Waiting { id: String, message: String, number: Option<u8> },
 }
 
 impl From<Error> for Stop {
@@ -46,16 +48,36 @@ struct Permit {
 }
 
 struct Caller<'a> {
+    who: &'a Agent,
+    /// Its name.
     agent: &'a str,
     deadline: Instant,
     is_connected: &'a dyn Fn() -> bool,
 }
 
 impl Hub {
-    pub fn handle(&self, call: Call, agent: &str, is_connected: &dyn Fn() -> bool) -> Reply {
+    pub fn handle(&self, call: Call, peer: &Peer, is_connected: &dyn Fn() -> bool) -> Reply {
         self.touch();
-        let caller = Caller { agent, deadline: Instant::now() + Duration::from_secs(call.wait.min(LONGEST_WAIT)), is_connected };
-        let result = match call.op {
+        let deadline = Instant::now() + Duration::from_secs(call.wait.min(LONGEST_WAIT));
+        self.result(call.op, peer, deadline, is_connected).unwrap_or_else(|stop| match stop {
+            Stop::Error(error) => Reply { error: Some(error.0), ..Default::default() },
+            Stop::Waiting { id, message, number } => Reply { pending: Some(id), message: Some(message), number, ..Default::default() },
+        })
+    }
+
+    fn result(&self, op: Op, peer: &Peer, deadline: Instant, is_connected: &dyn Fn() -> bool) -> Result<Reply, Stop> {
+        let mut state = self.lock_state();
+        let mut who = peer.agent(&state.settings().programs);
+        // A commit can't wait for anyone.
+        if state.keyring.is_none() && !matches!(op, Op::Wait { .. } | Op::Leaks { is_commit: true, .. }) {
+            state = self.wait_for_unlock(state, &Caller { who: &who, agent: &who.name, deadline, is_connected }, None)?;
+            // The names the person gives to programs are locked away too.
+            who = peer.agent(&state.settings().programs);
+        }
+        state.note_stranger(&who);
+        drop(state);
+        let caller = Caller { who: &who, agent: &who.name, deadline, is_connected };
+        match op {
             Op::List { search } => self.list(&caller, &search),
             Op::Http { entry, request, save } => self.http(&caller, &entry, request, save),
             Op::Run { entries, references, command, directory } => self.run(&caller, &entries, &references, &command, &directory),
@@ -69,11 +91,6 @@ impl Hub {
             Op::Clean { path, vault } => self.clean_for(&caller, &path, vault.as_deref()),
             Op::Request(request) => self.request(&caller, request),
             Op::Wait { id } => self.wait(&caller, &id),
-        };
-        match result {
-            Ok(reply) => reply,
-            Err(Stop::Error(error)) => Reply { error: Some(error.0), ..Default::default() },
-            Err(Stop::Waiting { id, message }) => Reply { pending: Some(id), message: Some(message), ..Default::default() },
         }
     }
 
@@ -87,7 +104,7 @@ impl Hub {
                 Some(RequestKind::Brake { reason }) => format!("Agent Key Vault stopped you. {reason} The user was asked if you can go on."),
                 _ => "The user was asked for permission.".into(),
             };
-            return Err(Stop::Waiting { id: id.into(), message });
+            return Err(Stop::Waiting { id: id.into(), message, number: None });
         }
         if !(caller.is_connected)() {
             return stop("The agent stopped waiting.");
@@ -97,7 +114,7 @@ impl Hub {
     }
 
     /// Adds a request unless the same one is already waiting, and returns its ID.
-    fn ask(&self, state: &mut State, agent: &str, kind: RequestKind, digest: String) -> Result<String, Stop> {
+    fn ask(&self, state: &mut State, who: &Agent, kind: RequestKind, digest: String) -> Result<String, Stop> {
         if let Some(same) = state.requests.iter().find(|r| r.state == RequestState::Waiting && r.digest == digest) {
             return Ok(same.id.clone());
         }
@@ -107,8 +124,10 @@ impl Hub {
         let lasts = state.settings().request_minutes as u64 * MINUTE;
         let request = Request {
             id: new_id()[..10].into(),
-            agent: agent.into(),
-            trust: trust(agent),
+            agent: who.name.clone(),
+            // What a number is for is the rest, so it says what's known without it.
+            trust: if matches!(kind, RequestKind::Number { .. }) { who.trust } else { state.trust(who) },
+            file: who.file.clone(),
             created: now(),
             expires: now() + lasts,
             state: RequestState::Waiting,
@@ -156,7 +175,7 @@ impl Hub {
             if let Some((_, _, message)) = state.refusals.iter().find(|(d, until, _)| *d == digest && *until > now()) {
                 return stop(message.clone());
             }
-            let request = self.ask(&mut state, caller.agent, RequestKind::Unlock { vault: id, name }, digest)?;
+            let request = self.ask(&mut state, caller.who, RequestKind::Unlock { vault: id, name }, digest)?;
             asked = Some(request.clone());
             state = self.pause(state, caller, &request)?;
         }
@@ -202,7 +221,7 @@ impl Hub {
             reason = reason.or(state.too_much(caller.agent, *entry, digest, *by_hand));
         }
         if let Some(reason) = reason.filter(|_| !state.stopped.contains_key(caller.agent)) {
-            let request = self.ask(&mut state, caller.agent, RequestKind::Brake { reason: reason.clone() }, format!("brake:{}", caller.agent));
+            let request = self.ask(&mut state, caller.who, RequestKind::Brake { reason: reason.clone() }, format!("brake:{}", caller.agent));
             state.record(caller.agent, "", "", &format!("Stopped by the brake. {reason}"), "Stopped");
             state.stopped.insert(caller.agent.into(), brake::Stopped { reason, since: now(), request: request.unwrap_or_default() });
             self.emit(Event::Changed);
@@ -241,9 +260,10 @@ impl Hub {
                 Found::Missing { vault: None } if need.may_create => return stop("Say which vault: Vault/Entry."),
                 Found::Missing { .. } => return Err(state.missing(&name).into()),
             };
+            let trust = state.trust(caller.who);
             let contents = state.contents(&vault)?;
             let new_host = match (need.check)(&entry)? {
-                Some(host) => match state.decide(contents, &entry, agent, Capability::Elsewhere) {
+                Some(host) => match state.decide(contents, &entry, agent, trust, Capability::Elsewhere) {
                     Decision::Never => {
                         return stop(format!("The user's settings say “{}” can't be sent to {host}, only to: {}.", entry.name, entry.hosts.join(", ")));
                     }
@@ -254,13 +274,15 @@ impl Hub {
             };
             let mut to_ask = Vec::new();
             for capability in &need.capabilities {
-                match state.decide(contents, &entry, agent, *capability) {
+                match state.decide(contents, &entry, agent, trust, *capability) {
                     Decision::Never => return stop(refusal(*capability, &entry.name)),
                     Decision::Ask => to_ask.push(*capability),
                     Decision::Always if new_host.is_some() => to_ask.push(*capability),
                     Decision::Always => {}
                 }
             }
+            // Someone who only uses the name of an agent doesn't get what the person allowed to the real one.
+            let must_show_number = matches!(trust, Trust::Guess | Trust::Doubtful);
             // A wider permission doesn't cover a host nobody has approved; only this exact request does.
             let exact = |g: &&Grant| {
                 g.agent == agent
@@ -270,8 +292,9 @@ impl Hub {
                     && (g.entry.is_none() || g.entry.as_deref() == Some(&entry.id))
             };
             to_ask.retain(|c| match new_host {
-                Some(_) => !state.grants.iter().filter(exact).any(|g| g.capabilities.contains(c)),
-                None => !state.has_grant(agent, &vault, &entry, *c, need.digest),
+                _ if must_show_number && caller.who.program.is_some() => true,
+                None if !must_show_number => !state.has_grant(agent, &vault, &entry, *c, need.digest),
+                _ => !state.grants.iter().filter(exact).any(|g| g.capabilities.contains(c)),
             });
             let by_night = !to_ask.is_empty() && new_host.is_none() && to_ask.iter().all(|c| state.night_covers(&entry, *c));
             if to_ask.is_empty() || by_night {
@@ -280,6 +303,9 @@ impl Hub {
                 }
                 let by_hand = state.grants.iter().any(|g| exact(&g));
                 return Ok(Permit { vault, entry, by_hand, by_night });
+            }
+            if must_show_number && let Some(program) = caller.who.program {
+                return Err(self.ask_for_number(&mut state, caller, program));
             }
             if let Some((_, _, message)) = state.refusals.iter().find(|(d, until, _)| d == need.digest && *until > now()) {
                 return stop(message.clone());
@@ -296,10 +322,29 @@ impl Hub {
                 directory: need.directory.map(String::from),
                 new_host,
             };
-            let id = self.ask(&mut state, agent, kind, need.digest.into())?;
+            let id = self.ask(&mut state, caller.who, kind, need.digest.into())?;
             asked = Some(id.clone());
             state = self.pause(state, caller, &id)?;
         }
+    }
+
+    /// Doesn't wait, because the agent can't show its number while it does.
+    fn ask_for_number(&self, state: &mut State, caller: &Caller, program: Program) -> Stop {
+        let digest = format!("number:{}:{program:?}", caller.agent);
+        if let Some((_, _, message)) = state.refusals.iter().find(|(d, until, _)| *d == digest && *until > now()) {
+            return Stop::Error(Error(message.clone()));
+        }
+        let (numbers, right) = numbers();
+        let id = match self.ask(state, caller.who, RequestKind::Number { numbers, right, program: Some(program) }, digest) {
+            Ok(id) => id,
+            Err(stop) => return stop,
+        };
+        let number = state.requests.iter().find(|r| r.id == id).and_then(|r| if let RequestKind::Number { right, .. } = r.kind { Some(right) } else { None });
+        let message = format!(
+            "The user has to check that it's you, because your program can't prove it. Tell them now, in your reply: “My number for Agent Key Vault is {}.” They choose it in the app.",
+            number.unwrap_or(right)
+        );
+        Stop::Waiting { id, message, number }
     }
 
     /// Writes down that it happened and uses up a “once”.
@@ -318,6 +363,7 @@ impl Hub {
 
     fn list(&self, caller: &Caller, search: &str) -> Result<Reply, Stop> {
         let state = self.wait_for_unlock(self.lock_state(), caller, None)?;
+        let trust = state.trust(caller.who);
         let words: Vec<_> = search.to_lowercase().split_whitespace().map(String::from).collect();
         let mut entries = Vec::new();
         for contents in state.vaults.iter().filter_map(|v| v.open.as_ref()).map(|o| &o.contents) {
@@ -341,7 +387,7 @@ impl Hub {
                     expires: entry.expires,
                     tested: entry.tested.clone(),
                     renews: entry.renew.is_some(),
-                    access: Capability::ALL.map(|c| (c, state.decide(contents, entry, caller.agent, c))).into(),
+                    access: Capability::ALL.map(|c| (c, state.decide(contents, entry, caller.agent, trust, c))).into(),
                 });
             }
         }
@@ -874,7 +920,7 @@ impl Hub {
             return stop(message.clone());
         }
         wanted.entry = name;
-        let id = self.ask(&mut state, caller.agent, RequestKind::Credentials { request: wanted, vault, entry }, digest)?;
+        let id = self.ask(&mut state, caller.who, RequestKind::Credentials { request: wanted, vault, entry }, digest)?;
         drop(state);
         self.wait(caller, &id)
     }

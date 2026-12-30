@@ -1,4 +1,5 @@
 import { above, accessEditor, PRESETS } from './access.js';
+import { yourAgents } from './agents.js';
 import { button, call, choices, day, dialog, h, iconButton, menuButton, newPassword, passwordInput, say, select, setting, toggle } from './dom.js';
 import { glyph } from './glyphs.js';
 import { discardSheet, makeSheet, newSheet, showSheet } from './sheet.js';
@@ -29,6 +30,9 @@ const levelOf = (settings) => Object.keys(LEVELS).find((key) => {
 
 const TABS = [['security', 'Security'], ['agents', 'Agents'], ['notices', 'Notifications'], ['data', 'Data']];
 let tab = 'security';
+export const openTab = (name) => {
+  tab = name;
+};
 
 export function settingsPage(view, redraw, go) {
   return [
@@ -98,6 +102,7 @@ const tabs = {
     const { settings } = view;
     const save = saver(view);
     return [
+      yourAgents(view),
       h('section', {}, h('h2', {}, 'What agents can do'), h('p', { class: 'hint' }, 'For every vault and entry that doesn’t say otherwise.'),
         accessEditor('everything', settings, above({}), null, view.agents, (access, agents) => save({ access, agents }))),
       h('section', {}, h('h2', {}, 'Connect your agents'),

@@ -1,4 +1,5 @@
 import { activityPage } from './activity.js';
+import { addAgent } from './agents.js';
 import { ask, button, call, clock, h, icon, iconButton, labeled, menuButton, newPassword, place, plural, say, toggle } from './dom.js';
 import { edit } from './editor.js';
 import { entryPage, needsAttention, statusOf } from './entry.js';
@@ -7,7 +8,7 @@ import { emblem, glyph } from './glyphs.js';
 import { exposed, guardPage } from './guard.js';
 import { nightDialog } from './night.js';
 import { mainUnlockForm, requestList } from './requests.js';
-import { settingsPage } from './settings.js';
+import { openTab, settingsPage } from './settings.js';
 import { rescue } from './sheet.js';
 import { suggestionsPage } from './suggestions.js';
 import { folderPicker, newVault, openExisting, vaultPage } from './vault.js';
@@ -31,11 +32,18 @@ function go(next) {
   return refresh();
 }
 
+function goToAgents() {
+  openTab('agents');
+  version += 1;
+  return go({ name: 'settings' });
+}
+
 /** Where a notification or the menu of the icon leads. */
 async function goFromOutside(name) {
-  if (name !== 'night') return go({ name });
-  await refresh();
-  if (view.phase === 'open' && !document.querySelector('dialog')) nightDialog(view);
+  if (name === 'agents') await goToAgents();
+  else if (name === 'night') await refresh();
+  else return go({ name });
+  if (view.phase === 'open' && !document.querySelector('dialog')) ({ agents: addAgent, night: () => nightDialog(view) })[name]();
 }
 
 const redraw = () => {
@@ -116,10 +124,7 @@ function overview() {
     h('div', { class: 'card' },
       step('scan', 'Bring in the keys you already have', 'Finds the ones in plain text on this computer, and checks which still work.', 'Find…', () => go({ name: 'find' })),
       step('key', 'Add one by hand', 'An API key, a login, a one-time code or several lines together.', 'New entry…', newEntry),
-      step('pulse', 'Connect your agents', 'Claude Code, Codex or any other that speaks MCP.', 'Connect…', async () => {
-        await go({ name: 'settings' });
-        document.querySelector('#settings-agents').click();
-      })));
+      step('pulse', 'Connect your agents', 'Claude Code, Codex or any other that speaks MCP.', 'Connect…', goToAgents)));
 }
 
 function newEntry() {
@@ -251,5 +256,5 @@ window.__TAURI__.event.listen('changed', () => {
 });
 window.__TAURI__.event.listen('go', ({ payload }) => goFromOutside(payload));
 const first = location.search.slice(1);
-if (['requests', 'attention', 'suggestions', 'guard', 'night'].includes(first)) goFromOutside(first).catch(say);
+if (['requests', 'attention', 'suggestions', 'guard', 'night', 'agents'].includes(first)) goFromOutside(first).catch(say);
 else update();

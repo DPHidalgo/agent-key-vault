@@ -2,14 +2,14 @@
 
 use std::{
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::{Arc, mpsc::channel},
     time::Duration,
 };
 
 use akv_core::{
-    hub::{Event, Hub, RequestKind},
+    hub::{Answer, Event, Hub, Lasts, Request, RequestKind},
     ipc,
     model::{Capability::*, Decision, Entry, FieldKind, Icon},
     paths,
@@ -386,26 +386,86 @@ fn a_name_is_not_enough_to_be_an_agent() {
     entry.agents = [("Claude Code".into(), [(Run, Decision::Always)].into())].into();
     app.hub.save_entry(&app.vault, entry).unwrap();
 
-    let ask = ["run", "-e", "Careful", "--wait", "0", "--", "x"];
-    let mut fake = if cfg!(windows) {
-        // Any program can be copied with another name.
-        let copy = app.folder.path().join("claude.exe");
-        std::fs::copy(std::env::var("ComSpec").unwrap(), &copy).unwrap();
-        let mut fake = Command::new(copy);
-        fake.arg("/c").arg(tool()).args(ask);
-        fake
-    } else {
-        let script = app.folder.path().join("claude");
-        std::fs::write(&script, format!("sleep 0.3\n'{}' {}\n:", tool().display(), ask.join(" "))).unwrap();
-        // On its own, because the real agent could be the one running this test.
-        let mut fake = Command::new("sh");
-        fake.args(["-c", "sh \"$0\" &"]).arg(script);
-        fake
-    };
-    let output = fake.env("AKV_HOME", app.folder.path()).stdin(Stdio::null()).output().unwrap();
-    let requests = app.hub.view().requests;
-    let request = requests.first().unwrap_or_else(|| panic!("{}", finish(output).1));
+    let fake = Fake::new(&app, "claude", "x");
+    let request = fake.asked(&app);
     assert_eq!((request.agent.as_str(), request.trust), ("Claude Code (unverified)", Trust::Doubtful));
+}
+
+/// A program with the name of an agent that asks for the same thing until it gets it.
+struct Fake {
+    process: std::process::Child,
+    said: PathBuf,
+}
+
+impl Fake {
+    fn new(app: &App, name: &str, command: &str) -> Self {
+        let folder = app.folder.path();
+        let (script, said) = (folder.join(name), folder.join(format!("{name}.txt")));
+        let ask = format!("run -e Careful --wait 0 -- {command}");
+        let (tool, to) = (tool().display(), said.display());
+        let mut fake = if cfg!(windows) {
+            // Any program can be copied with another name.
+            let (copy, script) = (script.with_extension("exe"), script.with_extension("bat"));
+            std::fs::copy(std::env::var("ComSpec").unwrap(), &copy).unwrap();
+            std::fs::write(&script, format!("@for /l %%i in (1,1,60) do @(\"{tool}\" {ask} >> \"{to}\" 2>&1 && exit /b || ping -n 2 127.0.0.1 > nul)\r\n"))
+                .unwrap();
+            let mut fake = Command::new(copy);
+            fake.arg("/c").arg(script);
+            fake
+        } else {
+            std::fs::write(&script, format!("while [ -e \"$0\" ]; do\n'{tool}' {ask} >> '{to}' 2>&1 && exit\nsleep 0.2\ndone\n")).unwrap();
+            // On its own, because the real agent could be the one running this test.
+            let mut fake = Command::new("sh");
+            fake.args(["-c", "sh \"$0\" &"]).arg(script);
+            fake
+        };
+        let process = fake.env("AKV_HOME", folder).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        Fake { process, said }
+    }
+
+    fn said(&self) -> String {
+        std::fs::read_to_string(&self.said).unwrap_or_default()
+    }
+
+    fn until<T>(&self, what: &str, mut find: impl FnMut() -> Option<T>) -> T {
+        for _ in 0..200 {
+            if let Some(found) = find() {
+                return found;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("{what} never came. It said: {}", self.said());
+    }
+
+    fn asked(&self, app: &App) -> Request {
+        self.until("a request", || app.hub.view().requests.into_iter().next())
+    }
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+#[test]
+fn an_agent_without_a_signature_shows_a_number() {
+    let app = app(tool());
+    let gemini = Fake::new(&app, "gemini", if cfg!(windows) { "cmd /c echo it worked" } else { "echo it worked" });
+    let request = gemini.asked(&app);
+    let RequestKind::Number { numbers, .. } = request.kind else { panic!("{request:?}") };
+    assert_eq!((request.agent.as_str(), request.trust), ("Gemini", Trust::Guess));
+    let number = gemini.until("its number", || numbers.into_iter().find(|n| gemini.said().contains(&format!("My number for Agent Key Vault is {n}."))));
+
+    let yes = |number| Answer { allow: true, lasts: Lasts::Once, whole_vault: false, message: String::new(), number };
+    app.hub.answer(&request.id, yes(Some(number))).unwrap();
+    // Being who it says doesn't mean it can do anything.
+    let request = gemini.asked(&app);
+    assert_eq!(request.trust, Trust::Confirmed);
+    assert!(matches!(&request.kind, RequestKind::Access { entry_name, .. } if entry_name == "Careful"), "{request:?}");
+    app.hub.answer(&request.id, yes(None)).unwrap();
+    gemini.until("the command", || gemini.said().contains("it worked").then_some(()));
 }
 
 /// Run it by hand, with `claude` and `codex` installed: `cargo test -p akv real_agents -- --ignored`.

@@ -276,6 +276,44 @@
     await until('the card to go', () => !document.querySelector('article'));
     await log('ok   An agent in a loop is stopped, and can go on');
 
+    // Agents that can't prove who they are
+    await log('WHO');
+    const asked = await until('the number', () => document.querySelector('#go-requests')?.textContent.includes('2 requests') && document.querySelector('#go-requests'));
+    asked.click();
+    card = await until('its card', () => document.querySelector('article:has(.numbers)'));
+    expect(card.innerText.includes('Is it really Gemini?') && card.innerText.includes('can’t prove who it is'), 'It says why it asks');
+    const { requests } = await invoke('view');
+    const { id: reader, request: { reason: number } } = requests.find(({ kind }) => kind === 'credentials');
+    expect(!('right' in requests.find(({ kind }) => kind === 'number')), 'The page isn’t told which one it is');
+    await invoke('answer', { request: reader, answer: { allow: false } });
+    await until('the buttons', () => getComputedStyle(card.querySelector('.numbers button')).pointerEvents !== 'none');
+    await press(number, card);
+    await until('the numbers to go', () => !document.querySelector('article'));
+    (await until('what it wants', () => document.querySelector('#go-requests'))).click();
+    card = await until('its card', () => document.querySelector('article:has(pre)'));
+    expect(card.innerText.includes('Gemini') && card.querySelector('.proven.told'), 'It’s confirmed, and not by its signature');
+    await until('the buttons', () => getComputedStyle(buttons(card).find((item) => item.textContent === 'Allow')).pointerEvents !== 'none');
+    await press('Allow', card);
+    await until('the card to go', () => !document.querySelector('article'));
+    await log('ok   An agent that can’t prove who it is shows a number');
+
+    document.querySelector('#go-settings').click();
+    await press('Agents');
+    const agent = (name) => [...document.querySelectorAll('.agents .setting')].find((item) => item.innerText.startsWith(name) || item.innerText.includes(`\n${name}`));
+    await press('Disconnect', await until('Gemini', () => agent('Gemini')));
+    await until('Gemini to be disconnected', () => !agent('Gemini')?.innerText.includes('You confirmed it'));
+    await press('Add…', document.querySelector('.agents'));
+    form = await box();
+    const program = await until('the one that has asked', () => [...form.querySelectorAll('.program')].find((item) => item.textContent.includes('Has asked')));
+    program.click();
+    await until('what the app thinks of it', () => form.querySelector('.verdict.guess'));
+    type(labeled('Name', form).querySelector('input'), 'My helper');
+    await press('Add', form);
+    await closed();
+    await press('Remove My helper', await until('the new agent', () => agent('My helper')));
+    await until('it to go', () => !agent('My helper'));
+    await log('ok   A program is added as an agent, and removed');
+
     // Night mode
     await press('Night mode…');
     await press('Good night', await box());

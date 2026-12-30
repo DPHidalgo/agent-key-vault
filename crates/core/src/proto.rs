@@ -251,6 +251,9 @@ pub struct Reply {
     pub pending: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// What the agent has to show the person, so they know which one is asking.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entries: Option<Vec<Summary>>,
     /// Vaults that exist but are locked.

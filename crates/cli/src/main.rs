@@ -6,7 +6,7 @@ mod show;
 
 use std::{
     collections::BTreeMap,
-    io::{Read, Write},
+    io::{IsTerminal, Read, Write},
     path::PathBuf,
     process::{Command, ExitCode, Stdio},
     time::Duration,
@@ -213,11 +213,18 @@ pub fn call(op: Op, wait: u64) -> Result<Reply> {
                 .ok_or_else(missing)?
         }
     };
-    let _ = ipc::write(&mut stream, &Call { op, wait }); // If the app turned us away, its reply says why.
+    let call = Call { op, wait };
+    let _ = ipc::write(&mut stream, &call); // If the app turned us away, its reply says why.
     let reply: Reply = ipc::read(&mut stream)?;
-    match reply.error {
-        Some(error) => Err(Error(error)),
-        None => Ok(reply),
+    match (reply.error, reply.number, &reply.pending) {
+        (Some(error), ..) => Err(Error(error)),
+        // Whoever is looking at this terminal can read it now. An agent has to say it first.
+        (None, Some(number), Some(id)) if std::io::stderr().is_terminal() => {
+            eprintln!("akv: choose {number} in Agent Key Vault.");
+            let answer = self::call(Op::Wait { id: id.clone() }, wait)?;
+            if answer.pending.is_some() { Ok(answer) } else { self::call(call.op, wait) }
+        }
+        (error, ..) => Ok(Reply { error, ..reply }),
     }
 }
 

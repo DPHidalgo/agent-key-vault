@@ -20,14 +20,42 @@ export function h(tag, props = {}, ...children) {
   return node;
 }
 
-const nameOf = (agent) => agent.replace(/ \(unverified\)$/, '');
+export const nameOf = (agent) => agent.replace(/ \(unverified\)$/, '');
 
+const tick = (name, label, title) => h('span', { class: `proven ${name}`, role: 'img', title, 'aria-label': label }, glyph('check'));
+/** How sure the app is that an agent is who it says. */
+export const trustMark = (name, trust) => ({
+  verified: () => tick('', 'verified', `It’s really ${name}: the app checked its signature`),
+  confirmed: () => tick('told', 'confirmed by you', `You chose the number of this ${name}. It lasts until it closes`),
+  guess: () => h('span', { class: 'doubtful maybe', title: `${name} can’t prove who it is` }, 'unverified'),
+  doubtful: () => h('span', { class: 'doubtful', title: `The real ${name} has a signature, and this one doesn’t` }, 'unverified'),
+  unknown: () => h('span', { class: 'doubtful maybe', title: 'The app doesn’t know this program' }, 'unknown'),
+})[trust]();
 /** Who a request is from, and if it's known to be really them. */
-export const agentName = ({ agent, trust }) => h('strong', { class: 'agent' }, nameOf(agent),
-  trust === 'verified' && h('span', { class: 'proven', role: 'img', title: `It’s really ${agent}: the app checked the program`, 'aria-label': 'verified' }, glyph('check')),
-  trust === 'doubtful' && h('span', { class: 'doubtful' }, 'unverified'));
-export const doubt = ({ agent, trust }) => trust === 'doubtful'
-  && h('p', { class: 'hint' }, `It says it’s ${nameOf(agent)}, but the app couldn’t confirm it. Refuse if you weren’t expecting it.`);
+export const agentName = ({ agent, trust }) => h('strong', { class: 'agent' }, nameOf(agent), trustMark(nameOf(agent), trust));
+
+/** What to say about whoever asks if the app can't tell who they are. */
+export function doubt({ agent, trust, file }) {
+  const name = nameOf(agent);
+  const text = {
+    guess: `The app can’t check that it’s really ${name}.`,
+    doubtful: `It says it’s ${name}, but it doesn’t have its signature.`,
+    unknown: `The app doesn’t know ${name}, and other programs can have that name.`,
+  }[trust];
+  return text && [h('p', { class: 'hint' }, `${text} Refuse if you weren’t expecting it. `, trust === 'unknown' && file && button('It’s one of my agents…', () => call('go', { page: 'agents' }), { class: 'link' })),
+    file && h('p', { class: 'path' }, file)];
+}
+
+/** The numbers an agent could be showing. The app knows which one is right, but not the page. */
+export const numberButtons = (numbers, choose) => h('div', { class: 'numbers', role: 'group', 'aria-label': 'The number it shows' }, numbers.map((number) => button(String(number), () => choose(number))));
+export function whyNumber({ agent, trust }) {
+  const name = nameOf(agent);
+  const reason = {
+    verified: `Its signature is right. You asked for the number too, in case another program opened it.`,
+    doubtful: `The real ${name} has a signature and this one doesn’t, so be careful.`,
+  }[trust] ?? `${name} can’t prove who it is, so you confirm it each time you open it.`;
+  return h('p', { class: 'hint' }, `${reason} If you don’t see a number in its chat, another program could be ${trust === 'verified' ? 'using it' : 'using its name'}.`);
+}
 
 export const plural = (count, word, words = `${word}s`) => `${count.toLocaleString()} ${count === 1 ? word : words}`;
 

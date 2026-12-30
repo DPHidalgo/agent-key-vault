@@ -785,7 +785,8 @@ impl State {
         ids.retain(|id| {
             let Some((vault, entry)) = self.entry(id) else { return false };
             let contents = &vault.open.as_ref().expect("it has entries").contents;
-            agent.is_empty() || self.is_visible(contents, entry, agent) && self.decide(contents, entry, agent, Capability::Change) != Decision::Never
+            agent.is_empty()
+                || self.is_visible(contents, entry, agent) && self.decide(contents, entry, agent, Trust::Verified, Capability::Change) != Decision::Never
         });
         ids
     }

@@ -2,7 +2,7 @@
 // and stays in its place until all of them are, so nothing moves under the pointer.
 
 import { CAPABILITIES } from './access.js';
-import { agentName, button, call, doubt, h, icon, iconButton, passwordInput, place, plural, say, toggle, valueInput } from './dom.js';
+import { agentName, button, call, doubt, h, icon, iconButton, nameOf, numberButtons, passwordInput, place, plural, say, toggle, valueInput, whyNumber } from './dom.js';
 import { emblem, glyph } from './glyphs.js';
 import { fillIn, hostOf } from './requests.js';
 
@@ -11,6 +11,7 @@ const SAYS_SO_FOR = 1300;
 const LASTS = [['once', 'Once', 'Allowed once'], ['hour', '1 hour', 'Allowed for 1 hour'], ['always', 'Always', 'Always allowed']];
 const REFUSED = 'Refused';
 const STILL_STOPPED = 'Still stopped';
+const WRONG = 'Refused: not its number';
 /** What each kind of use is called when there's little room, its drawing, and its name where there's no host. */
 const USES = {
   fetch: ['Read', 'globe'], send: ['Change', 'globe'], run: ['Command', 'terminal', 'Run a command'], code: ['Code', 'clock', 'Read the current code'], change: ['Edit', 'edit', 'Change the entry'], see: ['Shows it', 'show', 'See the values'], elsewhere: ['New place', 'globe'],
@@ -85,7 +86,7 @@ function goodbye() {
   if (leaving) return;
   const said = [...new Set([...rows.values()].filter(({ isMine }) => isMine).map(({ outcome }) => outcome))];
   if (!said.length) return close();
-  const isNo = said.length === 1 && [REFUSED, STILL_STOPPED].includes(said[0]);
+  const isNo = said.length === 1 && [REFUSED, STILL_STOPPED, WRONG].includes(said[0]);
   leaveSaying(said.length === 1 ? said[0] : 'All answered', isNo);
 }
 
@@ -128,6 +129,15 @@ const answerEach = (list, reply) => answer(async () => {
 });
 const refuse = (list) => answerEach(list, ({ kind }) => [kind === 'brake' ? STILL_STOPPED : REFUSED, { allow: false }]);
 const letGoOn = (row) => answerEach([row], () => ['It goes on', { allow: true }]);
+const choose = (row, number) => answer(async () => {
+  try {
+    await call('answer', { request: row.request.id, answer: { allow: true, number } });
+    ended(row, 'Confirmed');
+  } catch (error) {
+    if (!String(error).includes('isn’t the number')) throw error;
+    ended(row, WRONG);
+  }
+});
 const allow = (list) => answerEach(list, ({ entry }) => {
   // There's nowhere to keep a rule for something that doesn't exist yet.
   const [key, , outcome] = LASTS.find(([name]) => name === (entry ? lasts : 'once'));
@@ -200,6 +210,14 @@ const cards = {
       actions(button('Refuse', () => refuse([row])), button('Allow', () => allow([row]), { class: 'primary' })),
     ];
   },
+
+  number: (row) => [
+    head(badge({}, row.request.agent), `Is it really ${nameOf(row.request.agent)}?`, 'Choose the number it shows you'),
+    numberButtons(row.request.numbers, (number) => choose(row, number)),
+    whyNumber(row.request),
+    h('p', { class: 'path' }, row.request.file),
+    h('menu', {}, button('I don’t see any of them', () => refuse([row]))),
+  ],
 
   brake: (row) => [
     head(h('span', { class: 'icon large stopped' }, glyph('stop')), [agentName(row.request), ' is stopped'], 'It can’t use anything until you say so'),
@@ -276,6 +294,7 @@ function listCard() {
       const { name, image, line, isRisky, tag, drawing, step } = {
         access: () => ({ name: request.entryName, image: request.icon, ...describe(request) }),
         credentials: () => ({ name: request.request.entry.split('/').pop(), line: 'Needs you to fill it in', drawing: 'edit', step: 'Fill in' }),
+        number: () => ({ name: request.agent, line: 'Choose the number it shows you', drawing: 'show', step: 'Confirm' }),
         brake: () => ({ name: request.agent, image: { color: '#ad3527' }, line: `Is stopped. ${request.reason}`, drawing: 'stop', step: 'See' }),
         unlock: () => ({ name: vault?.name ?? 'Agent Key Vault', image: vault?.icon, line: 'Is locked', drawing: 'open', step: 'Unlock' }),
       }[request.kind]();

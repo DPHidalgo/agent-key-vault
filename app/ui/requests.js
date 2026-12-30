@@ -2,7 +2,7 @@
 
 import { CAPABILITIES, PRESETS } from './access.js';
 import { lineEditor, hostsBox, readHosts } from './editor.js';
-import { agentName, button, call, doubt, h, icon, labeled, passwordInput, plural, say, select, toggle, valueInput } from './dom.js';
+import { agentName, button, call, doubt, h, icon, labeled, nameOf, numberButtons, passwordInput, plural, say, select, toggle, valueInput, whyNumber } from './dom.js';
 import { glyph } from './glyphs.js';
 import { unlockForm } from './vault.js';
 
@@ -101,6 +101,18 @@ const cards = {
         request: request.id,
         answer: { allow: true, lasts: lasts.value, whole_vault: lasts.value !== 'once' && scope.value === 'vault', message: message.value },
       }), { class: 'primary' })),
+    ];
+  },
+
+  number(request) {
+    const refused = button('I don’t see any of them', () => call('answer', { request: request.id, answer: { allow: false } }));
+    return [
+      h('h2', {}, 'Is it really ', h('strong', {}, nameOf(request.agent)), '?'),
+      h('p', {}, 'Choose the number it shows you.'),
+      numberButtons(request.numbers, (number) => call('answer', { request: request.id, answer: { allow: true, number } })),
+      whyNumber(request),
+      h('p', { class: 'path' }, request.file),
+      h('menu', {}, refused),
     ];
   },
 

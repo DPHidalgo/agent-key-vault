@@ -74,7 +74,7 @@ impl State {
         let allowed = self.notes().and_then(|n| n.allowed.get(&key(agent, entry)));
         let (Some(allowed), Some((vault, entry))) = (allowed, self.entry(entry)) else { return vec![] };
         let contents = &vault.open.as_ref().expect("it has entries").contents;
-        allowed.capabilities.iter().copied().filter(|c| self.decide(contents, entry, agent, *c) == Decision::Ask).collect()
+        allowed.capabilities.iter().copied().filter(|c| self.decide(contents, entry, agent, Trust::Verified, *c) == Decision::Ask).collect()
     }
 
     pub(super) fn allowed(&self, agent: &str, entry: &str) -> u32 {

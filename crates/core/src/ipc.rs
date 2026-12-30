@@ -12,7 +12,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use crate::{
     Error, Result, bail,
     hub::Hub,
-    peer::{Verifier, agent_name},
+    peer::{Peer, Verifier},
     proto::{Call, Reply},
 };
 
@@ -102,8 +102,7 @@ fn answer(mut stream: Stream, hub: &Hub, verifier: &Verifier) {
         let _ = write(&mut stream, &Reply { error: Some(error.into()), ..Default::default() });
         return;
     }
-    let agent = agent_name(&stream);
-    let reply = hub.handle(call, &agent, &|| is_connected(&stream));
+    let reply = hub.handle(call, &Peer::of(&stream), &|| is_connected(&stream));
     let _ = write(&mut stream, &reply);
 }
 

@@ -78,7 +78,7 @@ impl Hub {
         let request = state.stopped.get(agent).map(|s| s.request.clone());
         if let Some(id) = request.filter(|id| Self::waiting(&mut state, id).is_ok()) {
             drop(state);
-            return self.answer(&id, Answer { allow: true, lasts: Lasts::Once, whole_vault: false, message: String::new() });
+            return self.answer(&id, Answer { allow: true, lasts: Lasts::Once, whole_vault: false, message: String::new(), number: None });
         }
         state.needs_confirmation()?;
         state.let_go_on(agent);

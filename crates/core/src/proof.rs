@@ -8,15 +8,17 @@
 
 use std::{
     collections::HashMap,
+    path::Path,
     sync::{Mutex, PoisonError},
 };
 
-use sysinfo::Process;
+use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System};
 
 /// Who makes an agent, and how to recognize what they publish.
 ///
 /// Only for programs that can't be told to run somebody else's code with an environment variable or a file next to
-/// them. Editors made with Electron can, and so can agents that run in Node or Python.
+/// them, tried one by one. Copilot can (`COPILOT_CLI_DIST_DIR`), editors made with Electron can, and so can agents that
+/// run in Node or Python, no matter who signs them.
 pub struct Publisher {
     /// Apple's ID for the company, and what it calls the program.
     #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
@@ -27,7 +29,7 @@ pub struct Publisher {
     #[cfg_attr(not(all(unix, not(target_os = "macos"))), expect(dead_code))]
     pub file: &'static str,
     /// The company's name in its Windows certificate.
-    #[cfg_attr(not(any(test, windows)), expect(dead_code))]
+    #[cfg_attr(not(windows), expect(dead_code))]
     pub company: &'static str,
     /// Where to read the SHA-256 of a version's programs for Linux.
     #[cfg_attr(not(any(test, all(unix, not(target_os = "macos")))), expect(dead_code))]
@@ -54,22 +56,32 @@ pub const OPENAI: Publisher = Publisher {
     },
 };
 
+/// An editor that's also an agent. Nobody publishes what its programs for Linux should be like.
+pub const ZED: Publisher = Publisher { team: "MQ55VZLNZQ", programs: &["dev.zed.Zed"], file: "zed-editor", company: "Zed Industries Inc", list: |_| vec![] };
+
 /// One exact running program, which a process ID alone doesn't say: the system uses them again.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Program(platform::Id);
 
 impl Program {
-    pub fn of(process: &Process) -> Option<Self> {
+    pub(crate) fn of(process: &Process) -> Option<Self> {
         platform::identify(process).map(Program)
     }
 
+    pub(crate) fn is_running(&self) -> bool {
+        let pid = Pid::from_u32(platform::pid(&self.0));
+        let Ok(mut system) = System::new() else { return false };
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), false, ProcessRefreshKind::nothing());
+        system.process(pid).and_then(Program::of).is_some_and(|now| now == *self)
+    }
+
     /// False if `parent` isn't the program that started this one, but another that took its place.
-    pub fn was_started_by(&self, parent: &Program) -> bool {
+    pub(crate) fn was_started_by(&self, parent: &Program) -> bool {
         platform::is_child(&self.0, &parent.0)
     }
 
     /// Remembered while the program runs, because reading all of it takes a moment.
-    pub fn is_from(&self, publisher: &Publisher, process: &Process) -> bool {
+    pub(crate) fn is_from(&self, publisher: &Publisher, process: &Process) -> bool {
         static CHECKED: Mutex<Option<HashMap<Program, bool>>> = Mutex::new(None);
         let mut checked = CHECKED.lock().unwrap_or_else(PoisonError::into_inner);
         let checked = checked.get_or_insert_default();
@@ -86,11 +98,31 @@ impl Program {
     }
 }
 
+/// Whether a file is one of a company's programs. What's running is checked with [`Program::is_from`].
+pub fn is_published(file: &Path, publisher: &Publisher) -> bool {
+    platform::is_published(file, publisher)
+}
+
+/// Who signs a program, if it's a company the system trusts. It says nothing about what the program can be made to do.
+pub fn signer(file: &Path) -> Option<String> {
+    platform::company(file)
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
-    use std::ffi::c_void;
+    use std::{ffi::c_void, path::Path};
 
-    use security_framework::os::macos::code_signing::{Flags, GuestAttributes, SecCode, SecRequirement};
+    use core_foundation::{
+        array::CFArray,
+        base::{CFType, TCFType},
+        dictionary::{CFDictionary, CFDictionaryRef},
+        string::{CFString, CFStringRef},
+        url::CFURL,
+    };
+    use security_framework::{
+        certificate::SecCertificate,
+        os::macos::code_signing::{Flags, GuestAttributes, SecCode, SecRequirement, SecStaticCode},
+    };
     use sysinfo::Process;
 
     use super::Publisher;
@@ -101,6 +133,14 @@ mod platform {
     /// With it, macOS doesn't let other programs put code in this one.
     const IS_HARDENED: u32 = 0x1_0000;
     const WAS_DEBUGGED: u32 = 0x1000_0000;
+
+    const SIGNING_INFORMATION: u32 = 1 << 1;
+
+    #[link(name = "Security", kind = "framework")]
+    unsafe extern "C" {
+        fn SecCodeCopySigningInformation(code: *const c_void, flags: u32, information: *mut CFDictionaryRef) -> i32;
+        static kSecCodeInfoCertificates: CFStringRef;
+    }
 
     unsafe extern "C" {
         fn csops(pid: libc::pid_t, operation: libc::c_uint, to: *mut c_void, size: usize) -> libc::c_int;
@@ -119,7 +159,7 @@ mod platform {
         reserved: [u64; 2],
     }
 
-    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct Id {
         pid: i32,
         process: u64,
@@ -141,6 +181,10 @@ mod platform {
         id(process.pid().as_u32() as i32)
     }
 
+    pub fn pid(program: &Id) -> u32 {
+        program.pid as u32
+    }
+
     /// Otherwise a script could start `akv` and then turn into the agent.
     pub fn is_child(child: &Id, parent: &Id) -> bool {
         // Older versions of macOS leave the last one empty.
@@ -156,8 +200,17 @@ mod platform {
         if status & (IS_VALID | IS_HARDENED | WAS_DEBUGGED) != IS_VALID | IS_HARDENED {
             return Some(false);
         }
+        let mut attributes = GuestAttributes::new();
+        attributes.set_pid(program.pid);
+        let code = SecCode::copy_guest_with_attribues(None, &attributes, Flags::NONE).ok()?;
+        let is_valid = code.check_validity(Flags::NONE, &requirement(publisher)?).is_ok();
+        // It has to be the same program after looking as before.
+        (id(program.pid)? == *program).then_some(is_valid)
+    }
+
+    /// Signed with an Apple certificate for apps outside the App Store, and without the permissions that would let others in.
+    fn requirement(publisher: &Publisher) -> Option<SecRequirement> {
         let programs: Vec<_> = publisher.programs.iter().map(|name| format!("identifier \"{name}\"")).collect();
-        // Signed with an Apple certificate for apps outside the App Store, and without the permissions that would let others in.
         let requirement = format!(
             "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists \
              and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"{}\" and ({}) \
@@ -166,13 +219,38 @@ mod platform {
             publisher.team,
             programs.join(" or ")
         );
-        let requirement: SecRequirement = requirement.parse().ok()?;
-        let mut attributes = GuestAttributes::new();
-        attributes.set_pid(program.pid);
-        let code = SecCode::copy_guest_with_attribues(None, &attributes, Flags::NONE).ok()?;
-        let is_valid = code.check_validity(Flags::NONE, &requirement).is_ok();
-        // It has to be the same program after looking as before.
-        (id(program.pid)? == *program).then_some(is_valid)
+        requirement.parse().ok()
+    }
+
+    fn code_of(file: &Path) -> Option<SecStaticCode> {
+        // Tools are often a link to the real one.
+        let file = file.canonicalize().ok()?;
+        SecStaticCode::from_path(&CFURL::from_path(&file, file.is_dir())?, Flags::NONE).ok()
+    }
+
+    pub fn is_published(file: &Path, publisher: &Publisher) -> bool {
+        code_of(file).zip(requirement(publisher)).is_some_and(|(code, requirement)| code.check_validity(Flags::DO_NOT_VALIDATE_RESOURCES, &requirement).is_ok())
+    }
+
+    pub fn company(file: &Path) -> Option<String> {
+        let code = code_of(file)?;
+        code.check_validity(Flags::DO_NOT_VALIDATE_RESOURCES, &"anchor apple generic".parse().ok()?).ok()?;
+        let mut information: CFDictionaryRef = std::ptr::null();
+        // SAFETY: `code` is a valid code object and the call gives us ownership of the dictionary.
+        let information: CFDictionary<CFString, CFType> = unsafe {
+            if SecCodeCopySigningInformation(code.as_concrete_TypeRef() as *const c_void, SIGNING_INFORMATION, &mut information) != 0 || information.is_null() {
+                return None;
+            }
+            CFDictionary::wrap_under_create_rule(information)
+        };
+        // SAFETY: a constant string from the system.
+        let key = unsafe { CFString::wrap_under_get_rule(kSecCodeInfoCertificates) };
+        let certificates = information.find(&key)?.downcast::<CFArray>()?;
+        // SAFETY: that list only has certificates, and this one stays alive with it.
+        let name = unsafe { SecCertificate::wrap_under_get_rule(*certificates.get(0)? as _) }.subject_summary();
+        // “Developer ID Application: Example Inc. (AB12CD34EF)”
+        let name = name.split_once(": ").map_or(name.as_str(), |(_, name)| name);
+        Some(name.rsplit_once(" (").map_or(name, |(name, _)| name).into())
     }
 }
 
@@ -184,7 +262,7 @@ mod platform {
 
     use super::{Publisher, published};
 
-    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct Id {
         pid: u32,
         started: u64,
@@ -195,6 +273,10 @@ mod platform {
         let pid = process.pid().as_u32();
         let file = std::fs::metadata(format!("/proc/{pid}/exe")).ok()?;
         Some(Id { pid, started: process.start_time(), file: (file.dev(), file.ino()) })
+    }
+
+    pub fn pid(program: &Id) -> u32 {
+        program.pid
     }
 
     /// Linux doesn't tell when a process turned into another program after starting this one.
@@ -228,6 +310,15 @@ mod platform {
             confirmed.insert(digest);
         }
         Some(true)
+    }
+
+    pub fn is_published(_: &Path, _: &Publisher) -> bool {
+        false
+    }
+
+    /// Nobody signs programs on Linux.
+    pub fn company(_: &Path) -> Option<String> {
+        None
     }
 
     /// Whether nobody else can change the file or any folder on the way to it. `file` is what's running, since a program
@@ -359,7 +450,7 @@ mod platform {
 
     use super::Publisher;
 
-    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct Id {
         pid: u32,
         started: u64,
@@ -369,12 +460,20 @@ mod platform {
         Some(Id { pid: process.pid().as_u32(), started: process.start_time() })
     }
 
+    pub fn pid(program: &Id) -> u32 {
+        program.pid
+    }
+
     pub fn is_child(child: &Id, parent: &Id) -> bool {
         parent.started <= child.started
     }
 
     pub fn is_from(_: &Id, publisher: &Publisher, process: &Process) -> Option<bool> {
-        Some(company(process.exe()?).is_some_and(|company| company == publisher.company))
+        Some(is_published(process.exe()?, publisher))
+    }
+
+    pub fn is_published(file: &Path, publisher: &Publisher) -> bool {
+        company(file).is_some_and(|company| company == publisher.company)
     }
 
     /// Who signed the program, if Windows trusts the signature and nothing changed after it.

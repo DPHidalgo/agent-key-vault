@@ -213,7 +213,7 @@ section > :is(.card, details, .banner, .notes, .scroll, .unlock) { width: 100%; 
 .ring.ending .left { stroke: var(--bad); }
 
 .setting, .card > .toggle { display: flex; align-items: center; gap: 14px; min-height: 48px; padding: 9px 14px; }
-.setting > span:not(.tile, .spinner, .chip), .card > .toggle > span { flex: 1; min-width: 0; font-weight: 500; }
+.setting > span:not(.tile, .spinner, .chip, .icon), .card > .toggle > span { flex: 1; min-width: 0; font-weight: 500; }
 .setting code { display: block; color: var(--soft); font-weight: 400; }
 .setting > :is(select, button, input) { flex: none; max-width: 55%; }
 
@@ -320,8 +320,12 @@ article li > span:last-child { min-width: 0; overflow-wrap: anywhere; }
 .proven, .doubtful { display: inline-block; margin-left: 5px; border-radius: 99px; vertical-align: 1px; }
 .proven { width: 14px; height: 14px; vertical-align: -2px; background: var(--strong); color: var(--on-strong); }
 .proven .glyph { display: block; width: 10px; height: 10px; margin: 2px; stroke-width: 2.4; }
+.proven.told { background: none; box-shadow: inset 0 0 0 1.3px var(--strong); color: var(--strong); }
 .doubtful { padding: 0 7px; background: var(--bad-back); color: var(--bad); font-size: 11px; font-weight: 500; letter-spacing: 0; line-height: 17px; white-space: nowrap; }
-.settling menu button { pointer-events: none; opacity: 0.5; }
+.doubtful.maybe { background: var(--warn-back); color: var(--warn); }
+.numbers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.numbers button { min-height: 52px; border-radius: 12px; font: 600 23px/1 ui-rounded, 'SF Pro Rounded', system-ui; font-variant-numeric: tabular-nums; }
+.settling :is(menu, .numbers) button { pointer-events: none; opacity: 0.5; }
 body.small main { height: 100%; padding: 12px; }
 body.small article { border: 0; padding: 4px; background: none; box-shadow: none; }
 body.small article + article { border-top: 1px solid var(--line); border-radius: 0; padding-top: 14px; }
@@ -383,6 +387,23 @@ button.add .glyph { width: 12px; height: 12px; }
 .scope-editor thead input { min-width: 84px; text-align: center; }
 .scope-editor td input { display: block; margin: 0 auto; }
 .scope-editor select { min-height: 28px; margin-left: auto; }
+
+.agents .setting > span > .proven { margin-left: 6px; }
+.programs-search { flex-wrap: nowrap; }
+.programs-search > button { flex: none; }
+.programs { display: grid; grid-auto-rows: max-content; align-content: start; height: 212px; padding: 4px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); }
+.programs > .spinner { margin: 12px; }
+button.program { justify-content: flex-start; gap: 11px; min-width: 0; min-height: 44px; padding: 4px 8px; border-color: transparent; border-radius: 8px; background: none; box-shadow: none; text-align: left; font-weight: 400; }
+button.program:hover:not(:disabled) { background: var(--hover); }
+button.program[aria-pressed='true'] { background: var(--chosen); }
+.program > span:nth-child(2) { flex: 1; min-width: 0; }
+.program :is(strong, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.program strong { font-weight: 550; }
+.verdict { display: flex; gap: 12px; align-items: start; padding: 12px 14px; border-radius: 12px; background: var(--warn-back); }
+.verdict.verified { background: var(--good-back); }
+.verdict > .glyph { flex: none; margin-top: 1px; color: var(--warn); }
+.verdict.verified > .glyph { color: var(--good); }
+.verdict p { margin-top: 2px; }
 
 .pick { max-height: 208px; overflow-y: auto; }
 .pick .found { padding: 7px 12px; }

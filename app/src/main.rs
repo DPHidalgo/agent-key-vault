@@ -143,6 +143,7 @@ fn react(app: &AppHandle, event: Event) {
                 RequestKind::Access { entry_name, action, .. } => {
                     (format!("{} wants to use {entry_name}", request.agent), action.lines().next().unwrap_or_default().to_string())
                 }
+                RequestKind::Number { .. } => (format!("Is it {}?", request.agent), "Choose the number it shows you.".into()),
                 RequestKind::Brake { reason } => (format!("{} was stopped", request.agent), reason.clone()),
                 RequestKind::Credentials { request: wanted, .. } => (format!("{} needs {}", request.agent, wanted.entry), wanted.reason.clone()),
             };

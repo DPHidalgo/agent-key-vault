@@ -74,6 +74,7 @@ fn instructions() -> String {
          - Never commit or publish a file with a key in it. check_leaks says if a folder has any of the vault's.\n\
          - If the user wants the keys out of a .env file, clean_env_file moves them to the vault and leaves links.\n\
          - If you learn something about an entry that would help next time, save it with update_entry.\n\
+         - If a tool gives you a number, tell it to the user at once, in your reply, and then call wait_for_user. It's how they know it's you who is asking.\n\
          - If a tool says the user hasn't answered yet, call wait_for_user with the ID, or run '{tool}' wait ID in the background and go on with other work.\n\
          - Never try to print, copy or work around a value."
     )
@@ -314,6 +315,9 @@ fn changes(arguments: &Value) -> Result<Changes> {
 fn answer(reply: Reply, note: &str) -> String {
     if let Some(id) = reply.pending {
         let message = reply.message.unwrap_or_default();
+        if reply.number.is_some() {
+            return format!("{message} Then call wait_for_user with id \"{id}\", and repeat this call once they've chosen it.");
+        }
         return format!("Not answered yet. {message} Call wait_for_user with id \"{id}\", or go on with something else and check later.");
     }
     if reply.entries.is_some() {

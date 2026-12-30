@@ -29,6 +29,13 @@ const PRESET_HINTS = {
 };
 const DECISIONS = { ask: 'Ask', always: 'Allow', never: 'Never' };
 
+/** What allowing something to an agent means, which depends on how it can prove who it is. */
+const meaning = (name, trust) => ({
+  verified: `The app knows the real ${name} by its signature, so this is only for it.`,
+  guess: `${name} can’t prove who it is. This starts once you choose its number, each time you open it, and seeing the values always asks you.`,
+}[trust] ?? `The app doesn’t know who ${name} is, so this is for any program with that name.`);
+const trustOf = (known, agent) => known.find(({ name }) => name === agent)?.trust ?? 'unknown';
+
 const isSame = (a, b) => Object.keys(CAPABILITIES).every((key) => a[key] === b[key]);
 
 /** Which preset it is, `same` if it follows the level above, or `custom`. */
@@ -63,7 +70,8 @@ export function accessEditor(id, item, base, sameLabel, known, save) {
     h('p', { class: 'hint' }, hint),
     fold(`${id}-details`, 'Choose each permission, or make exceptions for one agent', [
       matrix(id, columns),
-      button([glyph('plus'), 'Exception for one agent…'], () => addException(known.filter((name) => !agents[name]), change), { class: 'quiet' }),
+      Object.keys(agents).map((agent) => [agent, trustOf(known, agent)]).filter(([, trust]) => trust !== 'verified').map(([agent, trust]) => h('p', { class: 'hint' }, meaning(agent, trust))),
+      button([glyph('plus'), 'Exception for one agent…'], () => addException(known.filter(({ name }) => !agents[name]), change), { class: 'quiet' }),
     ], columns.length > 1),
   ];
 }
@@ -87,14 +95,18 @@ function matrix(id, columns) {
 }
 
 function addException(known, save) {
-  const list = h('datalist', { id: 'agents' }, known.map((value) => h('option', { value })));
-  const agent = h('input', { required: true, placeholder: 'Claude Code', autofocus: true });
+  const list = h('datalist', { id: 'agents' }, known.map(({ name }) => h('option', { value: name })));
+  const about = h('p', { class: 'hint' });
+  const agent = h('input', { required: true, placeholder: 'Claude Code', autofocus: true, oninput: () => {
+    const name = agent.value.trim();
+    about.textContent = name && meaning(name, trustOf(known, name));
+  } });
   agent.setAttribute('list', 'agents');
   const preset = select(Object.entries(PRESET_NAMES), 'free');
   dialog('Exception for one agent', [
     labeled('Agent', agent, 'The name shown in its requests and in Activity.'), list,
     labeled('Access', preset),
-    h('p', { class: 'hint' }, 'The app checks that Claude Code and Codex are really them. Any other name is a guess, and another program could use it too.'),
+    about,
   ], 'Add', () => save(agent.value.trim(), PRESETS[preset.value]));
 }
 

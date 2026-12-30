@@ -1,4 +1,5 @@
 mod care;
+mod who;
 
 use std::{
     io::{Read, Write},
@@ -12,6 +13,7 @@ use std::{
 
 use super::*;
 use crate::{
+    peer::Peer,
     proto::{Call, Changes, HttpRequest, Op, Reply, Save, WantedField},
     scan,
 };
@@ -36,6 +38,11 @@ fn app() -> App {
     App { hub, events, folder, vault }
 }
 
+/// An agent whose signature is right.
+fn signed(name: &str) -> Peer {
+    Peer::fake(name, None, true)
+}
+
 impl App {
     fn add(&self, name: &str, edit: impl FnOnce(&mut Entry)) -> String {
         let mut entry = Entry::new(name);
@@ -45,7 +52,7 @@ impl App {
     }
 
     fn call(&self, op: Op, wait: u64) -> Reply {
-        self.hub.handle(Call { op, wait }, "Codex", &|| true)
+        self.hub.handle(Call { op, wait }, &signed("Codex"), &|| true)
     }
 
     fn run(&self, entry: &str, wait: u64) -> Reply {
@@ -55,7 +62,7 @@ impl App {
     /// Makes a call on another thread and returns the request it leads to.
     fn call_and_ask(&self, op: Op) -> (thread::JoinHandle<Reply>, Request) {
         let hub = self.hub.clone();
-        let call = thread::spawn(move || hub.handle(Call { op, wait: 20 }, "Codex", &|| true));
+        let call = thread::spawn(move || hub.handle(Call { op, wait: 20 }, &signed("Codex"), &|| true));
         (call, self.asked())
     }
 
@@ -91,7 +98,7 @@ fn run_op(entries: &[&str]) -> Op {
 }
 
 fn answer(allow: bool, lasts: Lasts, whole_vault: bool) -> Answer {
-    Answer { allow, lasts, whole_vault, message: String::new() }
+    Answer { allow, lasts, whole_vault, message: String::new(), number: None }
 }
 
 fn value(reply: &Reply) -> Option<&str> {
@@ -165,7 +172,7 @@ fn asks_and_remembers_as_told() {
     // Always, for the whole vault, but only for this agent.
     app.hub.answer(&id, answer(true, Lasts::Always, true)).unwrap();
     assert_eq!(value(&app.run("B", 0)), Some("secret-B"));
-    let other = app.hub.handle(Call { op: run_op(&["B"]), wait: 0 }, "Claude Code", &|| true);
+    let other = app.hub.handle(Call { op: run_op(&["B"]), wait: 0 }, &signed("Claude Code"), &|| true);
     assert!(other.pending.is_some());
     app.hub.lock();
     app.hub.unlock(MAIN).unwrap();
@@ -443,7 +450,7 @@ fn changes_while_waiting_win() {
     app.hub.delete_entry(&app.vault, &id).unwrap();
     assert!(app.run("A", 0).error.is_some());
 
-    let gone = app.hub.handle(Call { op: run_op(&["B"]), wait: 20 }, "Codex", &|| false);
+    let gone = app.hub.handle(Call { op: run_op(&["B"]), wait: 20 }, &signed("Codex"), &|| false);
     assert!(gone.values.is_none());
 }
 
@@ -559,7 +566,7 @@ fn renews_temporary_tokens_by_itself() {
     let calls: Vec<_> = (0..4)
         .map(|_| {
             let (hub, op) = (app.hub.clone(), http_op("GET", url("/a"), &[]));
-            thread::spawn(move || hub.handle(Call { op, wait: 0 }, "Codex", &|| true).http.unwrap().status)
+            thread::spawn(move || hub.handle(Call { op, wait: 0 }, &signed("Codex"), &|| true).http.unwrap().status)
         })
         .collect();
     assert!(calls.into_iter().all(|c| c.join().unwrap() == 200));

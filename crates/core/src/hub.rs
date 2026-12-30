@@ -10,6 +10,7 @@ mod found;
 mod guard;
 mod night;
 mod rescue;
+mod who;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -32,8 +33,9 @@ use crate::{
     new_id, now,
     otp::{Code, Otp},
     paths::{self, suggested_folders},
-    peer::{Trust, trust},
+    peer::{Added, Agent, Trust},
     policy::{Rules, is_visible},
+    proof::Program,
     proto::CredentialRequest,
     services,
     vault::{Vault, find_files, write_private},
@@ -44,6 +46,7 @@ pub use change::{Changed, Users};
 pub use guard::{Exposed, Linked, Loose};
 pub use night::{NightChoice, NightReport};
 pub use rescue::Sheet;
+pub use who::{Connected, Known};
 
 const KEYRING: &str = "agent-key-vault-keyring";
 const MINUTE: u64 = 60 * 1000;
@@ -129,6 +132,10 @@ pub struct Settings {
     pub brake: Option<u32>,
     /// What night mode was like the last time.
     pub night: NightChoice,
+    /// Programs the person says are agents.
+    pub programs: Vec<Added>,
+    /// Ask for a number in each session also to the agents that prove who they are, since a script can start them.
+    pub check_all: bool,
 }
 
 impl Default for Settings {
@@ -149,6 +156,8 @@ impl Default for Settings {
             watch: true,
             brake: Some(120),
             night: NightChoice::default(),
+            programs: vec![],
+            check_all: false,
         }
     }
 }
@@ -228,6 +237,14 @@ pub enum RequestKind {
         /// How many times the person has already allowed this agent to use this entry.
         allowed: u32,
     },
+    /// The person says which number the agent shows, so the app knows it's the one they're looking at.
+    Number {
+        numbers: [u8; 3],
+        #[serde(skip)]
+        right: u8,
+        #[serde(skip)]
+        program: Option<Program>,
+    },
     /// The app stopped the agent because it seems out of control.
     Brake {
         reason: String,
@@ -244,6 +261,8 @@ pub struct Request {
     pub id: String,
     pub agent: String,
     pub trust: Trust,
+    /// The agent's program.
+    pub file: String,
     pub created: u64,
     pub expires: u64,
     pub state: RequestState,
@@ -277,6 +296,9 @@ pub struct Answer {
     /// Something to tell the agent.
     #[serde(default)]
     pub message: String,
+    /// The number the person sees in the agent.
+    #[serde(default)]
+    pub number: Option<u8>,
 }
 
 impl Answer {
@@ -302,6 +324,9 @@ struct State {
     vaults: Vec<Vault>,
     requests: Vec<Request>,
     grants: Vec<Grant>,
+    sessions: Vec<who::Session>,
+    /// Programs that aren't agents and have asked for something, from the last one.
+    strangers: Vec<String>,
     refusals: Vec<(String, u64, String)>,
     confirmed_until: u64,
     paused: bool,
@@ -458,10 +483,10 @@ impl State {
         }
     }
 
-    fn decide(&self, contents: &Contents, entry: &Entry, agent: &str, capability: Capability) -> Decision {
+    fn decide(&self, contents: &Contents, entry: &Entry, agent: &str, trust: Trust, capability: Capability) -> Decision {
         let none = Rules::default();
         let rules = self.keyring.as_ref().map_or(&none, |k| &k.contents.settings.rules);
-        crate::policy::decide(rules, contents, entry, agent, capability)
+        crate::policy::decide(rules, contents, entry, agent, trust, capability)
     }
 
     fn is_visible(&self, contents: &Contents, entry: &Entry, agent: &str) -> bool {
@@ -491,6 +516,8 @@ impl Hub {
             vaults: vec![],
             requests: vec![],
             grants: vec![],
+            sessions: vec![],
+            strangers: vec![],
             refusals: vec![],
             confirmed_until: 0,
             paused: false,
@@ -567,6 +594,7 @@ impl Hub {
         state.requests.retain(|r| r.state == RequestState::Waiting || r.expires + 60 * MINUTE > time);
         state.grants.retain(|g| g.until > time);
         state.refusals.retain(|(_, until, _)| *until > time);
+        let is_different = state.end_sessions() || is_different;
         let notices = self.check_expiry(&mut state);
         let has_news = !notices.is_empty() || self.end_night_in_time(&mut state);
         for (title, text) in notices {
@@ -775,6 +803,7 @@ impl Hub {
         state.keyring = None;
         state.env_files.clear();
         state.grants.clear();
+        state.sessions.clear();
         state.confirmed_until = 0;
         for vault in &mut state.vaults {
             vault.open = None;
@@ -1253,6 +1282,20 @@ impl Hub {
     pub fn answer(&self, id: &str, answer: Answer) -> Result<()> {
         let mut state = self.lock_state();
         let request = Self::waiting(&mut state, id)?;
+        let is_number = matches!(request.kind, RequestKind::Number { .. });
+        if is_number && answer.allow {
+            state.needs_confirmation()?;
+            let is_right = state.is_number(&request, answer.number);
+            state.record(&request.agent, "", "", "Showed its number", if is_right { "Allowed" } else { "Refused" });
+            if is_right {
+                self.settle(state, id, RequestState::Approved, "The user chose your number. Repeat the same request now.".into());
+                return Ok(());
+            }
+            let message = "The user chose another number, so it isn't you they're looking at. Don't ask again unless they tell you to.";
+            state.refusals.push((request.digest.clone(), now() + REFUSAL_LASTS, message.into()));
+            self.settle(state, id, RequestState::Refused, message.into());
+            bail!("That isn’t the number {} has, so it was refused.", request.agent);
+        }
         let note = if answer.message.trim().is_empty() { String::new() } else { format!(" They said: {}", answer.message.trim()) };
         if !answer.allow {
             let message = format!("The user said no.{note}");
@@ -1265,6 +1308,9 @@ impl Hub {
             }
             if let RequestKind::Credentials { request: wanted, .. } = &request.kind {
                 state.record(&request.agent, "", &wanted.entry, "Asked for it to be filled in", "Refused");
+            }
+            if is_number {
+                state.record(&request.agent, "", "", "Showed its number", "Refused");
             }
             self.settle(state, id, RequestState::Refused, message);
             return Ok(());
@@ -1378,10 +1424,6 @@ impl Hub {
                 entries: contents.map(|c| c.entries.iter().map(EntryView::new).collect()).unwrap_or_default(),
             }
         });
-        let mut agents = crate::peer::known_agents();
-        agents.extend(state.keyring.as_ref().map(|k| k.log.agents()).unwrap_or_default());
-        agents.sort();
-        agents.dedup();
         View {
             phase: if state.locked_keyring.is_none() {
                 "new"
@@ -1396,7 +1438,8 @@ impl Hub {
             settings: state.settings(),
             folders: state.config.folders.clone(),
             suggested_folders: suggested_folders(&self.home),
-            agents,
+            agents: state.known_agents(),
+            connected: state.connected(),
             home: self.home.clone(),
             night: state.night().cloned(),
             suggestions: self.suggestions(&state),
@@ -1417,7 +1460,9 @@ pub struct View {
     pub settings: Settings,
     pub folders: Vec<PathBuf>,
     pub suggested_folders: Vec<paths::Suggestion>,
-    pub agents: Vec<String>,
+    pub agents: Vec<Known>,
+    /// The programs whose number was right.
+    pub connected: Vec<Connected>,
     pub home: PathBuf,
     pub night: Option<night::Night>,
     pub suggestions: Vec<Suggestion>,
