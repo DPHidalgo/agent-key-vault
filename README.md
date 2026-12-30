@@ -205,6 +205,15 @@ Allow it once, for an hour, until you lock the vault, or always. For that entry,
 
 It also takes hints. Say yes to the same thing five times and it offers to stop asking. Forget about a key for 90 days and it asks if you still need it. You don't, but it asks.
 
+### Papers, please
+
+Anything can call itself Gemini. A script, a virus, your cousin. So the app checks who's asking:
+
+- **Claude Code, Codex and Zed have papers.** Their companies sign them, the app recognizes the signature, and you get a check next to the name. Nothing to do, not even after an update.
+- **The rest don't, so they show you a number.** Cursor, Gemini, that agent you wrote on a Sunday. The first time one asks for something, it tells you a number in its chat and you press it in the app. Once each time you open it. If the app asks for a number and nobody has told you one, somebody's lying, and it isn't the app.
+
+Zed is also an editor, so what runs in its terminal shows a number too. *Settings › Agents* says which is which, and lets you add your own.
+
 ## From "whatever" to paranoid
 
 Settings has three levels, and everything in them can be changed one by one:
@@ -246,7 +255,9 @@ A stranger on the internet wants you to put your keys in their app. Be suspiciou
 - Files use XChaCha20-Poly1305, with the key wrapped by your password through Argon2id (128 MiB). Names and values are encrypted. A vault's own name and icon aren't, so you can tell which one is locked.
 - There's no server, no account and no telemetry. The app connects to what your agents ask for, and to a credential's own service to check or renew it. On Linux it also asks Anthropic and OpenAI which programs they've published, to check that an agent is the real one.
 - Only the `akv` that came with the app can talk to it, and only as your user. On macOS that's checked by its code signature. On Linux and Windows it's checked by its file, which is weaker.
-- Claude Code and Codex have to prove who they are. On macOS and Windows, their program has to be signed by Anthropic or OpenAI. On Linux, it has to be one that only the administrator could install, or one its company says it published. Anything else using their name appears as “unverified” and gets none of their permissions.
+- Claude Code, Codex and Zed have to prove who they are. On macOS and Windows, their program has to be signed by the company that makes it. On Linux, where Zed can't do it, it has to be one that only the administrator could install, or one its company says it published. Anything else using their name appears as “unverified” and is treated like the rest.
+- The other agents can't prove it. Some aren't signed, and others are but let other programs get inside, which makes the signature worth little. They show you a number, and until you choose it they get none of the permissions you gave to that name. It counts for the one that's open, until it closes, you lock the app or 12 hours go by. Even then, you can't let one of them see the values for good.
+- A program the app doesn't know appears as “unknown”, with its file. *Always* is then for anything with that name, so add it in *Settings › Agents* if it's an agent of yours.
 - The code on the rescue sheet has 125 random bits, and it goes through Argon2id too. Whoever has the sheet and your files can open everything, so keep it like a passport. The app keeps the code encrypted with your settings, to print it again. You can discard it at any time.
 - The leak guard reads your files on your computer and sends nothing. It remembers names and places, encrypted, and never values.
 - Activity records who used what, never the values. It's encrypted too, and you decide how many records or days to keep.
@@ -255,7 +266,7 @@ A stranger on the internet wants you to put your keys in their app. Be suspiciou
 What it can't do:
 
 - **A command you run has the values.** `akv run` hides them in what it prints, but a script could write them to a file or send them somewhere. Prefer `akv http` where you can.
-- **It checks who the agent is, not who gives it orders.** A script can start the real Claude Code and make it ask, and whatever an agent runs counts as the agent. Other agents can't be checked, so their name is a guess. On Windows and Linux, a program written to fool the check can do it. *Always* still means “anything running as me” to someone determined.
+- **It checks who the agent is, not who gives it orders.** A script can start the real Claude Code and make it ask, unless you turn on the number for all of them in *Settings › Agents*. Whatever an agent runs counts as the agent, and that includes the terminal of an editor once you've chosen its number. The number says you're looking at the right one, not that nothing else has got inside it. On Windows and Linux, a program written to fool the check can do it. *Always* still means “anything running as me” to someone determined.
 - **Scopes are notes.** They tell agents what a credential should be able to do. Only the service can limit it.
 - **Keys that were in plain text were in plain text.** Cleaning up doesn't reach your backups, the history of a repository or whatever a service has already received. If one may have leaked, change it.
 - **`akv leaks` and the commit check keep quiet about passwords that could be guessed**, such as `CompanyName2026!`. An agent could write a list of guesses in a file and ask which line is yours. The leak guard in the app does look for those.
