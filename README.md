@@ -17,6 +17,7 @@ So I built them somewhere to live: an encrypted vault that coding agents can use
 2. **It asks when it needs one.** A notice drops from the menu bar and you say yes, no or always. On Windows and Linux it's a notification.
 3. **The app does the part with the key.** It calls the API itself and gives the agent only the answer. If a command needs the key, the command gets it and the app hides it from the output.
 4. **It's all in one encrypted file.** Put it in iCloud, Dropbox or any other folder and your other computers have it too. One password, no account, no server.
+5. **It finds the ones that got away.** It knows your exact keys, so it can look for copies in your projects, in the terminal's history and in what your agents wrote down. Then it cleans up after you.
 
 It works with Claude Code, Codex, Cursor and anything else that runs commands, on macOS, Windows and Linux.
 
@@ -38,7 +39,7 @@ Then tell your agent, from the sofa:
 
 > Save every key you find on this computer that still works in Agent Key Vault.
 
-It looks in `.env` files, shell profiles, `~/.config` and the settings of common tools, checks each key with its own service, and saves the ones that work. It only gets names and places, never values. Your files stay as they are. You can do the same yourself with **Find credentials**.
+It looks in `.env` files, shell profiles, `~/.config` and the settings of common tools, checks each key with its own service, and saves the ones that work. It only gets names and places, never values. Your files don't change until you say so. You can do the same yourself with **Find credentials**.
 
 ## Things to tell your agent
 
@@ -46,6 +47,7 @@ You don't have to learn any commands. That's what the agent is for.
 
 - *"Move this project's `.env` into the vault, and leave links in its place."*
 - *"Deploy this with my Cloudflare key."*
+- *"Did I leave any keys lying around in this project? Be honest."*
 - *"Which of my keys are dead?"*
 - *"I need a RevenueCat key in the vault. Send me the form."*
 - *"Make a new webhook secret, and don't show it to anyone. Not even me."*
@@ -68,6 +70,23 @@ You don't have to learn any commands. That's what the agent is for.
 
 One-time codes can be based on time or on a counter, and Steam's work too. Paste the setup key or the `otpauth://` link, or drop a picture of the QR code. Exports from Google Authenticator are read as well.
 
+## It cleans up after you
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/guard-dark.png">
+  <img src="assets/guard-light.png" width="860" alt="The leak guard, with keys found in .env files, in conversations of agents and in the terminal's history, and a button to fix each one">
+</picture>
+
+Other tools look for things that *look like* a key, and then scream at your test data. This one knows which keys are yours, so when it says you've left one somewhere, you have.
+
+- **In a `.env`**: you're told when one appears. One click moves it to the vault and leaves a link in its place. Another click undoes it.
+- **In your agents' conversations**: yes, they write down everything they read, your keys included. One click covers them with asterisks, and the conversation stays.
+- **In the terminal's history**: the same, for that time you pasted it "just to try something".
+- **In a commit**: git stops, in any project on your computer, before you make the whole world a co-owner. It needs Git 2.54. With an older one, run `akv leaks --staged`.
+- **Anywhere else**: it shows you the file, and the rest is between you and your conscience.
+
+It looks once a day without getting in the way, and nothing it reads leaves your computer.
+
 ## What agents can do
 
 | | |
@@ -82,6 +101,8 @@ One-time codes can be based on time or on a counter, and Steam's work too. Paste
 | **Check them all** | `akv test`<br>Which ones work, which were refused and which couldn't be checked. |
 | **Renew a token** | `akv renew Google`<br>It also happens by itself. |
 | **Move in from plain text** | `akv scan --save`<br>Finds, checks and saves what's lying around. |
+| **Tidy up a project** | `akv clean .env`<br>The keys go to the vault and the file gets links. |
+| **Look for leaks** | `akv leaks`<br>Where there are copies of your keys, without showing them. |
 
 The MCP server offers the same things as tools, except running commands and reading values.
 
@@ -134,12 +155,22 @@ SAVE
       and checks them with their own services. Shows names and places, never values.
       --save keeps the ones that still work. --save-all also keeps the ones that can't be checked.
 
+  akv clean FILE [--vault VAULT]
+      Moves the keys of a .env file to the vault and leaves links in their place. The user can undo it.
+
 CHECK
   akv test [ENTRY]... [--json]
       Checks that entries still work. All of them, if you name none.
 
   akv renew ENTRY
       Gets a new temporary token now. It also happens by itself when the old one is about to expire.
+
+  akv leaks [PATH]... [--staged] [--json]
+      Looks for copies of the vault's own keys in plain text, here if you name no path. Shows places, never
+      values. --staged looks at what the next commit adds. Exits with 1 if there are any.
+
+  akv hook on|off
+      Checks every commit on this computer, and stops the ones with a key in them. Needs git 2.54.
 
   akv wait ID
       Waits for an earlier request. Run it in the background to be told when it's answered.
@@ -157,10 +188,11 @@ Prefer `akv http`: the value never leaves the app. Don't print or copy values.
 
 ### Go to sleep, it's got this
 
-- **Leave it working overnight.** The vault doesn't lock itself at 3am and leave your agent staring at a password prompt until breakfast, unless you ask it to. Set an entry to *Don't ask* and list where it can be sent. The agent gets on with it, and anywhere new still waits for you.
-- **Commit your `.env`.** Write `STRIPE_KEY=akv://Stripe/API_KEY` instead of the key, and start with `akv run --env-file .env -- npm start`. It works on every computer that has the vault.
+- **Night mode.** Until 8:00, these keys, 200 uses at most, and don't wake me. The agent gets on with it, anywhere new still waits for you, and in the morning there's a list of everything it got up to.
+- **It has a brake.** If an agent uses the vault 120 times in a minute, or suddenly goes through keys it has never touched, it's stopped until you decide. It's probably just a loop. Probably.
+- **Commit your `.env`.** Write `STRIPE_KEY=akv://Stripe/API_KEY` instead of the key, and start with `akv run --env-file .env -- npm start`. It works on every computer that has the vault, even after you change the key or rename the entry.
 - **Answer when you can.** If you take too long, the agent gets an ID. It can leave `akv wait ID` running in the background and carry on with something else.
-- **Rotate a key end to end.** Create it through the API with `--save`, deploy it with `akv run`, delete the old one.
+- **Change a key without breaking everything.** Paste the new one. The app checks that it works, saves it, tells you which projects still have the old one, and nags you until you revoke it. An agent can do it too: create it through the API with `--save`, deploy it with `akv run`, delete the old one.
 - **Hear about a dead key before you need it.** Have everything checked every day, week or month.
 
 ## It asks. Politely.
@@ -170,6 +202,8 @@ On a Mac, a notice drops from the menu bar icon and stays until you answer. You 
 Nothing takes the keyboard or opens under your pointer, and buttons ignore clicks for a moment after they appear, so you can't approve something by accident. If you'd rather have silence, only the number on the icon changes.
 
 Allow it once, for an hour, until you lock the vault, or always. For that entry, or for the whole vault. You can send the agent a message with your answer. If several requests are waiting, answer them one by one or all together.
+
+It also takes hints. Say yes to the same thing five times and it offers to stop asking. Forget about a key for 90 days and it asks if you still need it. You don't, but it asks.
 
 ## From "whatever" to paranoid
 
@@ -203,24 +237,30 @@ The main password opens the app and every vault linked to it. A vault that isn't
 
 On another computer, install the app, choose **Open…**, pick the folder, and type that vault's password once. If two computers change a vault at the same time, the changes are merged entry by entry and the older values are kept as earlier versions. There are ten days of encrypted backups as well.
 
-**There's no way to recover a password.** Write it down somewhere safe.
+**Nobody can reset your password.** Not even me, and I made it. Print the rescue sheet: one page with a code that opens everything and lets you choose a new password. Without the sheet or the password, your keys are gone.
 
 ## How safe is it?
 
 A stranger on the internet wants you to put your keys in their app. Be suspicious. It's young, nobody has audited it, and all the code is here. No jokes in this part.
 
 - Files use XChaCha20-Poly1305, with the key wrapped by your password through Argon2id (128 MiB). Names and values are encrypted. A vault's own name and icon aren't, so you can tell which one is locked.
-- There's no server, no account and no telemetry. The app connects to what your agents ask for, and to a credential's own service to check or renew it.
+- There's no server, no account and no telemetry. The app connects to what your agents ask for, and to a credential's own service to check or renew it. On Linux it also asks Anthropic and OpenAI which programs they've published, to check that an agent is the real one.
 - Only the `akv` that came with the app can talk to it, and only as your user. On macOS that's checked by its code signature. On Linux and Windows it's checked by its file, which is weaker.
+- Claude Code and Codex have to prove who they are. On macOS and Windows, their program has to be signed by Anthropic or OpenAI. On Linux, it has to be one that only the administrator could install, or one its company says it published. Anything else using their name appears as “unverified” and gets none of their permissions.
+- The code on the rescue sheet has 125 random bits, and it goes through Argon2id too. Whoever has the sheet and your files can open everything, so keep it like a passport. The app keeps the code encrypted with your settings, to print it again. You can discard it at any time.
+- The leak guard reads your files on your computer and sends nothing. It remembers names and places, encrypted, and never values.
 - Activity records who used what, never the values. It's encrypted too, and you decide how many records or days to keep.
 - You can ask for Touch ID, or the main password on Windows and Linux, before approving something or seeing a value.
 
 What it can't do:
 
 - **A command you run has the values.** `akv run` hides them in what it prints, but a script could write them to a file or send them somewhere. Prefer `akv http` where you can.
-- **The agent's name is a guess**, from the program that started `akv`. Another program could pretend to be it. *Always* really means “anything running as me”.
+- **It checks who the agent is, not who gives it orders.** A script can start the real Claude Code and make it ask, and whatever an agent runs counts as the agent. Other agents can't be checked, so their name is a guess. On Windows and Linux, a program written to fool the check can do it. *Always* still means “anything running as me” to someone determined.
 - **Scopes are notes.** They tell agents what a credential should be able to do. Only the service can limit it.
-- **Keys that were in plain text were in plain text.** Saving them here doesn't delete the originals, or the copies in your backups. If one may have leaked, get a new one.
+- **Keys that were in plain text were in plain text.** Cleaning up doesn't reach your backups, the history of a repository or whatever a service has already received. If one may have leaked, change it.
+- **`akv leaks` and the commit check keep quiet about passwords that could be guessed**, such as `CompanyName2026!`. An agent could write a list of guesses in a file and ask which line is yours. The leak guard in the app does look for those.
+- **The leak guard can miss copies**: in compressed files, in very big ones, in pictures, or in folders it doesn't look in. Its page says which those are.
+- **Nobody is watching in night mode.** What it covers happens without you, so choose the entries and the limit with that in mind.
 - **It doesn't protect a computer that's already compromised.** Someone who controls your user account can wait for you to unlock it.
 
 Found a hole? Open a PR or something and I'll take a look (or not). OK, one joke.
