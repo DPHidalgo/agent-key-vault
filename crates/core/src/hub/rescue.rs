@@ -51,7 +51,7 @@ impl Hub {
         Ok(Sheet { code, made, vaults })
     }
 
-    /// Makes it useless.
+    /// Makes it useless. For a vault that's locked or can't be saved now, as soon as it's open again.
     pub fn cancel_sheet(&self) -> Result<()> {
         let mut state = self.lock_state();
         state.needs_confirmation()?;
@@ -60,23 +60,23 @@ impl Hub {
         keyring.file.set_rescue(&id, None, &keyring.key)?;
         keyring.contents.rescue = Kept::default();
         self.save_keyring(&mut state)?;
-        for vault in state.vaults.iter_mut().filter(|v| v.open.is_some() && v.file.rescue_changed(&id) > 0) {
-            vault.set_rescue(&id, None, &self.backups())?;
-        }
+        self.cover(&mut state);
+        let left: Vec<_> = state.vaults.iter().filter(|v| v.file.is_rescued_by(&id)).map(|v| format!("“{}”", v.name())).collect();
         drop(state);
         self.announce();
+        if !left.is_empty() {
+            bail!("The sheet doesn't open the app any more, but it still opens {} until you unlock it here.", left.join(", "));
+        }
         Ok(())
     }
 
-    /// Lets the code open the vaults that don't know it yet.
+    /// Lets the code open the vaults that don't know it yet. Without a sheet, the last one stops opening them.
     pub(super) fn cover(&self, state: &mut State) {
         let Some(keyring) = &state.keyring else { return };
         let (id, code, made) = (keyring.file.id.clone(), keyring.contents.rescue.code.clone(), keyring.contents.rescue.made);
-        if made == 0 {
-            return;
-        }
-        for vault in state.vaults.iter_mut().filter(|v| v.open.is_some() && v.file.rescue_changed(&id) < made) {
-            let _ = vault.set_rescue(&id, Some(&code), &self.backups());
+        let is_right = |file: &LockedFile| if made == 0 { !file.is_rescued_by(&id) } else { file.rescue_changed(&id) >= made };
+        for vault in state.vaults.iter_mut().filter(|v| v.open.is_some() && !is_right(&v.file)) {
+            let _ = vault.set_rescue(&id, (made > 0).then_some(code.as_str()), &self.backups());
         }
     }
 

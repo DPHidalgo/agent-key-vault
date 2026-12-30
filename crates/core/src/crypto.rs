@@ -224,6 +224,11 @@ impl LockedFile {
         self.rescue.get(sheet).map_or(0, |r| r.changed)
     }
 
+    /// Whether the code of that computer's sheet opens it.
+    pub fn is_rescued_by(&self, sheet: &str) -> bool {
+        self.rescue.get(sheet).is_some_and(|r| r.kdf.is_some())
+    }
+
     /// Whether there's a sheet whose code opens it.
     pub fn can_be_rescued(&self) -> bool {
         self.rescue.values().any(|r| r.kdf.is_some())
