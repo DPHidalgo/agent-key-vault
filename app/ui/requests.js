@@ -104,13 +104,13 @@ const cards = {
     ];
   },
 
-  number(request) {
+  number(request, view) {
     const refused = button('I don’t see any of them', () => call('answer', { request: request.id, answer: { allow: false } }));
     return [
       h('h2', {}, 'Is it really ', h('strong', {}, nameOf(request.agent)), '?'),
       h('p', {}, 'Choose the number it shows you.'),
       numberButtons(request.numbers, (number) => call('answer', { request: request.id, answer: { allow: true, number } })),
-      whyNumber(request),
+      whyNumber(request, view.agents),
       h('p', { class: 'path' }, request.file),
       h('menu', {}, refused),
     ];

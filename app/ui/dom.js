@@ -48,12 +48,14 @@ export function doubt({ agent, trust, file }) {
 
 /** The numbers an agent could be showing. The app knows which one is right, but not the page. */
 export const numberButtons = (numbers, choose) => h('div', { class: 'numbers', role: 'group', 'aria-label': 'The number it shows' }, numbers.map((number) => button(String(number), () => choose(number))));
-export function whyNumber({ agent, trust }) {
+/** `known` are the agents of the view. */
+export function whyNumber({ agent, trust }, known) {
   const name = nameOf(agent);
   const reason = {
     verified: `Its signature is right. You asked for the number too, in case another program opened it.`,
     doubtful: `The real ${name} has a signature and this one doesn’t, so be careful.`,
-  }[trust] ?? `${name} can’t prove who it is, so you confirm it each time you open it.`;
+    guess: known.some((other) => other.name === name && other.trust === 'verified') && `This comes from something that runs inside ${name}, such as its terminal.`,
+  }[trust] || `${name} can’t prove who it is, so you confirm it each time you open it.`;
   return h('p', { class: 'hint' }, `${reason} If you don’t see a number in its chat, another program could be ${trust === 'verified' ? 'using it' : 'using its name'}.`);
 }
 

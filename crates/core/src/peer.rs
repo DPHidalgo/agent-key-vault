@@ -174,14 +174,15 @@ impl Peer {
     /// can still be further up. `added` are the ones the person has told us about.
     pub fn agent(&self, added: &[Added]) -> Agent {
         let (mut claim, mut fallback, mut script) = (None, None, None);
-        for ancestor in &self.0 {
+        for (index, ancestor) in self.0.iter().enumerate() {
+            let is_direct = index == 0;
             let found = |name: &str, trust| Agent { name: name.into(), trust, file: ancestor.place(), program: ancestor.program };
             let paths = || std::iter::once(&ancestor.file).chain(&ancestor.script);
             let agent = paths().find_map(|path| known(path));
             // `~/code/goose/build.sh` isn't Goose if a real agent runs it.
             let is_just_a_folder = !paths().any(|path| path.rsplit(['/', '\\']).next().and_then(known).is_some());
             match agent {
-                Some((name, _)) if ancestor.is_signed => return found(name, Trust::Verified),
+                Some((name, Some(publisher))) if ancestor.is_signed && (is_direct || !publisher.is_editor) => return found(name, Trust::Verified),
                 _ if claim.is_some() => continue,
                 _ => {}
             }
@@ -189,6 +190,7 @@ impl Peer {
                 return found(&added.name, Trust::Guess);
             }
             match agent {
+                Some((name, _)) if ancestor.is_signed => return found(name, Trust::Guess),
                 Some((name, None)) if is_just_a_folder => claim = Some(found(name, Trust::Guess)),
                 Some((name, Some(_))) => claim = Some(found(&format!("{name}{UNVERIFIED}"), Trust::Doubtful)),
                 Some((name, None)) => return found(name, Trust::Guess),
@@ -452,6 +454,15 @@ mod tests {
         // A folder with that name doesn't hide the agent that runs what's inside.
         assert_eq!(who(&[("/bin/bash", "/work/codex/build.sh", false), claude]), is("Claude Code", Verified));
         assert_eq!(who(&[("/bin/bash", "/work/codex/build.sh", false), ("/opt/cursor", "", false)]), is("Codex (unverified)", Doubtful));
+        // An editor isn't what's in its terminal.
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let zed = ("/Applications/Zed.app/Contents/MacOS/zed", "", true);
+            assert_eq!(who(&[zed]), is("Zed", Verified));
+            assert_eq!(who(&[("/bin/zsh", "", false), zed]), is("Zed", Guess));
+            assert_eq!(who(&[("/bin/zsh", "/tmp/claude", false), zed]), is("Claude Code (unverified)", Doubtful));
+            assert_eq!(who(&[("/bin/zsh", "", false), claude, zed]), is("Claude Code", Verified));
+        }
         // The rest is a guess, also what the person has added.
         assert_eq!(who(&[("/usr/bin/node", "/lib/gemini-cli/gemini.js", false), claude]), is("Gemini", Guess));
         assert_eq!(who(&[("/usr/bin/node", "/lib/gemini-cli/index.js", false)]), is("Gemini", Guess));

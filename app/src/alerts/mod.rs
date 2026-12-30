@@ -86,7 +86,7 @@ fn clicked(app: &AppHandle, about: &About, action: &str) {
     let hub = app.state::<Arc<Hub>>();
     match about {
         About::Request { id, .. } => {
-            let answer = |allow| Answer { allow, lasts: Lasts::Once, whole_vault: false, message: String::new() };
+            let answer = |allow| Answer { allow, lasts: Lasts::Once, whole_vault: false, message: String::new(), number: None };
             let is_answered = match action {
                 "allow" => hub.answer(id, answer(true)).is_ok(),
                 "refuse" => hub.answer(id, answer(false)).is_ok(),

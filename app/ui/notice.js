@@ -214,7 +214,7 @@ const cards = {
   number: (row) => [
     head(badge({}, row.request.agent), `Is it really ${nameOf(row.request.agent)}?`, 'Choose the number it shows you'),
     numberButtons(row.request.numbers, (number) => choose(row, number)),
-    whyNumber(row.request),
+    whyNumber(row.request, view.agents),
     h('p', { class: 'path' }, row.request.file),
     h('menu', {}, button('I don’t see any of them', () => refuse([row]))),
   ],

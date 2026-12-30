@@ -34,6 +34,9 @@ pub struct Publisher {
     /// Where to read the SHA-256 of a version's programs for Linux.
     #[cfg_attr(not(any(test, all(unix, not(target_os = "macos")))), expect(dead_code))]
     pub list: fn(version: &str) -> Vec<String>,
+    /// An editor also runs what the person types in its terminal and what each project brings, so only what it does
+    /// itself counts as the agent.
+    pub is_editor: bool,
 }
 
 pub const ANTHROPIC: Publisher = Publisher {
@@ -43,6 +46,7 @@ pub const ANTHROPIC: Publisher = Publisher {
     file: "claude",
     company: "Anthropic, PBC",
     list: |version| vec![format!("https://downloads.claude.ai/claude-code-releases/{version}/manifest.json")],
+    is_editor: false,
 };
 
 pub const OPENAI: Publisher = Publisher {
@@ -54,10 +58,12 @@ pub const OPENAI: Publisher = Publisher {
         let machine = std::env::consts::ARCH;
         vec![format!("https://github.com/openai/codex/releases/download/rust-v{version}/codex-{machine}-unknown-linux-musl.sigstore")]
     },
+    is_editor: false,
 };
 
 /// An editor that's also an agent. Nobody publishes what its programs for Linux should be like.
-pub const ZED: Publisher = Publisher { team: "MQ55VZLNZQ", programs: &["dev.zed.Zed"], file: "zed-editor", company: "Zed Industries Inc", list: |_| vec![] };
+pub const ZED: Publisher =
+    Publisher { team: "MQ55VZLNZQ", programs: &["dev.zed.Zed"], file: "zed-editor", company: "Zed Industries Inc", list: |_| vec![], is_editor: true };
 
 /// One exact running program, which a process ID alone doesn't say: the system uses them again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
