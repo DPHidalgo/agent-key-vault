@@ -37,8 +37,10 @@ export function yourAgents({ connected, settings }) {
 }
 
 /** Why the app can or can't trust a program, in words. */
-function explain(name, { trust, signer, isScript }) {
-  if (trust === 'verified') return ['You can trust it', `Its signature proves it’s the real ${name}, also after an update.`];
+function explain({ name, trust: known }, { trust, signer, isScript }) {
+  if (trust === 'verified') return ['You can trust it', `Its signature proves it’s the real ${name}, also after an update. There’s nothing to add.`];
+  if (known === 'verified') return ['The app already knows it', `The real ${name} proves who it is when it asks for something. This file doesn’t by itself: it may just open it, or only have its name.`];
+  if (known === 'guess') return ['The app already knows it', `${name} can’t prove who it is, so it shows you a number each time you open it.`];
   const reason = isScript ? 'It’s a script, and any program can change what’s in it.'
     : signer ? `${signer} signs it. That says who made it, but nobody has checked that other programs can’t get into it.`
       : 'Nobody signs it, so there’s no way to tell if it’s the real one.';
@@ -63,11 +65,11 @@ export function addAgent() {
     const proof = await call('look_at_program', { file: program.file });
     if (chosen !== program) return;
     const isKnown = program.trust !== 'unknown';
-    const [title, text] = explain(program.name, proof);
+    const [title, text] = explain(program, proof);
     name.value = program.name;
     name.disabled = isKnown;
     verdict.className = `verdict ${proof.trust}`;
-    verdict.replaceChildren(glyph(proof.trust === 'verified' ? 'guard' : 'warning'), h('div', {}, h('strong', {}, title), h('p', {}, text, isKnown && ' The app already knows it, so there’s nothing to add.')));
+    verdict.replaceChildren(glyph(proof.trust === 'verified' ? 'guard' : 'warning'), h('div', {}, h('strong', {}, title), h('p', {}, text)));
     details.hidden = false;
     details.scrollIntoView({ block: 'nearest' });
   };

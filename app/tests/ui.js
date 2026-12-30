@@ -296,6 +296,13 @@
     await press('Allow', card);
     await until('the card to go', () => !document.querySelector('article'));
     await log('ok   An agent that can’t prove who it is shows a number');
+    // It only gets it when it asks again.
+    for (let turn = 0, used = false; !used; turn += 1) {
+      expect(turn < 100, 'It never used what it was allowed');
+      await pause(200);
+      const [records] = await invoke('activity', { search: 'git', limit: 50 });
+      used = records.some(({ agent: name, outcome }) => name === 'Gemini' && /^(Allowed|Exit)/.test(outcome));
+    }
 
     document.querySelector('#go-settings').click();
     await press('Agents');

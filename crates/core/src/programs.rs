@@ -70,7 +70,10 @@ pub fn installed(user: &Path) -> Vec<Candidate> {
         }
         let tools = folders.iter().flat_map(|folder| endings.iter().map(move |ending| folder.join(format!("{key}{ending}"))));
         let apps = usual_apps(user).into_iter().map(|folder| folder.join(if cfg!(target_os = "macos") { format!("{key}.app") } else { key.into() }));
-        if let Some(file) = tools.filter(|f| f.is_file()).chain(apps.filter(|f| f.is_dir())).next() {
+        // Its real name, with its capital letters.
+        let real = |f: PathBuf| if cfg!(target_os = "macos") { f.canonicalize().unwrap_or(f) } else { f };
+        let apps = apps.filter(|f| f.is_dir()).map(real);
+        if let Some(file) = tools.filter(|f| f.is_file()).chain(apps).next() {
             let trust = if publisher.is_some() { Trust::Verified } else { Trust::Guess };
             found.push(Candidate { name: name.into(), trust, ..Candidate::at(&file.to_string_lossy()) });
         }
@@ -113,7 +116,11 @@ pub fn open() -> Vec<Candidate> {
     let wanted = ProcessRefreshKind::nothing().with_exe(UpdateKind::Always).with_cmd(UpdateKind::Always);
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, wanted);
     let own = std::env::current_exe().unwrap_or_default();
-    let of_system = ["/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/", "/Library/Apple/", "/usr/lib/", "C:\\Windows\\"];
+    let of_system: &[&str] = if cfg!(target_os = "macos") {
+        &["/System/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/bin/", "/sbin/", "/Library/Apple/", "/Library/Developer/"]
+    } else {
+        &["/usr/lib/", "/usr/libexec/", "/usr/sbin/", "/sbin/", "C:\\Windows\\"]
+    };
     let mut places = BTreeSet::new();
     for process in system.processes().values() {
         let Some(file) = process.exe().filter(|file| file.parent() != own.parent()) else { continue };

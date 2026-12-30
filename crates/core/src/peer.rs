@@ -258,7 +258,7 @@ pub(crate) fn script_of(process: &Process) -> Vec<String> {
 pub(crate) fn place_of(file: &str, script: &[String]) -> String {
     let name = name_of(file);
     if (is_one_of(&name, &RUNTIMES) || is_one_of(&name, &SHELLS))
-        && let Some(script) = script.get(1).filter(|path| Path::new(path).is_absolute())
+        && let Some(script) = script.get(1).filter(|path| Path::new(path).has_root())
     {
         return script.clone();
     }
