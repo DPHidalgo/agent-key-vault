@@ -295,6 +295,11 @@ fn read(path: &Path, text: &str, home: &Path, groups: &mut Groups) {
         });
         return;
     }
+    if is_env_file(path) {
+        is_part.set(false);
+        dotenv::parse(text).iter().for_each(|(name, value)| add(name, value, "", &source));
+        return;
+    }
     let lines: Vec<_> = text.trim().lines().collect();
     if let [only] = lines[..]
         && (12..=4000).contains(&only.len())

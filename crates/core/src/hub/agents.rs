@@ -179,9 +179,26 @@ impl Hub {
         if permits.iter().any(|p| p.by_night) && !state.count_night_use() {
             return stop("Night mode has just ended. Repeat the same request to ask the user.");
         }
+        let uses: Vec<_> = permits.iter().filter(|p| !p.entry.id.is_empty()).map(|p| (Some(&p.entry), p.by_hand)).collect();
+        self.count(state, caller, &uses, digest).map(|_| ())
+    }
+
+    /// For what needs no permission, which can also get out of control.
+    fn begin_freely<'a>(&'a self, state: MutexGuard<'a, State>, caller: &Caller, digest: &str) -> Result<MutexGuard<'a, State>, Stop> {
+        let state = self.wait_while_stopped(state, caller)?;
+        self.count(state, caller, &[(None, true)], digest)
+    }
+
+    fn count<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, State>,
+        caller: &Caller,
+        uses: &[(Option<&Entry>, bool)],
+        digest: &str,
+    ) -> Result<MutexGuard<'a, State>, Stop> {
         let mut reason = None;
-        for permit in permits.iter().filter(|p| !p.entry.id.is_empty()) {
-            reason = reason.or(state.too_much(caller.agent, &permit.entry, digest, permit.by_hand));
+        for (entry, by_hand) in uses {
+            reason = reason.or(state.too_much(caller.agent, *entry, digest, *by_hand));
         }
         if let Some(reason) = reason.filter(|_| !state.stopped.contains_key(caller.agent)) {
             let request = self.ask(&mut state, caller.agent, RequestKind::Brake { reason: reason.clone() }, format!("brake:{}", caller.agent));
@@ -189,7 +206,7 @@ impl Hub {
             state.stopped.insert(caller.agent.into(), brake::Stopped { reason, since: now(), request: request.unwrap_or_default() });
             self.emit(Event::Changed);
         }
-        self.wait_while_stopped(state, caller).map(|_| ())
+        self.wait_while_stopped(state, caller)
     }
 
     /// Waits until the agent may do this, asking the person if needed.
@@ -623,7 +640,7 @@ impl Hub {
         let mut entries = Vec::new();
         {
             let state = self.wait_for_unlock(self.lock_state(), caller, None)?;
-            let mut state = self.wait_while_stopped(state, caller)?;
+            let mut state = self.begin_freely(state, caller, &digest(&("test", names)))?;
             for name in names {
                 match state.find(name, caller.agent)? {
                     Found::Entry { vault, entry } => entries.push((vault, *entry)),
@@ -673,8 +690,9 @@ impl Hub {
         for item in &mut found {
             item.fields.retain(|f| !f.value.is_empty());
         }
-        drop(self.wait_for_unlock(self.lock_state(), caller, None)?);
-        let mut outcomes = self.check_found(&found);
+        let digest = digest(&(caller.agent, "import", vault, save, &found));
+        drop(self.begin_freely(self.wait_for_unlock(self.lock_state(), caller, None)?, caller, &digest)?);
+        let mut outcomes = self.check_found_for(caller.agent, &found);
         let wanted: Vec<usize> = (0..found.len())
             .filter(|i| outcomes[*i].saved.is_none())
             .filter(|i| match save {
@@ -684,6 +702,7 @@ impl Hub {
             })
             .collect();
         if wanted.is_empty() {
+            self.lock_state().record(caller.agent, "", "", &format!("Checked {} credentials it found on this computer", found.len()), "Allowed");
             return Ok(Reply { outcomes: Some(outcomes), ..Default::default() });
         }
 
@@ -692,7 +711,6 @@ impl Hub {
         let lines: Vec<_> =
             wanted.iter().map(|i| format!("{} ({}) from {}", found[*i].name, outcomes[*i].fields.join(", "), found[*i].sources.join(", "))).collect();
         let action = format!("Save what it found on this computer:\n{}", lines.join("\n"));
-        let digest = digest(&(caller.agent, "import", vault, save, &found));
         let need = Need {
             entry: &name,
             capabilities: vec![Capability::Change],
@@ -703,38 +721,59 @@ impl Hub {
             check: &|_| Ok(None),
         };
         let permit = self.authorize(caller, &need)?;
+        self.begin(caller, std::slice::from_ref(&permit), &digest)?;
         self.save_found(&permit.vault, &found, &mut outcomes, &wanted)?;
         self.used(caller, &[permit], &action, &digest, "Saved");
         Ok(Reply { outcomes: Some(outcomes), ..Default::default() })
     }
 
     /// Needs no permission: it says where the copies are, never what they are. An entry the agent can't use has no name.
+    /// A password that could be guessed isn't mentioned, because the agent may have written the file to find it out.
     fn leaks_for(&self, caller: &Caller, paths: Vec<PathBuf>, pieces: &[Piece], is_commit: bool) -> Result<Reply, Stop> {
         let mut state = self.lock_state();
         if is_commit && (state.paused || state.keyring.is_none()) {
             return Ok(Reply { message: Some("Agent Key Vault is locked.".into()), ..Default::default() });
         }
         state = self.wait_for_unlock(state, caller, None)?;
+        if !is_commit {
+            state = self.begin_freely(state, caller, &digest(&("leaks", &paths)))?;
+        }
         if paths.is_empty() && pieces.is_empty() && !is_commit || paths.iter().any(|p| !p.exists()) {
             return stop("Name a file or a folder that exists.");
         }
-        let mut message = None;
-        let found = if paths.is_empty() {
-            pieces.iter().flat_map(|p| self.leaks_in_text(&state, &p.path, p.line, &p.text)).collect()
+        let mut secrets = state.secrets();
+        drop(state);
+        let before = secrets.len();
+        secrets.retain(|s| !leaks::can_be_guessed(&s.value));
+        let mut notes = Vec::new();
+        if secrets.len() < before {
+            notes.push("Passwords that could be guessed aren't in this list. The leak guard in the app looks for them too.".to_string());
+        }
+        let is_everything = paths.iter().any(|p| *p == self.user || fs::canonicalize(&self.user).is_ok_and(|user| *p == user));
+        let mut found = Vec::new();
+        if paths.is_empty() {
+            // Without holding up everyone else, because a commit can be long.
+            let finder = leaks::Finder::new(secrets);
+            found.extend(finder.iter().flat_map(|finder| pieces.iter().flat_map(|piece| guard::leaks_in_text(finder, piece))));
         } else {
-            drop(state);
-            let is_everything = paths.iter().any(|p| *p == self.user || fs::canonicalize(&self.user).is_ok_and(|user| *p == user));
-            let is_whole = if is_everything {
-                self.look_for_leaks(false).map(|()| true)?
-            } else {
-                self.look_in(&paths, &|| (caller.is_connected)() && Instant::now() < caller.deadline)?
-            };
+            let goes_on = || (caller.is_connected)() && Instant::now() < caller.deadline;
+            let is_whole = if is_everything { self.look_for_leaks(false)? } else { self.look_in(&paths, &goes_on)? };
             if !is_whole {
-                message = Some("There was too much to read, so it stopped early. Name a smaller folder.".into());
+                notes.push(
+                    if is_everything { "Someone stopped the search." } else { "There was too much to read, so it stopped early. Name a smaller folder." }
+                        .into(),
+                );
             }
-            state = self.lock_state();
-            self.leaks_in(&state, if is_everything { &[] } else { &paths })
-        };
+        }
+        state = self.lock_state();
+        if state.keyring.is_none() {
+            return stop("Agent Key Vault was locked before it finished.");
+        }
+        if !paths.is_empty() {
+            found = state.without_guesses(self.leaks_in(&state, if is_everything { &[] } else { &paths }));
+        }
+        let skipped = state.notes().map(|n| n.guard.skipped.join(", ")).filter(|s| is_everything && !s.is_empty());
+        notes.extend(skipped.map(|folders| format!("It didn't look in {folders}. Name them to look there too.")));
         let mut sightings = Vec::new();
         for leak in found {
             let Some((vault, entry)) = state.entry(&leak.entry) else { continue };
@@ -752,7 +791,7 @@ impl Hub {
         if !what.is_empty() {
             state.record(caller.agent, "", "", &what, "Allowed");
         }
-        Ok(Reply { leaks: Some(sightings), message, ..Default::default() })
+        Ok(Reply { leaks: Some(sightings), message: (!notes.is_empty()).then(|| notes.join(" ")), ..Default::default() })
     }
 
     fn clean_for(&self, caller: &Caller, path: &Path, vault: Option<&str>) -> Result<Reply, Stop> {
@@ -771,8 +810,12 @@ impl Hub {
                 format!("The keys in that file belong to entries you can't use: {hidden}.")
             });
         };
-        let usual = self.lock_state().usual_vault_name();
-        let vault = known_vault.or(vault.map(String::from)).or(usual);
+        let (vault, title) = {
+            let state = self.lock_state();
+            let vault = known_vault.or(vault.map(String::from)).or_else(|| state.usual_vault_name());
+            let place = vault.as_ref().and_then(|v| state.goes_to(&plan, v, caller.agent));
+            (vault, place.unwrap_or(title))
+        };
         let name = vault.map_or(title.clone(), |v| format!("{v}/{title}"));
         let short = scan::short(path, &self.user);
         let action = format!("Move the keys in {short} to the vault, and leave links in their place:\n{}", guard::list(&plan.names()));
@@ -790,7 +833,7 @@ impl Hub {
         self.begin(caller, std::slice::from_ref(&permit), &digest)?;
         // The person may have taken a while, so look at the file again.
         let plan = self.lock_state().plan(path, &self.user, caller.agent)?;
-        let cleaned = self.clean(plan, &permit.vault)?;
+        let cleaned = self.clean(plan, &permit.vault, caller.agent)?;
         self.used(caller, &[permit], &action, &digest, "Saved");
         let mut message = format!(
             "{} moved to {}. {short} has links now, so start the program with `akv run --env-file {} -- COMMAND`. The user can undo it in the app.",

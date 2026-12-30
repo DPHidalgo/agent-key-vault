@@ -10,13 +10,15 @@ use std::{
 
 use serde::Serialize;
 
-use crate::{Error, Result, bail, paths, proto::Piece};
+use crate::{Error, Result, bail, leaks, paths, proto::Piece};
 
 const EVENT: &str = "hook.agent-key-vault.event";
 const COMMAND: &str = "hook.agent-key-vault.command";
 const NEEDED: (u32, u32) = (2, 54);
 /// More than this in one commit is data, and checking it would take too long.
 const MOST: usize = 24 * 1024 * 1024;
+/// Each one takes a moment, and whoever commits is waiting.
+const MOST_BINARY: usize = 100;
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -95,15 +97,48 @@ pub fn set_hook(tool: &Path, on: bool) -> Result<()> {
 
 /// The lines that the next commit in this folder adds. True if there were too many and some are missing.
 pub fn staged() -> Result<(Vec<Piece>, bool)> {
-    let mut git = Command::new("git"); // Always from a terminal or from git itself.
-    git.args(["-c", "core.quotePath=false", "diff", "--cached", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv"]);
-    git.args(["--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=d"]);
-    let output = git.stdin(Stdio::null()).output().map_err(|e| Error(format!("Couldn't run git: {e}")))?;
-    if !output.status.success() {
-        let text = String::from_utf8_lossy(&output.stderr);
-        bail!("Git said: {}", text.lines().next().unwrap_or("nothing"));
+    let ask = |arguments: &[&str]| -> Result<Vec<u8>> {
+        let mut git = Command::new("git"); // Always from a terminal or from git itself.
+        let output = git.args(arguments).stdin(Stdio::null()).output().map_err(|e| Error(format!("Couldn't run git: {e}")))?;
+        if !output.status.success() {
+            let text = String::from_utf8_lossy(&output.stderr);
+            bail!("Git said: {}", text.lines().next().unwrap_or("nothing"));
+        }
+        Ok(output.stdout)
+    };
+    let lines = "-c core.quotePath=false diff --cached --unified=0 --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --diff-filter=d";
+    let diff = ask(&lines.split(' ').collect::<Vec<_>>())?;
+    let (mut pieces, mut is_cut) = added(&String::from_utf8_lossy(&diff), MOST);
+
+    // Git doesn't show lines of the files it takes for binary, such as the ones in UTF-16 or those that a repository says
+    // aren't worth reading. They're checked whole.
+    let list = ask(&["diff", "--cached", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--diff-filter=d"])?;
+    let list = String::from_utf8_lossy(&list);
+    let files: Vec<_> = list.split('\0').filter_map(|line| line.strip_prefix("-\t-\t")).filter(|path| !leaks::is_media(Path::new(path))).collect();
+    is_cut |= files.len() > MOST_BINARY;
+    let mut left = MOST - pieces.iter().map(|p| p.text.len()).sum::<usize>().min(MOST);
+    for path in files.into_iter().take(MOST_BINARY) {
+        let blob = format!(":{path}");
+        let size = ask(&["cat-file", "-s", &blob]).ok().and_then(|size| String::from_utf8_lossy(&size).trim().parse::<usize>().ok());
+        if size.is_none_or(|size| size > left) {
+            is_cut = true;
+            continue;
+        }
+        let text = in_any_encoding(&ask(&["cat-file", "blob", &blob])?);
+        left -= text.len().min(left);
+        pieces.push(Piece { path: path.into(), line: 1, text });
     }
-    Ok(added(&String::from_utf8_lossy(&output.stdout), MOST))
+    Ok((pieces, is_cut))
+}
+
+/// Windows programs often write UTF-16.
+fn in_any_encoding(bytes: &[u8]) -> String {
+    let pairs = |read: fn([u8; 2]) -> u16| String::from_utf16_lossy(&bytes[2..].as_chunks().0.iter().map(|pair| read(*pair)).collect::<Vec<_>>());
+    match bytes {
+        [0xff, 0xfe, ..] => pairs(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => pairs(u16::from_be_bytes),
+        _ => String::from_utf8_lossy(bytes).into(),
+    }
 }
 
 fn added(diff: &str, most: usize) -> (Vec<Piece>, bool) {
@@ -144,6 +179,13 @@ mod tests {
         let piece = |path: &str, line, text: &str| Piece { path: path.into(), line, text: text.into() };
         assert_eq!(added(diff, 1000), (vec![piece("one.js", 3, "new\n++ b/fake\n"), piece("one.js", 21, "last\n"), piece("with space", 1, "x\n")], false));
         assert!(added(diff, 5).1);
+    }
+
+    #[test]
+    fn reads_what_windows_writes() {
+        let text = "KEY=ñ1\r\n";
+        let wide = |write: fn(u16) -> [u8; 2]| [0xfeff].into_iter().chain(text.encode_utf16()).flat_map(write).collect::<Vec<_>>();
+        assert_eq!([in_any_encoding(&wide(u16::to_le_bytes)), in_any_encoding(&wide(u16::to_be_bytes)), in_any_encoding(text.as_bytes())], [text; 3]);
     }
 
     #[test]

@@ -6,6 +6,7 @@ use super::*;
 use crate::{
     dotenv,
     leaks::{Finder, Leak, Place, Progress, Search, Secret},
+    proto::Piece,
     scan,
     vault::rewrite,
 };
@@ -24,7 +25,7 @@ pub(super) struct Kept {
     /// What it looked for then. A new value has to be looked for everywhere.
     values: String,
     leaks: Vec<Leak>,
-    skipped: Vec<String>,
+    pub skipped: Vec<String>,
     /// Copies the person doesn't mind: an entry and a file.
     ignored: BTreeSet<(String, PathBuf)>,
     linked: Vec<Linked>,
@@ -49,6 +50,10 @@ pub struct Linked {
     pub short: String,
     pub time: u64,
     pub names: BTreeSet<String>,
+    /// The entry and the field each one got its link from. Whoever changes the links afterwards doesn't get to choose what
+    /// goes in the file when it's undone.
+    #[serde(default)]
+    from: BTreeMap<String, (String, String)>,
 }
 
 /// A `.env` file with keys in plain text.
@@ -140,12 +145,26 @@ impl Plan {
     }
 }
 
+/// The best place for more keys of the same service: an entry that the file already has a link to.
+fn home_for<'a>(contents: &'a Contents, item: &scan::Found, friends: &BTreeSet<String>) -> Option<&'a Entry> {
+    let service = item.known_service().map(|s| s.name);
+    contents.entries.iter().find(|e| {
+        let is_same = services::of_entry(e).map(|s| s.name) == service && (service.is_some() || e.name.starts_with(item.name.trim()));
+        is_same && friends.contains(&e.id) && !item.fields.iter().any(|f| e.fields.iter().any(|has| has.name == f.name))
+    })
+}
+
 fn secrets_of(item: &scan::Found) -> impl Iterator<Item = &Field> {
     item.fields.iter().filter(|f| f.kind == FieldKind::Secret)
 }
 
 fn is_link(value: &str) -> bool {
     value.starts_with("akv://")
+}
+
+/// Keys with several lines may end in a line break or not.
+fn is_same(one: &str, other: &str) -> bool {
+    one.trim() == other.trim()
 }
 
 fn read_env(path: &Path) -> Result<Zeroizing<String>> {
@@ -169,7 +188,7 @@ fn write_env(path: &Path, before: &str, after: &str) -> Result<()> {
 
 impl State {
     /// Everything worth looking for. Tokens that change by themselves aren't: by the time one is found, it's useless.
-    fn secrets(&self) -> Vec<Secret> {
+    pub(super) fn secrets(&self) -> Vec<Secret> {
         let mut secrets = Vec::new();
         for (vault, entry) in self.entries() {
             let is_lasting =
@@ -194,8 +213,11 @@ impl State {
         for (vault, entry) in self.entries() {
             let contents = &vault.open.as_ref().expect("it has entries").contents;
             let is_visible = agent.is_empty() || self.is_visible(contents, entry, agent);
+            // An agent could write the file itself to find out a password.
+            let may_say = |f: &&Field| agent.is_empty() || !leaks::can_be_guessed(&f.value);
+            let is_long = |f: &&Field| f.kind == FieldKind::Secret && f.value.len() >= 6;
             // Whatever still has an old value gets a link to the new one.
-            for field in entry.fields.iter().chain(&self.old_fields(entry)).filter(|f| f.kind == FieldKind::Secret && f.value.len() >= 6) {
+            for field in entry.fields.iter().chain(&self.old_fields(entry)).filter(is_long).filter(may_say) {
                 if entry.fields.iter().any(|f| f.name == field.name) {
                     known.push(Known {
                         value: field.value.clone().into(),
@@ -237,7 +259,8 @@ impl State {
         let pairs = dotenv::parse(&text);
         for (name, value) in pairs.iter().filter(|(_, value)| !is_link(value)) {
             // The same value can be in several fields. The one with the same name is the best one.
-            let best = all.iter().position(|k| *k.value == *value && k.field == *name).or_else(|| all.iter().position(|k| *k.value == *value));
+            let named = |k: &Known| is_same(&k.value, value) && k.field == *name;
+            let best = all.iter().position(named).or_else(|| all.iter().position(|k| is_same(&k.value, value)));
             if let Some(position) = best {
                 let Known { value, vault, entry, entry_name, field, link, is_visible } = &all[position];
                 let (value, vault, entry) = (value.clone(), vault.clone(), entry.clone());
@@ -250,7 +273,15 @@ impl State {
         all.clear();
         let mut new = scan::in_text(path, &text, home);
         for item in &mut new {
-            item.fields.retain(|f| f.kind == FieldKind::Text || !known.iter().any(|(_, k)| *k.value == f.value));
+            item.fields.retain_mut(|field| {
+                if field.kind == FieldKind::Text {
+                    return true;
+                }
+                // Only what a link can take the place of, and exactly as it is in the file.
+                let Some((_, value)) = pairs.iter().find(|(_, value)| is_same(value, &field.value)) else { return false };
+                field.value = value.clone();
+                !known.iter().any(|(_, k)| is_same(&k.value, value))
+            });
         }
         new.retain(|item| secrets_of(item).next().is_some());
         Ok(Plan { path: path.into(), text, new, known })
@@ -321,8 +352,8 @@ impl State {
 
 impl Hub {
     /// Looks through the whole computer. `gently` is for when nobody asked: it takes its time, skips what hasn't changed
-    /// since the last time, and tells the person if there's something new.
-    pub fn look_for_leaks(&self, gently: bool) -> Result<()> {
+    /// since the last time, and tells the person if there's something new. True if nobody stopped it.
+    pub fn look_for_leaks(&self, gently: bool) -> Result<bool> {
         let started = now();
         let progress = Arc::new(Progress::default());
         let (secrets, values, since, known) = {
@@ -342,22 +373,23 @@ impl Hub {
         self.announce();
         let ours = self.ours();
         let everywhere = Search { paths: &[], home: &self.user, since, conversations: true, gently, ours: &ours };
-        let mut looked = leaks::Looked { leaks: vec![], skipped: vec![] };
+        let mut looked = leaks::Looked { leaks: vec![], skipped: vec![], unread: vec![] };
         if let Some(finder) = Finder::new(secrets) {
             looked = everywhere.run(&finder, &progress);
             // What was found before may be gone, even if it's in a file that hasn't changed since then. Or it may be in a
             // folder that's only looked in when the person names it.
             if !known.is_empty() && !progress.stop.load(Ordering::Relaxed) {
-                let again = Search { paths: &known, since: 0, ..everywhere }.run(&finder, &progress).leaks;
+                let again = Search { paths: &known, since: 0, ..everywhere }.run(&finder, &progress);
                 looked.leaks.retain(|l| !known.contains(&l.path));
-                looked.leaks.extend(again);
+                looked.leaks.extend(again.leaks);
+                looked.unread = again.unread;
             }
         }
 
         let mut state = self.lock_state();
         // Locking the vault stops it and forgets it.
         if !state.looking.as_ref().is_some_and(|p| Arc::ptr_eq(p, &progress)) {
-            return Ok(());
+            return Ok(false);
         }
         state.looking = None;
         let is_whole = !progress.stop.load(Ordering::Relaxed);
@@ -369,7 +401,7 @@ impl Hub {
             !is_known && !(watches && l.place == Place::Env)
         };
         let new: Vec<_> = looked.leaks.iter().filter(is_new).cloned().collect();
-        state.keep_leaks(looked.leaks, &|_| is_whole);
+        state.keep_leaks(looked.leaks, &|l| is_whole && !looked.unread.contains(&l.path));
         if let Some(notes) = state.notes_mut().filter(|_| is_whole) {
             (notes.guard.looked, notes.guard.values, notes.guard.skipped) = (started, values, looked.skipped);
         }
@@ -379,7 +411,7 @@ impl Hub {
         let _ = self.save_keyring(&mut state);
         drop(state);
         self.announce();
-        Ok(())
+        Ok(is_whole)
     }
 
     /// Files of the app itself, which are encrypted and change all the time.
@@ -441,7 +473,8 @@ impl Hub {
             search.join().map_err(|_| Error("The search failed.".into()))
         })?;
         let is_whole = !progress.stop.load(Ordering::Relaxed);
-        self.lock_state().keep_leaks(looked.leaks, &|l| is_whole && paths.iter().any(|p| l.path.starts_with(p)));
+        let has_read = |l: &Leak| is_whole && paths.iter().any(|p| l.path.starts_with(p)) && !looked.unread.contains(&l.path);
+        self.lock_state().keep_leaks(looked.leaks, &has_read);
         self.announce();
         Ok(is_whole)
     }
@@ -450,31 +483,6 @@ impl Hub {
     pub(super) fn leaks_in(&self, state: &State, paths: &[PathBuf]) -> Vec<Leak> {
         let leaks = state.notes().map(|n| &n.guard.leaks[..]).unwrap_or_default();
         leaks.iter().filter(|l| paths.is_empty() || paths.iter().any(|p| l.path.starts_with(p))).cloned().collect()
-    }
-
-    /// Copies in a text that isn't in a file yet, such as the lines of a commit.
-    pub(super) fn leaks_in_text(&self, state: &State, path: &str, first_line: u64, text: &str) -> Vec<Leak> {
-        let Some(finder) = Finder::new(state.secrets()) else { return vec![] };
-        let mut found: Vec<Leak> = Vec::new();
-        for hit in finder.in_text(text.as_bytes()) {
-            let secret = &finder.secrets[hit.secret];
-            let line = first_line + text.as_bytes()[..hit.start as usize].iter().filter(|b| **b == b'\n').count() as u64;
-            match found.iter_mut().find(|l| l.entry == secret.entry && l.field == secret.field) {
-                Some(known) => known.count += 1,
-                None => found.push(Leak {
-                    vault: secret.vault.clone(),
-                    entry: secret.entry.clone(),
-                    field: secret.field.clone(),
-                    path: path.into(),
-                    place: if scan::is_env_file(Path::new(path)) { Place::Env } else { Place::File },
-                    agent: String::new(),
-                    line,
-                    count: 1,
-                    is_old: secret.is_old,
-                }),
-            }
-        }
-        found
     }
 
     /// The person doesn't mind this copy.
@@ -540,12 +548,14 @@ impl Hub {
             let plan = state.plan(path, &self.user, "")?;
             (plan, vault.map_or_else(|| state.usual_vault(), |id| Ok(id.into()))?)
         };
-        let cleaned = self.clean(plan, &vault)?;
+        let cleaned = self.clean(plan, &vault, "")?;
         self.lock_state().record(APP, "", "", &format!("Moved {} from {} to the vault", list(&cleaned.names), scan::short(path, &self.user)), "Saved");
         Ok(cleaned.entries.into_iter().collect())
     }
 
-    pub(super) fn clean(&self, plan: Plan, vault: &str) -> Result<Cleaned> {
+    /// An empty `agent` is the person.
+    pub(super) fn clean(&self, plan: Plan, vault: &str, agent: &str) -> Result<Cleaned> {
+        let planned = plan.names();
         let Plan { path, text, new, known } = plan;
         let pairs = dotenv::parse(&text);
         // Which link each value gets, by variable and by value.
@@ -560,16 +570,10 @@ impl Hub {
         }
         let mut state = self.lock_state();
         if !new.is_empty() {
-            // The entries that its other links point at are the best place for more keys of the same service.
-            let friends: BTreeSet<_> = pairs.iter().filter_map(|(n, v)| Some(state.follow(n, v)?.0.id.clone())).collect();
+            let friends = state.friends(&pairs, agent);
             state.vault(vault)?.change(&self.backups(), |contents| {
                 for item in &new {
-                    let service = item.known_service().map(|s| s.name);
-                    let has_room = |e: &&Entry| {
-                        let is_same = services::of_entry(e).map(|s| s.name) == service && (service.is_some() || e.name.starts_with(item.name.trim()));
-                        is_same && friends.contains(&e.id) && !item.fields.iter().any(|f| e.fields.iter().any(|has| has.name == f.name))
-                    };
-                    let entry = match contents.entries.iter().find(has_room) {
+                    let entry = match home_for(contents, item, &friends) {
                         Some(entry) => {
                             let mut entry = entry.clone();
                             entry.fields.extend(item.fields.iter().cloned());
@@ -582,7 +586,7 @@ impl Hub {
                     entries.insert(format!("{}/{name}", contents.name));
                     for field in secrets_of(item) {
                         let link = dotenv::link(&contents.name, &name, &field.name);
-                        links.extend(pairs.iter().filter(|(_, v)| *v == field.value).map(|(n, v)| (n.clone(), v.clone().into(), link.clone())));
+                        links.extend(pairs.iter().filter(|(_, v)| is_same(v, &field.value)).map(|(n, v)| (n.clone(), v.clone().into(), link.clone())));
                     }
                 }
                 Ok(())
@@ -590,7 +594,7 @@ impl Hub {
         }
 
         let link_of = |name: &str, value: &str| {
-            let is_value = |(_, v, _): &&(String, Zeroizing<String>, String)| **v == *value;
+            let is_value = |(_, v, _): &&(String, Zeroizing<String>, String)| is_same(v, value);
             let best = links.iter().filter(is_value).find(|(n, ..)| n == name).or_else(|| links.iter().find(is_value));
             best.map(|(.., link)| link.clone())
         };
@@ -598,32 +602,34 @@ impl Hub {
         // Before the only copy goes away, make sure that every link leads to it.
         let again = dotenv::parse(&after);
         let leads_back = |((name, value), (name_now, value_now)): (&(String, String), &(String, String))| {
-            let is_right = |field: &Field, entry: &Entry| field.value == *value || self.had(&state, entry, &field.name, value);
+            let is_right = |field: &Field, entry: &Entry| is_same(&field.value, value) || state.had(entry, &field.name, value);
             name == name_now && (value == value_now || state.follow(name_now, value_now).is_some_and(|(e, f)| is_right(f, e)))
         };
-        if again.len() != pairs.len() || !pairs.iter().zip(&again).all(leads_back) {
+        let changed: Vec<_> = pairs.iter().zip(&again).filter(|((_, before), (_, after))| before != after).map(|(_, now)| now).collect();
+        let names: BTreeSet<_> = changed.iter().map(|(name, _)| name.clone()).collect();
+        if again.len() != pairs.len() || !pairs.iter().zip(&again).all(leads_back) || !planned.is_subset(&names) {
             bail!("The keys are in the vault, but the file has something unusual in it, so it wasn't changed.");
         }
-        let names: BTreeSet<_> = pairs.iter().zip(&again).filter(|((_, before), (_, after))| before != after).map(|((name, _), _)| name.clone()).collect();
+        let from: Vec<_> = changed.iter().filter_map(|(n, v)| state.follow(n, v).map(|(e, f)| (n.clone(), (e.id.clone(), f.name.clone())))).collect();
         write_env(&path, &text, &after).map_err(|e| Error(format!("The keys are in the vault, but the file is the same. {}", e.0)))?;
 
         state.env_files.remove(&path);
         state.keep_leaks(vec![], &|l| l.path == path);
         if let Some(notes) = state.notes_mut() {
             let linked = &mut notes.guard.linked;
-            let before = linked.iter().position(|l| l.path == path).map(|i| linked.remove(i).names).unwrap_or_default();
             let short = scan::short(&path, &self.user);
-            linked.insert(0, Linked { short, time: now(), names: names.union(&before).cloned().collect(), path: path.clone() });
+            let mut now = Linked { short, time: now(), path: path.clone(), names: names.clone(), from: from.into_iter().collect() };
+            if let Some(before) = linked.iter().position(|l| l.path == path).map(|i| linked.remove(i)) {
+                now.names.extend(before.names);
+                before.from.into_iter().for_each(|(name, place)| _ = now.from.entry(name).or_insert(place));
+            }
+            linked.insert(0, now);
             notes.guard.left.remove(&path);
         }
         self.save_keyring(&mut state)?;
         drop(state);
         self.announce();
         Ok(Cleaned { names, entries })
-    }
-
-    fn had(&self, state: &State, entry: &Entry, field: &str, value: &str) -> bool {
-        state.old_fields(entry).iter().any(|f| f.name == field && f.value == value)
     }
 
     /// Puts the values back in a `.env` file, as they are now, and doesn't mention it again.
@@ -639,16 +645,20 @@ impl Hub {
             bail!("That file isn't there any more.");
         }
         let text = read_env(path)?;
-        let mut missing = Vec::new();
+        let (mut missing, mut moved) = (Vec::new(), Vec::new());
         let mut entries = Vec::new();
         let after = dotenv::replace(&text, |name, value| {
             if !is_link(value) || !linked.names.contains(name) {
                 return None;
             }
             match state.follow(name, value) {
-                Some((entry, field)) => {
+                Some((entry, field)) if linked.from.get(name) == Some(&(entry.id.clone(), field.name.clone())) => {
                     entries.push(entry.id.clone());
                     Some(field.value.clone())
+                }
+                Some(_) => {
+                    moved.push(name.to_string());
+                    None
                 }
                 None => {
                     missing.push(name.to_string());
@@ -659,6 +669,9 @@ impl Hub {
         let after = Zeroizing::new(after);
         if !missing.is_empty() {
             bail!("There's nothing in the open vaults for {}, so the file is the same.", missing.join(", "));
+        }
+        if !moved.is_empty() {
+            bail!("Something changed the link of {}, and now it leads somewhere else. The file is the same.", moved.join(", "));
         }
         write_env(path, &text, &after)?;
         state.record(APP, "", "", &format!("Put the values back in {}", linked.short), "Changed");
@@ -688,7 +701,7 @@ impl Hub {
         let mut before = std::mem::take(&mut state.env_files);
         let was = state.loose_of(&before);
         for path in files {
-            let Ok(info) = fs::metadata(&path) else { continue };
+            let Some(info) = fs::metadata(&path).ok().filter(|info| !leaks::is_only_in_the_cloud(info)) else { continue };
             let stamp = (info.modified().ok(), info.len());
             let is_settled = stamp.0.and_then(|t| t.elapsed().ok()).is_none_or(|age| age.as_millis() as u64 >= SETTLES);
             let seen = match before.remove(&path) {
@@ -700,17 +713,12 @@ impl Hub {
         }
         let is_different = was != state.loose_of(&state.env_files);
         let loose = state.loose(&self.user);
-        let notes = state.notes_mut().expect("it's open");
-        let is_first = !std::mem::replace(&mut notes.guard.has_watched, true);
-        let mut new = Vec::new();
-        for file in loose {
-            let told = notes.guard.told.entry(file.path.clone()).or_default();
-            let names: Vec<_> = file.names.difference(told).cloned().collect();
-            if !names.is_empty() {
-                told.extend(names.iter().cloned());
-                new.push((file, names));
-            }
-        }
+        let guard = &state.notes().expect("it's open").guard;
+        let is_first = !guard.has_watched;
+        let untold =
+            |file: &Loose| -> Vec<_> { file.names.iter().filter(|n| !guard.told.get(&file.path).is_some_and(|told| told.contains(*n))).cloned().collect() };
+        let new: Vec<_> =
+            loose.into_iter().map(|file| (untold(&file), file)).filter(|(names, _)| !names.is_empty()).map(|(names, file)| (file, names)).collect();
         let notice = match &new[..] {
             [] => None,
             [(file, names)] => {
@@ -728,10 +736,15 @@ impl Hub {
             }
         };
         let has_news = notice.is_some();
-        if let Some(notice) = notice {
-            self.tell(&mut state, notice);
-        }
         if is_first || has_news {
+            let guard = &mut state.notes_mut().expect("it's open").guard;
+            guard.has_watched = true;
+            for (file, names) in new {
+                guard.told.entry(file.path).or_default().extend(names);
+            }
+            if let Some(notice) = notice {
+                self.tell(&mut state, notice);
+            }
             let _ = self.save_keyring(&mut state);
         }
         drop(state);
@@ -741,7 +754,50 @@ impl Hub {
     }
 }
 
+/// Copies in a text that isn't in a file yet, such as the lines of a commit.
+pub(super) fn leaks_in_text(finder: &Finder, Piece { path, line, text }: &Piece) -> Vec<Leak> {
+    let place = if scan::is_env_file(Path::new(path)) { Place::Env } else { Place::File };
+    let hits = finder.in_text(text.as_bytes());
+    let mut found = finder.summed(&hits, Path::new(path), place, "");
+    for leak in &mut found {
+        let first = hits.iter().find(|hit| leak.is_of(&finder.secrets[hit.secret])).map_or(0, |hit| hit.start as usize);
+        leak.line = line + text.as_bytes()[..first].iter().filter(|b| **b == b'\n').count() as u64;
+    }
+    found
+}
+
 impl State {
+    /// Without the ones that would tell an agent what a password is.
+    pub(super) fn without_guesses(&self, mut leaks: Vec<Leak>) -> Vec<Leak> {
+        let secrets = self.secrets();
+        leaks.retain(|leak| secrets.iter().any(|s| leak.is_of(s) && !leaks::can_be_guessed(&s.value)));
+        leaks
+    }
+
+    /// Whether the entry used to have this value, and it may still work.
+    fn had(&self, entry: &Entry, field: &str, value: &str) -> bool {
+        self.old_fields(entry).iter().any(|f| f.name == field && is_same(&f.value, value))
+    }
+
+    /// The entries that the links of a file point at. An agent can write any link in it, so not the ones it can't change.
+    fn friends(&self, pairs: &[(String, String)], agent: &str) -> BTreeSet<String> {
+        let mut ids: BTreeSet<_> = pairs.iter().filter_map(|(name, value)| Some(self.follow(name, value)?.0.id.clone())).collect();
+        ids.retain(|id| {
+            let Some((vault, entry)) = self.entry(id) else { return false };
+            let contents = &vault.open.as_ref().expect("it has entries").contents;
+            agent.is_empty() || self.is_visible(contents, entry, agent) && self.decide(contents, entry, agent, Capability::Change) != Decision::Never
+        });
+        ids
+    }
+
+    /// The entry that the first new key goes to, which may not exist yet. It's the one that needs permission.
+    pub(super) fn goes_to(&self, plan: &Plan, vault: &str, agent: &str) -> Option<String> {
+        let contents = &self.vaults.iter().find(|v| v.name().eq_ignore_ascii_case(vault))?.open.as_ref()?.contents;
+        let item = plan.new.first()?;
+        let home = home_for(contents, item, &self.friends(&dotenv::parse(&plan.text), agent)).map(|e| e.name.clone());
+        Some(home.unwrap_or_else(|| found::free_name(contents, item)))
+    }
+
     fn loose_of(&self, files: &HashMap<PathBuf, Seen>) -> BTreeMap<PathBuf, BTreeSet<String>> {
         files.iter().filter(|(_, seen)| !seen.names.is_empty()).map(|(path, seen)| (path.clone(), seen.names.clone())).collect()
     }

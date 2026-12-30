@@ -344,6 +344,17 @@ fn stops_a_commit_with_a_key_in_it() {
     let staged = finish(app.command(&["leaks", "--staged"]).current_dir(&shop).output().unwrap());
     assert!(staged.0 == 1 && staged.1.contains("config.js:2  API_KEY of Main/"), "{}", staged.1);
 
+    // A repository can tell git not to show the lines of a file.
+    std::fs::write(shop.join(".gitattributes"), "*.lock -diff\n").unwrap();
+    std::fs::write(shop.join("some.lock"), format!("one\n{SECRET}\n")).unwrap();
+    std::fs::write(shop.join("wide.txt"), format!("\u{feff}{SECRET}").encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()).unwrap();
+    git(&["add", "."]);
+    let staged = finish(app.command(&["leaks", "--staged"]).current_dir(&shop).output().unwrap());
+    assert!(staged.1.contains("some.lock:2") && staged.1.contains("wide.txt:1"), "{}", staged.1);
+    git(&["rm", "-q", "--cached", "some.lock", "wide.txt"]);
+    std::fs::remove_file(shop.join("some.lock")).unwrap();
+    std::fs::remove_file(shop.join("wide.txt")).unwrap();
+
     let (code, text) = app.akv(&["hook", "on"]);
     if text.contains("needs git") {
         eprintln!("Git is too old for the rest of this test.");

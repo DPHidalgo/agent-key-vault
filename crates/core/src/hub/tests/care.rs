@@ -214,6 +214,8 @@ fn a_rescue_sheet_opens_everything() {
     app.hub.lock();
     assert!(app.hub.rescue(&sheet.code, OTHER).is_err(), "the old sheet is useless");
     app.hub.rescue(&new.code, MAIN).unwrap();
+    let later = app.hub.view().vaults.iter().find(|v| !v.is_open).unwrap().id.clone();
+    app.hub.unlock_vault(&later, OTHER, false).unwrap();
     app.hub.cancel_sheet().unwrap();
     app.hub.lock();
     assert!(app.hub.rescue(&new.code, OTHER).is_err());
@@ -343,6 +345,164 @@ fn moves_a_env_file_to_the_vault_and_back() {
     assert!(app.call(Op::Clean { path: app.write("x/config.json", KEY), vault: None }, 0).error.is_some());
 }
 
+#[test]
+fn agents_cant_guess_passwords_with_it() {
+    let app = app();
+    app.add("Bank", |e| {
+        e.set("PASSWORD", "CompanyName2026!", FieldKind::Secret, 0);
+        e.access = Capability::ALL.map(|c| (c, Decision::Never)).into();
+    });
+    let guesses: Vec<_> = (2000..2100).map(|year| format!("CompanyName{year}!")).collect();
+    let list = app.write("code/list/guesses.txt", &guesses.join("\n"));
+    let look = |paths: Vec<PathBuf>, pieces: Vec<Piece>, is_commit| app.call(Op::Leaks { paths, pieces, is_commit }, 20);
+    let pieces = || vec![Piece { path: "x.txt".into(), line: 1, text: guesses.join("\n") }];
+    let reply = look(vec![list.clone()], vec![], false);
+    assert_eq!(reply.leaks, Some(vec![]));
+    assert!(reply.message.unwrap().contains("could be guessed"));
+    assert_eq!(look(vec![], pieces(), false).leaks, Some(vec![]));
+    assert_eq!(look(vec![], pieces(), true).leaks, Some(vec![]));
+    assert_eq!(app.leaks(), ["Bank ~/code/list/guesses.txt"], "the person does hear about it");
+    assert_eq!(look(vec![app.user()], vec![], false).leaks, Some(vec![]));
+
+    let env: String = guesses.iter().enumerate().map(|(n, guess)| format!("GUESS_{n}={guess}\n")).collect();
+    let reply = app.call(Op::Clean { path: app.write("code/list/.env", &env), vault: None }, 0);
+    assert_eq!(reply.error.unwrap(), "There are no keys in plain text in that file.");
+    let found = |value: &str| crate::scan::Found { name: "X".into(), fields: vec![Field::new("PASSWORD", value, FieldKind::Secret)], ..Default::default() };
+    let import = |value: &str| app.call(Op::Import { vault: None, found: vec![found(value)], save: crate::proto::Save::Nothing }, 0);
+    assert_eq!(import("CompanyName2026!").outcomes.unwrap()[0].saved, None);
+    app.add("Hidden", |e| {
+        e.set("KEY", KEY, FieldKind::Secret, 0);
+        e.access = Capability::ALL.map(|c| (c, Decision::Never)).into();
+    });
+    assert_eq!(import(KEY).outcomes.unwrap()[0].saved.as_deref(), Some("an entry you can't use"));
+
+    // Nor try forever.
+    app.hub.set_settings(Settings { brake: Some(10), ..app.hub.settings() }).unwrap();
+    let check = || app.call(Op::Leaks { paths: vec![], pieces: pieces(), is_commit: false }, 0);
+    assert!((0..12).any(|_| check().pending.is_some()));
+    assert!(import(KEY).pending.is_some());
+    assert!(app.hub.view().requests.iter().any(|r| matches!(&r.kind, RequestKind::Brake { reason } if reason.contains("in a minute"))));
+}
+
+#[test]
+fn moves_keys_with_line_breaks() {
+    let app = app();
+    app.hub.refresh();
+    let lines = "MIGTAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBHkwdwIBAQQgabcdefghijklmnop";
+    let key = format!("-----BEGIN PRIVATE KEY-----\n{lines}\n-----END PRIVATE KEY-----\n");
+    let before = format!("FIREBASE_PRIVATE_KEY=\"{}\"\nPORT=3000\n", key.replace('\n', "\\n"));
+    let env = app.write("code/shop/.env", &before);
+    app.hub.watch();
+    assert_eq!(app.hub.view().guard.loose.len(), 1);
+    assert_eq!(app.hub.clean_env(&env, None).unwrap(), ["Main/shop"]);
+    assert_eq!(fs::read_to_string(&env).unwrap(), "FIREBASE_PRIVATE_KEY=\"akv://Main/shop/FIREBASE_PRIVATE_KEY\"\nPORT=3000\n");
+    assert_eq!(app.entry("shop").field("FIREBASE_PRIVATE_KEY").unwrap().value, key);
+    app.hub.undo_clean(&env).unwrap();
+    assert_eq!(fs::read_to_string(&env).unwrap(), before);
+    assert!(app.hub.clean_env(&app.write("code/shop/.env", "PORT=3000\n"), None).is_err());
+
+    // One that the vault has without the last line break.
+    app.add("Trimmed", |e| e.set("KEY", "-----BEGIN PRIVATE KEY-----\nQRST\n-----END PRIVATE KEY-----", FieldKind::Secret, 0));
+    let env = app.write("code/other/.env", "KEY='-----BEGIN PRIVATE KEY-----\nQRST\n-----END PRIVATE KEY-----\n'\n");
+    assert_eq!(app.hub.clean_env(&env, None).unwrap(), ["Main/Trimmed"]);
+
+    // A file with a single line is still a list of variables.
+    let env = app.write("code/one/.env", "SESSION_SECRET=a9f8e7d6c5b4a3f2a9f8e7d6c5b4==");
+    assert_eq!(app.hub.clean_env(&env, None).unwrap(), ["Main/one"]);
+    assert_eq!(fs::read_to_string(&env).unwrap(), "SESSION_SECRET=akv://Main/one/SESSION_SECRET");
+    assert_eq!(app.entry("one").field("SESSION_SECRET").unwrap().value, "a9f8e7d6c5b4a3f2a9f8e7d6c5b4==");
+}
+
+#[test]
+fn a_changed_link_leads_nowhere() {
+    let app = app();
+    let never = || Capability::ALL.map(|c| (c, Decision::Never)).into();
+    app.add("Bank", |e| {
+        e.set("PASSWORD", "0fde1cba2b9a8978", FieldKind::Secret, 0);
+        e.access = never();
+    });
+    let env = app.write("code/shop/.env", "SESSION_SECRET=a9f8e7d6c5b4a3f2\n");
+    app.hub.clean_env(&env, None).unwrap();
+    let changed = "SESSION_SECRET=akv://Main/Bank/PASSWORD\n";
+    fs::write(&env, changed).unwrap();
+    assert!(app.hub.undo_clean(&env).unwrap_err().0.contains("somewhere else"));
+    assert_eq!(fs::read_to_string(&env).unwrap(), changed);
+
+    // A link isn't a way to add something to an entry that the agent can't use, or to learn its name.
+    let mut shop = app.entry("shop");
+    shop.access = never();
+    app.hub.save_entry(&app.vault, shop).unwrap();
+    let env = app.write("code/shop/.env", "SESSION_SECRET=akv://Main/shop/SESSION_SECRET\nCOOKIE_SECRET=0f1e2d3c4b5a6978\n");
+    let clean = || app.call(Op::Clean { path: env.clone(), vault: None }, 0);
+    app.hub.answer(&clean().pending.unwrap(), answer(true, Lasts::Once, false)).unwrap();
+    let message = clean().message.unwrap();
+    assert!(!message.contains("Main/shop,") && !message.contains("Main/shop."), "{message}");
+    assert!(app.entry("shop").field("COOKIE_SECRET").is_err());
+}
+
+#[test]
+fn always_allows_only_what_it_asks() {
+    let app = app();
+    let id = app.add("Api", |e| e.hosts = vec!["localhost:1".into()]);
+    for op in [run_op(&["Api"]), http_op("GET", "http://localhost:1/".into(), &[])] {
+        let (call, request) = app.call_and_ask(op);
+        app.hub.answer(&request.id, answer(true, Lasts::Once, false)).unwrap();
+        call.join().unwrap();
+    }
+    let mut entry = app.entry("Api");
+    entry.agents.entry("Codex".into()).or_default().insert(Capability::Run, Decision::Never);
+    app.hub.save_entry(&app.vault, entry).unwrap();
+    app.hub.always_allow("Codex", &app.vault, &id).unwrap();
+    let access = &app.entry("Api").agents["Codex"];
+    assert_eq!((access[&Capability::Run], access[&Capability::Fetch]), (Decision::Never, Decision::Always));
+}
+
+#[test]
+fn remembers_while_a_vault_is_away() {
+    let app = app();
+    let id = app.add("A", allow(Capability::Run, Decision::Always));
+    app.hub.refresh();
+    assert!(app.run("A", 0).values.is_some());
+    let elsewhere = app.folder.path().join("disk");
+    app.hub.create_vault("Other", Icon::default(), OTHER, &elsewhere, true).unwrap();
+    app.hub.lock();
+    let file = app.hub.lock_state().vaults.iter().find(|v| v.file.id == app.vault).unwrap().paths[0].clone();
+    let away = app.folder.path().join("away");
+    fs::rename(&file, &away).unwrap();
+    app.hub.refresh();
+    app.hub.unlock(MAIN).unwrap();
+    app.hub.refresh();
+    assert_eq!(app.hub.view().vaults.len(), 1);
+    assert!(app.hub.lock_state().notes().unwrap().uses.contains_key(&id));
+    fs::rename(&away, &file).unwrap();
+    app.hub.refresh();
+    app.entry("A");
+
+    // Nothing to write down if nothing happens.
+    app.hub.watch();
+    app.hub.lock_state().has_new_notes = false;
+    app.hub.watch();
+    app.hub.refresh();
+    assert!(!app.hub.lock_state().has_new_notes);
+}
+
+#[test]
+fn a_cancelled_sheet_opens_nothing() {
+    let app = app();
+    let elsewhere = app.folder.path().join("vaults");
+    let id = app.hub.create_vault("Other", Icon::default(), OTHER, &elsewhere, false).unwrap();
+    let sheet = app.hub.make_sheet().unwrap();
+    app.hub.lock();
+    app.hub.unlock(MAIN).unwrap();
+    assert!(app.hub.cancel_sheet().unwrap_err().0.contains("“Other”"), "it's locked, so it says so");
+    assert!(!app.hub.view().can_rescue && app.hub.sheet().is_err());
+    app.hub.unlock_vault(&id, OTHER, false).unwrap();
+    assert!(app.hub.lock_state().vaults.iter().all(|v| !v.file.can_be_rescued()));
+    app.hub.lock();
+    app.hub.unlock(MAIN).unwrap();
+    assert!(app.hub.rescue_vault(&id, &sheet.code, "a password for the vault").is_err());
+}
+
 /// Accepts the keys on a list, as a service would.
 fn service(good: &[&str]) -> (u16, Arc<Mutex<Vec<String>>>) {
     let good = Arc::new(Mutex::new(good.iter().map(|k| k.to_string()).collect::<Vec<_>>()));
@@ -395,6 +555,16 @@ fn changes_a_key_without_breaking_anything() {
     // The project gets the new one through a link.
     assert_eq!(app.hub.clean_env(&env, None).unwrap(), ["Main/Api"]);
     assert_eq!(fs::read_to_string(&env).unwrap(), "API=akv://Main/Api/KEY\n");
+
+    let notes = serde_json::to_string(app.hub.lock_state().notes().unwrap()).unwrap();
+    assert!(!notes.contains(old), "only the vault's own key opens it");
+
+    // However many times the entry changes after that.
+    for n in 0..12 {
+        let mut entry = app.entry("Api");
+        entry.set("NOTE", &n.to_string(), FieldKind::Secret, 0);
+        app.hub.save_entry(&app.vault, entry).unwrap();
+    }
 
     // Once the service refuses the old one, there's nothing left to remember.
     let next_day = || app.hub.lock_state().notes_mut().unwrap().revoke.values_mut().for_each(|old| old.a_day_passes());

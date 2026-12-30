@@ -6,6 +6,10 @@ use crate::{proto::Outcome, scan::Found};
 impl Hub {
     /// Asks each one's own service whether it still works. Nobody else gets the values.
     pub fn check_found(&self, found: &[Found]) -> Vec<Outcome> {
+        self.check_found_for("", found)
+    }
+
+    pub(super) fn check_found_for(&self, agent: &str, found: &[Found]) -> Vec<Outcome> {
         const TOGETHER: usize = 16;
         let mut verdicts = Vec::new();
         for some in found.chunks(TOGETHER) {
@@ -18,7 +22,7 @@ impl Hub {
         let outcome = |(item, verdict): (&Found, Option<(Verdict, String)>)| {
             let (verdict, detail) = verdict.unwrap_or((Verdict::Unsure, "There's no way to check it yet".into()));
             let fields = item.fields.iter().map(|f| f.name.clone()).collect();
-            Outcome { name: item.name.clone(), verdict, detail, fields, sources: item.sources.clone(), saved: state.already_has(item) }
+            Outcome { name: item.name.clone(), verdict, detail, fields, sources: item.sources.clone(), saved: state.already_has(item, agent) }
         };
         found.iter().zip(verdicts).map(outcome).collect()
     }
@@ -44,13 +48,17 @@ impl Hub {
 }
 
 impl State {
-    /// Where it is, if an entry has all its secrets.
-    fn already_has(&self, item: &Found) -> Option<String> {
+    /// Where it is, if an entry has all its secrets. An agent doesn't hear the name of one it can't use, nor that it has
+    /// guessed a password.
+    fn already_has(&self, item: &Found, agent: &str) -> Option<String> {
         let secrets: Vec<_> = item.fields.iter().filter(|f| f.kind == FieldKind::Secret).collect();
         let has = |e: &&Entry| !secrets.is_empty() && secrets.iter().all(|s| e.fields.iter().any(|f| f.value == s.value));
         self.vaults.iter().filter_map(|v| v.open.as_ref()).find_map(|open| {
             let entry = open.contents.entries.iter().find(has)?;
-            Some(format!("{}/{}", open.contents.name, entry.name))
+            if agent.is_empty() || self.is_visible(&open.contents, entry, agent) {
+                return Some(format!("{}/{}", open.contents.name, entry.name));
+            }
+            secrets.iter().all(|s| !leaks::can_be_guessed(&s.value)).then(|| "an entry you can't use".into())
         })
     }
 }
@@ -69,7 +77,7 @@ pub(super) fn entry_for(contents: &Contents, item: &Found) -> Entry {
 }
 
 /// `Stripe`, `Stripe (shop)` or `Stripe 2`.
-fn free_name(contents: &Contents, item: &Found) -> String {
+pub(super) fn free_name(contents: &Contents, item: &Found) -> String {
     let base = item.name.trim().replace('/', " ");
     let place = item.sources.first().map(|s| s.rsplit('/').nth(1).unwrap_or(s).to_string()).unwrap_or_default();
     let is_free = |name: &String| !contents.entries.iter().any(|e| e.name.eq_ignore_ascii_case(name));

@@ -65,7 +65,7 @@ pub struct Leak {
 }
 
 impl Leak {
-    fn is_of(&self, secret: &Secret) -> bool {
+    pub fn is_of(&self, secret: &Secret) -> bool {
         self.entry == secret.entry && self.field == secret.field && self.is_old == secret.is_old
     }
 }
@@ -74,12 +74,14 @@ pub struct Hit {
     pub secret: usize,
     pub start: u64,
     pub end: u64,
+    /// Only one of its lines.
+    is_part: bool,
 }
 
 pub struct Finder {
     automaton: AhoCorasick,
-    /// Which secret each pattern belongs to.
-    owners: Vec<usize>,
+    /// Which secret each pattern belongs to, and whether it's only one of its lines.
+    owners: Vec<(usize, bool)>,
     longest: usize,
     pub secrets: Vec<Secret>,
 }
@@ -90,11 +92,13 @@ impl Finder {
         let mut patterns: Vec<Zeroizing<String>> = Vec::new();
         let mut owners = Vec::new();
         for (index, secret) in secrets.iter().enumerate().filter(|(_, s)| is_distinctive(&s.value)) {
-            let one_line = distinctive_line(&secret.value);
-            for form in forms(&secret.value).into_iter().chain(one_line).map(Zeroizing::new) {
+            let whole = forms(&secret.value).into_iter().map(|form| (form, false));
+            let lines = distinctive_lines(&secret.value).into_iter().map(|line| (line.to_string(), true));
+            for (form, is_part) in whole.chain(lines) {
+                let form = Zeroizing::new(form);
                 if form.len() >= SHORTEST && !patterns.contains(&form) {
                     patterns.push(form);
-                    owners.push(index);
+                    owners.push((index, is_part));
                 }
             }
         }
@@ -106,8 +110,14 @@ impl Finder {
         Some(Finder { automaton, owners, longest, secrets })
     }
 
+    /// `start` is where the text begins in its file.
+    fn hit(&self, found: aho_corasick::Match, start: u64) -> Hit {
+        let (secret, is_part) = self.owners[found.pattern().as_usize()];
+        Hit { secret, start: start + found.start() as u64, end: start + found.end() as u64, is_part }
+    }
+
     pub fn in_text(&self, text: &[u8]) -> Vec<Hit> {
-        self.automaton.find_iter(text).map(|m| Hit { secret: self.owners[m.pattern().as_usize()], start: m.start() as u64, end: m.end() as u64 }).collect()
+        self.automaton.find_iter(text).map(|m| self.hit(m, 0)).collect()
     }
 
     /// `goes_on` is asked between pieces, because some files are huge.
@@ -129,7 +139,7 @@ impl Finder {
             let settled = if is_last { filled } else { filled - self.longest + 1 };
             let mut next = settled;
             for hit in self.automaton.find_iter(&buffer[..filled]).take_while(|m| m.start() < settled) {
-                hits.push(Hit { secret: self.owners[hit.pattern().as_usize()], start: start + hit.start() as u64, end: start + hit.end() as u64 });
+                hits.push(self.hit(hit, start));
                 next = next.max(hit.end());
             }
             if is_last || !goes_on((filled - kept) as u64) {
@@ -151,9 +161,13 @@ impl Finder {
     }
 
     /// What `hits` in one place come to, one for each value.
-    fn summed(&self, hits: &[Hit], path: &Path, place: Place, agent: &str) -> Vec<Leak> {
+    pub fn summed(&self, hits: &[Hit], path: &Path, place: Place, agent: &str) -> Vec<Leak> {
         let mut leaks: Vec<Leak> = Vec::new();
-        for hit in hits {
+        for (n, hit) in hits.iter().enumerate() {
+            // The lines of one copy are one after the other, with little between them.
+            if n > 0 && hit.is_part && hits[n - 1].is_part && hits[n - 1].secret == hit.secret && hit.start - hits[n - 1].end < 200 {
+                continue;
+            }
             let secret = &self.secrets[hit.secret];
             match leaks.iter_mut().find(|l| l.is_of(secret)) {
                 Some(known) => known.count += 1,
@@ -182,11 +196,37 @@ fn is_distinctive(value: &str) -> bool {
     value.len() >= SHORTEST && kinds >= 5 && !is_a_word
 }
 
-/// A key with several lines is often pasted with other line breaks or spaces before them, so one of them is enough.
-fn distinctive_line(value: &str) -> Option<String> {
-    let lines = value.trim().lines().map(str::trim).filter(|l| !l.starts_with("-----") && l.len() >= 32);
-    let longest = lines.max_by_key(|l| l.len())?;
-    (value.trim() != longest).then(|| longest.into())
+/// Whether trying many values could come across this one. An agent mustn't hear that one of those is in a file, because
+/// it could have written the file itself, with a guess on each line.
+pub fn can_be_guessed(value: &str) -> bool {
+    let value = value.trim();
+    if let Some(password) = url::Url::parse(value).ok().as_ref().and_then(|link| link.password()) {
+        return can_be_guessed(password);
+    }
+    let kind = |c: char| (c.is_ascii_digit(), c.is_lowercase(), c.is_uppercase());
+    let changes = value.chars().zip(value.chars().skip(1)).filter(|(a, b)| kind(*a) != kind(*b)).count();
+    // Random text goes back and forth between letters and digits. What people make up doesn't.
+    !value.starts_with("-----BEGIN") && (value.contains(char::is_whitespace) || value.len() + changes < 22)
+}
+
+/// A key with several lines is often pasted with other line breaks, or with something before each line. So each line
+/// counts, except the ones that other keys can have too.
+fn distinctive_lines(value: &str) -> Vec<&str> {
+    const HEADER_OF_SSH: &str = "b3BlbnNzaC1rZXkt";
+    let (mut lines, mut is_public) = (Vec::new(), false);
+    for line in value.trim().lines().map(str::trim) {
+        if line.starts_with("-----") {
+            is_public = line.contains("CERTIFICATE") || line.contains("PUBLIC");
+        } else if !is_public && line.len() >= 32 && line != value.trim() && !line.starts_with(HEADER_OF_SSH) {
+            lines.push(line);
+        }
+    }
+    let is_code = |line: &str| line.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b));
+    if lines.iter().any(|line| is_code(line)) {
+        lines.retain(|line| is_code(line));
+        return lines;
+    }
+    lines.into_iter().max_by_key(|line| line.len()).into_iter().collect()
 }
 
 fn is_compressed(path: &Path) -> bool {
@@ -221,6 +261,8 @@ pub struct Looked {
     pub leaks: Vec<Leak>,
     /// Folders and files left out, in words.
     pub skipped: Vec<String>,
+    /// Files that are there but weren't read.
+    pub unread: Vec<PathBuf>,
 }
 
 pub struct Search<'a> {
@@ -242,7 +284,8 @@ impl Search<'_> {
         let mut skipped = Vec::new();
         let candidates = self.candidates(&mut skipped);
         let next = AtomicUsize::new(0);
-        let (leaks, large) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
+        let (leaks, large, unread) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()), Mutex::new(Vec::new()));
+        let leave = |path: &Path| unread.lock().unwrap_or_else(|p| p.into_inner()).push(path.to_path_buf());
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
         let threads = if self.gently { 1 } else { (cores / 2).clamp(1, 6) };
         let work = || {
@@ -255,7 +298,11 @@ impl Search<'_> {
                 }
                 progress.files.fetch_add(1, Ordering::Relaxed);
                 let Ok(info) = fs::metadata(path) else { continue };
-                if self.is_old(&info) || is_only_in_the_cloud(&info) {
+                if self.is_old(&info) {
+                    continue;
+                }
+                if is_only_in_the_cloud(&info) {
+                    leave(path);
                     continue;
                 }
                 let is_too_big = match place {
@@ -267,13 +314,17 @@ impl Search<'_> {
                     if *place == Place::Conversation {
                         large.lock().unwrap_or_else(|p| p.into_inner()).push(scan::short(path, self.home));
                     }
+                    leave(path);
                     continue;
                 }
                 let goes_on = |bytes: u64| {
                     progress.bytes.fetch_add(bytes, Ordering::Relaxed);
                     !progress.stop.load(Ordering::Relaxed)
                 };
-                let Ok(hits) = finder.in_file(path, &goes_on) else { continue };
+                let Ok(hits) = finder.in_file(path, &goes_on) else {
+                    leave(path);
+                    continue;
+                };
                 if hits.is_empty() {
                     continue;
                 }
@@ -292,12 +343,12 @@ impl Search<'_> {
         let mut leaks = leaks.into_inner().unwrap_or_else(|p| p.into_inner());
         leaks.sort_by(|a: &Leak, b| (&a.place, &a.path, &a.field).cmp(&(&b.place, &b.path, &b.field)));
         skipped.extend(large.into_inner().unwrap_or_else(|p| p.into_inner()));
-        Looked { leaks, skipped }
+        Looked { leaks, skipped, unread: unread.into_inner().unwrap_or_else(|p| p.into_inner()) }
     }
 
     fn is_old(&self, info: &fs::Metadata) -> bool {
         let changed = info.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(u64::MAX, |d| d.as_millis() as u64);
-        changed < self.since
+        changed.max(arrived(info)) < self.since
     }
 
     fn candidates(&self, skipped: &mut Vec<String>) -> Vec<Candidate> {
@@ -313,17 +364,14 @@ impl Search<'_> {
                 (Place::History, String::new())
             } else if scan::is_env_file(&path) {
                 (Place::Env, String::new())
-            } else if let Some((_, agent)) = agents.iter().find(|(folder, _)| path.starts_with(folder)) {
-                // The settings next to the conversations aren't one.
-                let is_settings =
-                    ["json", "toml"].iter().any(|e| path.extension().is_some_and(|x| x == *e)) && agents.iter().any(|(f, _)| path.parent() == Some(f));
-                if is_settings { (Place::File, String::new()) } else { (Place::Conversation, agent.to_string()) }
+            } else if let Some(agent) = agents.iter().find(|a| a.has_said(&path)) {
+                (Place::Conversation, agent.name.to_string())
             } else {
                 (Place::File, String::new())
             };
             found.push(Candidate { path, place, agent });
         };
-        let is_talk = |folder: &Path| agents.iter().any(|(talk, _)| talk == folder);
+        let is_talk = |folder: &Path| agents.iter().any(|a| a.folder == folder);
         if self.paths.is_empty() {
             for file in scan::direct_files(self.home).filter(|p| !is_media(p)) {
                 add(file, &mut found);
@@ -336,8 +384,8 @@ impl Search<'_> {
                     walk(&folder, &is_talk, &mut |path| add(path, &mut found));
                 }
             }
-            for (folder, _) in agents.iter().filter(|_| self.conversations) {
-                walk(folder, &|_| false, &mut |path| add(path, &mut found));
+            for agent in agents.iter().filter(|_| self.conversations) {
+                walk(&agent.folder, &|_| false, &mut |path| add(path, &mut found));
             }
             for path in HISTORIES.iter().map(|p| self.home.join(p)).filter(|p| p.is_file()) {
                 add(path, &mut found);
@@ -356,16 +404,37 @@ impl Search<'_> {
     }
 }
 
-/// Where agents and editors keep what was said, and what to call them.
-fn agents(home: &Path) -> Vec<(PathBuf, &'static str)> {
+/// An agent, or an editor that has one.
+struct Agent {
+    name: &'static str,
+    folder: PathBuf,
+    /// Where it keeps what was said. `*` is any folder. Next to it there are settings, scripts and plugins, which stop
+    /// working if something in them is crossed out.
+    talks: &'static [&'static str],
+}
+
+impl Agent {
+    fn has_said(&self, path: &Path) -> bool {
+        let Ok(inner) = path.strip_prefix(&self.folder) else { return false };
+        let parts: Vec<_> = inner.iter().map(|part| part.to_string_lossy()).collect();
+        let is_in = |talk: &&str| {
+            let folders: Vec<_> = talk.split('/').collect();
+            parts.len() > folders.len() && folders.iter().zip(&parts).all(|(folder, part)| ["*", &**part].contains(folder))
+        };
+        self.talks.iter().any(is_in) || is_database(path) || path.extension().is_some_and(|e| e == "jsonl")
+    }
+}
+
+fn agents(home: &Path) -> Vec<Agent> {
+    const EDITOR: &[&str] = &["workspaceStorage/*/chatSessions", "globalStorage/emptyWindowChatSessions", "globalStorage/*/tasks"];
     let mut found = vec![
-        (home.join(".claude"), "Claude Code"),
-        (home.join(".codex"), "Codex"),
-        (home.join(".cursor"), "Cursor"),
-        (home.join(".gemini"), "Gemini"),
-        (home.join(".copilot"), "Copilot"),
-        (home.join(".t3/userdata"), "T3 Code"),
-        (home.join(".local/share/opencode"), "OpenCode"),
+        ("Claude Code", home.join(".claude"), &["projects", "sessions", "transcripts", "paste-cache", "todos", "debug"][..]),
+        ("Codex", home.join(".codex"), &["sessions", "archived_sessions", "log"]),
+        ("Cursor", home.join(".cursor"), &["projects/*/agent-transcripts", "projects/*/terminals", "projects/*/agent-tools", "chats"]),
+        ("Gemini", home.join(".gemini"), &["tmp"]),
+        ("Copilot", home.join(".copilot"), &["session-state", "history-session-state", "logs"]),
+        ("T3 Code", home.join(".t3/userdata"), &["logs"]),
+        ("OpenCode", home.join(".local/share/opencode"), &["storage", "log", "tool-output"]),
     ];
     let settings = if cfg!(target_os = "macos") {
         home.join("Library/Application Support")
@@ -374,18 +443,15 @@ fn agents(home: &Path) -> Vec<(PathBuf, &'static str)> {
     } else {
         home.join(".config")
     };
-    for (folder, agent) in [
-        ("Claude/claude-code-sessions", "Claude"),
-        ("Claude/local-agent-mode-sessions", "Claude"),
-        ("Cursor/User", "Cursor"),
-        ("Code/User", "VS Code"),
-        ("Windsurf/User", "Windsurf"),
-        ("Zed", "Zed"),
-    ] {
-        found.push((settings.join(folder), agent));
-    }
-    found.retain(|(folder, _)| folder.is_dir());
-    found
+    found.extend([
+        ("Claude", settings.join("Claude/claude-code-sessions"), &["*"][..]),
+        ("Claude", settings.join("Claude/local-agent-mode-sessions"), &[]),
+        ("Cursor", settings.join("Cursor/User"), EDITOR),
+        ("VS Code", settings.join("Code/User"), EDITOR),
+        ("Windsurf", settings.join("Windsurf/User"), EDITOR),
+        ("Zed", settings.join("Zed"), &["conversations", "threads"]),
+    ]);
+    found.into_iter().map(|(name, folder, talks)| Agent { name, folder, talks }).filter(|a| a.folder.is_dir()).collect()
 }
 
 /// The ones in folders that are otherwise left out.
@@ -428,7 +494,7 @@ fn is_ignored(name: &str) -> bool {
     scan::IGNORED.contains(&name) || ALSO.contains(&name) || name.ends_with(".app") || name.ends_with(".xcarchive")
 }
 
-fn is_media(path: &Path) -> bool {
+pub fn is_media(path: &Path) -> bool {
     const MEDIA: &[&str] = &[
         "png",
         "jpg",
@@ -540,21 +606,13 @@ fn number_lines(leaks: &mut [Leak], finder: &Finder, hits: &[Hit], path: &Path) 
 
 /// Writes asterisks over every copy, so the file keeps its size and whatever uses it doesn't notice. Returns how many.
 pub fn cross_out(path: &Path, finder: &Finder) -> std::io::Result<usize> {
-    let hits = finder.in_file(path, &|_| true)?;
+    let mut file = fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let changed = file.metadata()?.modified();
+    let hits = finder.in_reader(&file, &|_| true)?;
     if hits.is_empty() {
         return Ok(0);
     }
-    let mut file = fs::OpenOptions::new().read(true).write(true).open(path)?;
-    let changed = file.metadata()?.modified();
-    for hit in &hits {
-        file.seek(SeekFrom::Start(hit.start))?;
-        // A key can have several lines, and they stay as many.
-        let mut old = Zeroizing::new(vec![0; (hit.end - hit.start) as usize]);
-        file.read_exact(&mut old)?;
-        old.iter_mut().filter(|b| !b"\r\n".contains(b)).for_each(|b| *b = b'*');
-        file.seek(SeekFrom::Start(hit.start))?;
-        file.write_all(&old)?;
-    }
+    write_over(&mut file, &hits, finder)?;
     file.sync_all()?;
     // Agents sort their conversations by date, and this isn't something that was said.
     if let Ok(changed) = changed {
@@ -563,14 +621,48 @@ pub fn cross_out(path: &Path, finder: &Finder) -> std::io::Result<usize> {
     Ok(hits.len())
 }
 
-/// Reading a file that iCloud has evicted would download it.
+fn write_over(file: &mut File, hits: &[Hit], finder: &Finder) -> std::io::Result<()> {
+    for hit in hits {
+        file.seek(SeekFrom::Start(hit.start))?;
+        let mut old = Zeroizing::new(vec![0; (hit.end - hit.start) as usize]);
+        file.read_exact(&mut old)?;
+        // An agent may be writing in it right now, and what's there could be something else.
+        if !matches!(finder.in_text(&old)[..], [Hit { start: 0, end, .. }] if end == old.len() as u64) {
+            return Err(std::io::Error::other("it has just changed. Try again"));
+        }
+        // A key can have several lines, and they stay as many.
+        old.iter_mut().filter(|b| !b"\r\n".contains(b)).for_each(|b| *b = b'*');
+        file.seek(SeekFrom::Start(hit.start))?;
+        file.write_all(&old)?;
+    }
+    Ok(())
+}
+
+/// When a file got here, in milliseconds since 1970. One that was unzipped or copied keeps the date it had before.
+fn arrived(info: &fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    let time = std::os::unix::fs::MetadataExt::ctime(info).max(0) as u64 * 1000 + 999;
+    #[cfg(not(unix))]
+    let time = info.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
+    time
+}
+
+/// Reading a file that iCloud or OneDrive has evicted would download it.
 #[cfg(target_os = "macos")]
-fn is_only_in_the_cloud(info: &fs::Metadata) -> bool {
+pub fn is_only_in_the_cloud(info: &fs::Metadata) -> bool {
     std::os::macos::fs::MetadataExt::st_flags(info) & 0x4000_0000 != 0
 }
 
-#[cfg(not(target_os = "macos"))]
-fn is_only_in_the_cloud(_: &fs::Metadata) -> bool {
+#[cfg(windows)]
+pub fn is_only_in_the_cloud(info: &fs::Metadata) -> bool {
+    const OFFLINE: u32 = 0x1000;
+    const RECALL_ON_OPEN: u32 = 0x4_0000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+    std::os::windows::fs::MetadataExt::file_attributes(info) & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+pub fn is_only_in_the_cloud(_: &fs::Metadata) -> bool {
     false
 }
 
@@ -614,6 +706,106 @@ mod tests {
         assert_eq!(found(pem), [3], "once, not once for each of its lines");
         assert_eq!(found(&serde_json::json!({ "key": pem }).to_string()), [3]);
         assert_eq!(found(&pem.replace('\n', "\r\n    ")), [3]);
+    }
+
+    #[test]
+    fn each_line_of_a_key_counts() {
+        let line = |c: char| format!("{c}bcdefghijklmnopqrstuvwxyz0123456789{c}");
+        let header = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW";
+        let key = format!(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n{header}\n{}\n{}\nshort==\n-----END OPENSSH PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            line('A'),
+            line('B'),
+            line('C')
+        );
+        let finder = finder(&[&key]);
+        let count = |text: &str| finder.summed(&finder.in_text(text.as_bytes()), Path::new("x"), Place::File, "").first().map_or(0, |l| l.count);
+        let numbered: String = key.lines().enumerate().map(|(n, line)| format!("{n:>6}\t{line}\n")).collect();
+        assert_eq!((finder.in_text(numbered.as_bytes()).len(), count(&numbered)), (2, 1), "both lines are crossed out, but it's one copy");
+        assert_eq!(count(&key), 1);
+        assert_eq!([count(header), count(&line('C')), count(&line('B'))], [0, 0, 1], "what other keys have too doesn't count");
+    }
+
+    #[test]
+    fn knows_what_can_be_guessed() {
+        for value in ["hunter2hunter", "CompanyName2026!", "correct horse battery staple 1", "postgres://app:s3cretpw@db.example.com:5432/shop"] {
+            assert!(can_be_guessed(value), "{value}");
+        }
+        let link = "postgres://app:kX9vQ2mZ7pLr4TnB@db.example.com/shop";
+        for value in ["sk-0123456789abcdef", "a9f8e7d6c5b4a3f2", "kX9vQ2mZ7pLr4TnB", "-----BEGIN PRIVATE KEY-----\nx", link] {
+            assert!(!can_be_guessed(value), "{value}");
+        }
+    }
+
+    #[test]
+    fn never_writes_over_anything_else() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("one.jsonl");
+        let key = "sk-0123456789abcdef";
+        let finder = finder(&[key]);
+        fs::write(&path, format!("12345 {key} end")).unwrap();
+        let hits = finder.in_file(&path, &|_| true).unwrap();
+        let now = format!("another text, and then {key}");
+        fs::write(&path, &now).unwrap();
+        let mut file = fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        assert!(write_over(&mut file, &hits, &finder).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), now);
+    }
+
+    #[test]
+    fn tells_conversations_from_settings() {
+        let folder = tempfile::tempdir().unwrap();
+        let home = folder.path();
+        let settings = home.join(if cfg!(target_os = "macos") {
+            "Library/Application Support"
+        } else if cfg!(windows) {
+            "AppData/Roaming"
+        } else {
+            ".config"
+        });
+        let key = "sk-0123456789abcdef";
+        let write = |path: PathBuf| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, key).unwrap();
+            path
+        };
+        let talks = [
+            home.join(".claude/projects/shop/one.jsonl"),
+            home.join(".claude/projects/shop/one/tool-results/two.txt"),
+            home.join(".claude/history.jsonl"),
+            home.join(".codex/sessions/2026/12/30/one.jsonl"),
+            home.join(".codex/logs_2.sqlite"),
+            settings.join("Code/User/globalStorage/some.agent/tasks/1/api_conversation_history.json"),
+            settings.join("Code/User/workspaceStorage/1a2b/chatSessions/one.json"),
+        ]
+        .map(write);
+        // Crossing something out in these would break them.
+        let working = [
+            home.join(".claude/settings.json"),
+            home.join(".claude/hooks/notify.sh"),
+            home.join(".claude/plugins/some/projects/.mcp.json"),
+            home.join(".codex/config.toml"),
+            settings.join("Code/User/globalStorage/some.agent/settings/cline_mcp_settings.json"),
+            settings.join("Code/User/settings.json"),
+        ]
+        .map(write);
+        let search = Search { paths: &[], home, since: 0, conversations: true, gently: false, ours: &[] };
+        let looked = search.run(&finder(&[key]), &Progress::default());
+        let of = |place: Place| looked.leaks.iter().filter(|l| l.place == place).map(|l| l.path.clone()).collect::<BTreeSet<_>>();
+        assert_eq!(of(Place::Conversation), talks.into());
+        assert_eq!(of(Place::File), working.into());
+    }
+
+    #[test]
+    fn says_what_it_didnt_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let home = folder.path();
+        let large = home.join(".codex/logs_2.sqlite");
+        fs::create_dir_all(large.parent().unwrap()).unwrap();
+        File::create(&large).unwrap().set_len(LARGEST_DATABASE + 1).unwrap();
+        let search = Search { paths: &[], home, since: 0, conversations: true, gently: true, ours: &[] };
+        let looked = search.run(&finder(&["sk-0123456789abcdef"]), &Progress::default());
+        assert_eq!((looked.unread, looked.skipped), (vec![large], vec!["~/.codex/logs_2.sqlite".to_string()]));
     }
 
     #[test]
@@ -672,6 +864,11 @@ mod tests {
         }
         assert_eq!(search(&[], 0, false).0.len(), expected.len() - 1);
         assert!(search(&[], crate::now() + 60_000, true).0.is_empty(), "nothing has changed since");
+        // What was copied or unzipped keeps its old date, but it has just got here.
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let script = File::options().write(true).open(home.join("code/shop/deploy.sh")).unwrap();
+        script.set_modified(std::time::SystemTime::now() - 300 * day).unwrap();
+        assert_eq!(search(&[], crate::now() - day.as_millis() as u64, true).0.len(), expected.len());
         assert_eq!(search(&[home.join("Downloads")], 0, true).0, ["File ~/Downloads/notes.txt:1 x1"]);
 
         let talk = home.join(".claude/projects/shop/one.jsonl");

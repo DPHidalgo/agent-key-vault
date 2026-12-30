@@ -53,12 +53,15 @@ pub fn replace(text: &str, mut new: impl FnMut(&str, &str) -> Option<String>) ->
     for Assignment { name, value, span, quote } in assignments(text) {
         let Some(new) = new(&name, &value) else { continue };
         let is_plain = new.chars().all(|c| !c.is_whitespace() && !"\"'#\\".contains(c));
-        // Single quotes can't have one inside, so they become double ones.
+        let fits_in_single = !new.contains(['\'', '\n', '\r']);
+        let whole = if quote.is_some() { span.start - 1..span.end + 1 } else { span.clone() };
+        // Not every program reads a backslash inside double quotes the same way, so they're the last resort.
         let (span, new) = match quote {
-            Some('\'') if new.contains('\'') => (span.start - 1..span.end + 1, format!("\"{}\"", escaped(&new))),
-            Some('"') => (span, escaped(&new)),
-            None if !is_plain => (span, format!("\"{}\"", escaped(&new))),
-            _ => (span, new),
+            None if is_plain => (span, new),
+            Some('\'') if fits_in_single => (span, new),
+            Some('"') if !new.contains(['"', '\\', '\n']) => (span, new),
+            _ if fits_in_single => (whole, format!("'{new}'")),
+            _ => (whole, format!("\"{}\"", escaped(&new))),
         };
         output += &text[copied..span.start];
         output += &new;
@@ -149,7 +152,8 @@ mod tests {
         let before = parse(TEXT);
         let back = replace(&linked, |name, value| value.starts_with("akv://").then(|| before.iter().find(|(n, _)| n == name).unwrap().1.clone()));
         assert_eq!(back, TEXT);
-        assert_eq!(replace("K=akv://a/b\r\nL=1\r\n", |n, _| (n == "K").then(|| "a #b".into())), "K=\"a #b\"\r\nL=1\r\n");
+        assert_eq!(replace("K=akv://a/b\r\nL=1\r\n", |n, _| (n == "K").then(|| "a #b".into())), "K='a #b'\r\nL=1\r\n");
+        assert_eq!(replace("K=\"akv://a/b\"", |_, _| Some(r#"ab\new"9f"#.into())), r#"K='ab\new"9f'"#, "without anything to unescape");
         assert_eq!(parse(&replace("K='x'", |_, _| Some("it's \"\\\"\nso".into()))), [("K".into(), "it's \"\\\"\nso".into())]);
     }
 

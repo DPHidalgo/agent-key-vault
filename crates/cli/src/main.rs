@@ -394,7 +394,10 @@ fn leaks(mut arguments: Arguments, wait: u64) -> Result<u8> {
 /// What git runs before a commit. Whatever goes wrong, the only thing that stops one is a key.
 fn check_commit() -> u8 {
     const LONGEST: Duration = Duration::from_secs(10);
-    let Ok((pieces, _)) = git::staged() else { return 0 };
+    let Ok((pieces, is_cut)) = git::staged() else { return 0 };
+    if is_cut {
+        eprintln!("There's too much in this commit, so Agent Key Vault only looked for keys in part of it.");
+    }
     if pieces.is_empty() {
         return 0;
     }

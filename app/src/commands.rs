@@ -74,7 +74,7 @@ commands! {
     clear_activity() { hub => hub.clear_activity() }
     answer(request: String, answer: Answer) { hub => hub.answer(&request, answer) }
     fill(request: String, vault: String, entry: Entry, message: String) { hub => hub.fill(&request, &vault, entry, &message) }
-    look_for_leaks() { hub => hub.look_for_leaks(false) }
+    look_for_leaks() { hub => hub.look_for_leaks(false).map(|_| ()) }
     look_in_folder(folder: PathBuf) { hub => hub.look_in_folder(&folder) }
     stop_looking() { hub => { hub.stop_looking(); Ok(()) } }
     ignore_leak(entry: String, path: PathBuf) { hub => hub.ignore_leak(&entry, &path) }

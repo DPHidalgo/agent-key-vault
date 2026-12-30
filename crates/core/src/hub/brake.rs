@@ -31,9 +31,11 @@ pub struct Stopped {
 
 impl State {
     /// Counts one more use, and says what's wrong if there have been too many. `by_hand` is one the person just approved.
-    pub(super) fn too_much(&mut self, agent: &str, entry: &Entry, digest: &str, by_hand: bool) -> Option<String> {
+    /// Without an entry, it's something that needs no permission.
+    pub(super) fn too_much(&mut self, agent: &str, entry: Option<&Entry>, digest: &str, by_hand: bool) -> Option<String> {
         let most = self.settings().brake? as usize;
-        let is_new = !by_hand && !self.notes()?.uses.get(&entry.id).is_some_and(|agents| agents.contains_key(agent));
+        let has_used = |entry: &Entry| self.notes().is_some_and(|n| n.uses.get(&entry.id).is_some_and(|agents| agents.contains_key(agent)));
+        let new = entry.filter(|e| !by_hand && !has_used(e));
         let time = now();
         let pace = self.paces.entry(agent.into()).or_default();
         if pace.trusted_until > time {
@@ -46,13 +48,13 @@ impl State {
             pace.new.pop_front();
         }
         pace.uses.push_back((time, digest.into()));
-        if is_new && !pace.new.iter().any(|(_, id, _)| *id == entry.id) {
+        if let Some(entry) = new.filter(|e| !pace.new.iter().any(|(_, id, _)| *id == e.id)) {
             pace.new.push_back((time, entry.id.clone(), entry.name.clone()));
         }
         if pace.uses.len() > most {
             let same = pace.uses.iter().filter(|(_, d)| d == digest).count();
             return Some(if same * 5 >= most * 4 {
-                format!("It repeated the same request with {} {same} times in a minute.", entry.name)
+                format!("It repeated the same request{} {same} times in a minute.", entry.map(|e| format!(" with {}", e.name)).unwrap_or_default())
             } else {
                 format!("It used the vault {} times in a minute.", pace.uses.len())
             });
