@@ -1,6 +1,9 @@
 //! Changing a key without breaking anything: the new one is checked before it replaces the old one, the projects that
 //! still have the old one are found, and the person is reminded to revoke it.
 
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+use zeroize::Zeroizing;
+
 use super::*;
 use crate::{
     dotenv,
@@ -10,14 +13,13 @@ use crate::{
 
 const DAY: u64 = 24 * 60 * MINUTE;
 
-/// Replaced values that the service may still accept. The values themselves stay in the vault, with the entry's earlier
-/// versions.
+/// Replaced values that the service may still accept. The vault forgets an entry's earlier versions after a while, so
+/// they're also here, encrypted with the vault's own key.
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
 pub(super) struct Old {
     pub since: u64,
-    /// Which of the earlier versions, by what they had.
-    versions: BTreeSet<String>,
+    versions: Vec<String>,
     checked: u64,
 }
 
@@ -67,13 +69,27 @@ fn check(entry: &Entry) -> Tested {
     Tested { time: now(), verdict, detail }
 }
 
+fn seal(key: &Key, entry: &str, fields: &[Field]) -> String {
+    let plain = Zeroizing::new(serde_json::to_vec(fields).expect("plain data"));
+    BASE64.encode(key.seal(&plain, &format!("old:{entry}")))
+}
+
+fn unseal(key: &Key, entry: &str, sealed: &str) -> Option<Vec<Field>> {
+    serde_json::from_slice(&key.open(&BASE64.decode(sealed).ok()?, &format!("old:{entry}"))?).ok()
+}
+
 impl State {
+    /// What an entry had each time its key was replaced, if that key should still be revoked. With the text it's kept as.
+    fn old_versions(&self, entry: &str) -> Vec<(String, Vec<Field>)> {
+        let key = self.entry(entry).and_then(|(vault, _)| vault.open.as_ref()).map(|open| &open.key);
+        let (Some(key), Some(old)) = (key, self.notes().and_then(|n| n.revoke.get(entry))) else { return vec![] };
+        old.versions.iter().filter_map(|sealed| Some((sealed.clone(), unseal(key, entry, sealed)?))).collect()
+    }
+
     /// The values an entry had before, if they should still be revoked and aren't in use any more.
     pub(super) fn old_fields(&self, entry: &Entry) -> Vec<Field> {
-        let Some(old) = self.notes().and_then(|n| n.revoke.get(&entry.id)) else { return vec![] };
-        let versions = entry.previous.iter().filter(|v| old.versions.contains(&digest(&v.fields)));
         let is_gone = |f: &&Field| f.kind != FieldKind::Text && !f.value.is_empty() && !entry.fields.iter().any(|now| now.value == f.value);
-        versions.flat_map(|v| &v.fields).filter(is_gone).cloned().collect()
+        self.old_versions(&entry.id).iter().flat_map(|(_, fields)| fields).filter(is_gone).cloned().collect()
     }
 }
 
@@ -115,10 +131,15 @@ impl Hub {
             }
             Ok(())
         })?;
-        if let Some(notes) = state.notes_mut().filter(|_| revoke) {
+        // One that's in use again, or that's already on the list, doesn't have to be revoked twice.
+        let is_known = |fields: &Vec<Field>| *fields == entry.fields || *fields == new.fields;
+        let known: Vec<_> = state.old_versions(id).into_iter().filter(|(_, fields)| is_known(fields)).map(|(sealed, _)| sealed).collect();
+        let sealed = state.vault(vault)?.open.as_ref().map(|open| seal(&open.key, id, &entry.fields));
+        if let (Some(notes), Some(sealed)) = (state.notes_mut().filter(|_| revoke), sealed) {
             let old = notes.revoke.entry(id.into()).or_default();
             (old.since, old.checked) = (now(), now());
-            old.versions.insert(digest(&entry.fields));
+            old.versions.retain(|sealed| !known.contains(sealed));
+            old.versions.push(sealed);
         }
         state.record(APP, vault, &entry.name, "Changed the key", "Saved");
         self.save_keyring(&mut state)?;
@@ -167,21 +188,20 @@ impl Hub {
             ids.iter().filter_map(|id| Some((state.entry(id)?.0.file.id.clone(), state.entry(id)?.1.clone()))).collect()
         };
         for (vault, entry) in due {
-            for version in &entry.previous {
-                let which = digest(&version.fields);
-                let is_pending = self.lock_state().notes().and_then(|n| n.revoke.get(&entry.id)).is_some_and(|old| old.versions.contains(&which));
-                if is_pending && check(&Entry { fields: version.fields.clone(), ..entry.clone() }).verdict == Verdict::Fails {
-                    self.forget_old(&vault, &entry, &which);
+            let versions = self.lock_state().old_versions(&entry.id);
+            for (sealed, fields) in versions {
+                if check(&Entry { fields, ..entry.clone() }).verdict == Verdict::Fails {
+                    self.forget_old(&vault, &entry, &sealed);
                 }
             }
         }
     }
 
-    fn forget_old(&self, vault: &str, entry: &Entry, which: &str) {
+    fn forget_old(&self, vault: &str, entry: &Entry, sealed: &str) {
         let mut state = self.lock_state();
         let Some(notes) = state.notes_mut() else { return };
         if let Some(old) = notes.revoke.get_mut(&entry.id) {
-            old.versions.remove(which);
+            old.versions.retain(|one| one != sealed);
             if old.versions.is_empty() {
                 notes.revoke.remove(&entry.id);
                 state.record(APP, vault, &entry.name, "Checked that the old key is revoked", "Revoked");
