@@ -128,8 +128,10 @@ pub fn agent_name(stream: &Stream) -> String {
 fn name_from<'a>(ancestors: impl Iterator<Item = Ancestor<'a>>) -> String {
     let (mut claim, mut fallback) = (None, None);
     for Ancestor { program, script, is_from } in ancestors {
-        match std::iter::once(&program).chain(&script).find_map(|path| known(path)) {
-            Some((name, Some(publisher))) if is_from(publisher) => return name.into(),
+        let own = known(&program);
+        match own.or_else(|| script.iter().find_map(|path| known(path))) {
+            // The program itself, not something it runs.
+            Some((name, Some(publisher))) if own.is_some() && is_from(publisher) => return name.into(),
             Some((name, Some(_))) => claim = claim.or_else(|| Some(format!("{name}{UNVERIFIED}"))),
             Some((name, None)) if claim.is_none() => return name.into(),
             _ => {}
@@ -310,6 +312,7 @@ mod tests {
         assert_eq!(name(&[codex, ("/usr/bin/node", "/lib/@openai/codex/bin/codex.js", None)]), "Codex");
         // Anything can be called like an agent.
         assert_eq!(name(&[("/bin/bash", "/tmp/claude", None)]), "Claude Code (unverified)");
+        assert_eq!(name(&[("/bin/bash", "/tmp/claude", Some(&ANTHROPIC))]), "Claude Code (unverified)");
         assert_eq!(name(&[("/tmp/Claude Code", "", None)]), "Claude Code (unverified)");
         assert_eq!(name(&[("/tmp/claude", "", Some(&OPENAI))]), "Claude Code (unverified)");
         // A folder with that name doesn't hide the agent that runs what's inside.

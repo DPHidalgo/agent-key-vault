@@ -39,3 +39,20 @@ jobs:
         timeout-minutes: 15
       - if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets --features tauri/custom-protocol -- -D warnings
+
+  # On its own, because it installs what others publish and fails if they change how they do it.
+  agents:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup update stable && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: npm install --global @anthropic-ai/claude-code @openai/codex
+      - run: cargo test -p akv real_agents -- --ignored

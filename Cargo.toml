@@ -14,12 +14,13 @@ akv-core = { path = "crates/core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# Deriving a key from a password is far too slow without optimization, even in tests.
+# Deriving a key from a password and reading a whole program are far too slow without optimization, even in tests.
 [profile.dev.package]
 argon2 = { opt-level = 3 }
 blake2 = { opt-level = 3 }
 chacha20 = { opt-level = 3 }
 poly1305 = { opt-level = 3 }
+sha2 = { opt-level = 3 }
 
 [profile.release]
 lto = "thin"

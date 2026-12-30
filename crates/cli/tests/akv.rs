@@ -408,6 +408,36 @@ fn a_name_is_not_enough_to_be_an_agent() {
     assert_eq!((request.agent.as_str(), request.trust), ("Claude Code (unverified)", Trust::Doubtful));
 }
 
+/// Run it by hand, with `claude` and `codex` installed: `cargo test -p akv real_agents -- --ignored`.
+#[test]
+#[ignore = "needs the real agents"]
+fn knows_the_real_agents() {
+    let app = app(tool());
+    let folder = app.folder.path().canonicalize().unwrap();
+    let project = folder.to_string_lossy().trim_start_matches(r"\\?\").replace('\\', "/");
+    let ask = ["run", "-e", "Careful", "--wait", "0", "--", "x"];
+    // Neither needs an account for this: one starts the servers it knows to see if they work, and the other runs a command.
+    let settings = serde_json::json!({
+        "projects": { project.as_str(): { "hasTrustDialogAccepted": true } },
+        "mcpServers": { "akv": { "type": "stdio", "command": tool(), "args": ask } },
+    });
+    std::fs::write(folder.join(".claude.json"), settings.to_string()).unwrap();
+    let start = |line: &[&str]| {
+        // On Windows, npm installs them as scripts for `cmd`.
+        let mut command = if cfg!(windows) { Command::new("cmd") } else { Command::new(line[0]) };
+        command.args(if cfg!(windows) { vec!["/c", line[0]] } else { vec![] }).args(&line[1..]);
+        command.env("AKV_HOME", app.folder.path()).env("CLAUDE_CONFIG_DIR", &folder).env("CODEX_HOME", &folder).current_dir(&project);
+        finish(command.stdin(Stdio::null()).output().unwrap()).1
+    };
+    let full = ["-c", "sandbox_mode=danger-full-access", "--", tool().to_str().unwrap()];
+    for (name, line) in [("Claude Code", vec!["claude", "mcp", "list"]), ("Codex", [&["codex", "sandbox"], &full[..], &ask].concat())] {
+        let text = start(&line);
+        let requests = app.hub.view().requests;
+        let found: Vec<_> = requests.iter().map(|request| (request.agent.as_str(), request.trust)).collect();
+        assert!(found.contains(&(name, Trust::Verified)), "{name}: {found:?}\n{text}");
+    }
+}
+
 #[test]
 fn turns_other_programs_away() {
     let app = app(tool());

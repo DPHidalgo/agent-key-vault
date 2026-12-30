@@ -23,6 +23,9 @@ pub struct Publisher {
     pub team: &'static str,
     #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
     pub programs: &'static [&'static str],
+    /// What the program's file is called when the administrator installs it on Linux.
+    #[cfg_attr(not(all(unix, not(target_os = "macos"))), expect(dead_code))]
+    pub file: &'static str,
     /// The company's name in its Windows certificate.
     #[cfg_attr(not(any(test, windows)), expect(dead_code))]
     pub company: &'static str,
@@ -35,6 +38,7 @@ pub const ANTHROPIC: Publisher = Publisher {
     team: "Q6L2SF6YDW",
     // The second one is the desktop app, which starts MCP servers too.
     programs: &["com.anthropic.claude-code", "com.anthropic.claudefordesktop"],
+    file: "claude",
     company: "Anthropic, PBC",
     list: |version| vec![format!("https://downloads.claude.ai/claude-code-releases/{version}/manifest.json")],
 };
@@ -42,6 +46,7 @@ pub const ANTHROPIC: Publisher = Publisher {
 pub const OPENAI: Publisher = Publisher {
     team: "2DC432GLL2",
     programs: &["codex"],
+    file: "codex",
     company: "OpenAI OpCo, LLC",
     list: |version| {
         let machine = std::env::consts::ARCH;
@@ -206,7 +211,9 @@ mod platform {
         if (info.dev(), info.ino()) != program.file {
             return None;
         }
-        if only_root_could_put(Path::new(path), program.file) {
+        let path = Path::new(path);
+        // By its own name, because the shell that runs a script is installed by the administrator too.
+        if path.file_stem().is_some_and(|name| name == publisher.file) && only_root_could_put(path, program.file) {
             return Some(true);
         }
         /// So the company is asked once for each version, and it works without a connection after that.
@@ -215,7 +222,7 @@ mod platform {
         let mut confirmed = CONFIRMED.lock().unwrap_or_else(|p| p.into_inner());
         let confirmed = confirmed.get_or_insert_default();
         if !confirmed.contains(&digest) {
-            if !published::is_listed(&digest, Path::new(path), publisher.list)? {
+            if !published::is_listed(&digest, path, publisher.list)? {
                 return Some(false);
             }
             confirmed.insert(digest);
