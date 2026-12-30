@@ -10,7 +10,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Access, Capability, Contents, Decision, Entry};
+use crate::{
+    model::{Access, Capability, Contents, Decision, Entry},
+    peer::claimed,
+};
 
 /// What applies to every vault that doesn't say otherwise.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -27,7 +30,11 @@ pub fn default_for(capability: Capability) -> Decision {
 
 pub fn decide(rules: &Rules, vault: &Contents, entry: &Entry, agent: &str, capability: Capability) -> Decision {
     let all = |access: &Access| access.get(&capability).copied();
-    let one = |agents: &BTreeMap<String, Access>| agents.get(agent).and_then(all);
+    let one = |agents: &BTreeMap<String, Access>| {
+        // Whoever says it's an agent and can't prove it gets its limits, but not its freedom.
+        let limits = || agents.get(claimed(agent)?).and_then(all).filter(|limit| *limit != Decision::Always);
+        agents.get(agent).and_then(all).or_else(limits)
+    };
     let either = |a: Option<Decision>, b: Option<Decision>| a.zip(b).map(|(a, b)| stricter(a, b)).or(a).or(b);
     one(&entry.agents)
         .or_else(|| either(all(&entry.access), one(&vault.agents)))
@@ -78,6 +85,13 @@ mod tests {
             entry.access = access(entry_all);
             entry.agents.insert("Codex".into(), access(entry_agent));
             assert_eq!(decide(&Rules::default(), &vault, &entry, "Codex", Run), expected);
+        }
+        for (allowed, expected) in [(Always, Ask), (Ask, Ask), (Never, Never)] {
+            let (vault, mut entry) = (Contents::new("V"), Entry::new("E"));
+            entry.agents.insert("Codex".into(), access(Some(allowed)));
+            assert_eq!(decide(&Rules::default(), &vault, &entry, "Codex (unverified)", Run), expected);
+            entry.agents.insert("Codex (unverified)".into(), access(Some(Always)));
+            assert_eq!(decide(&Rules::default(), &vault, &entry, "Codex (unverified)", Run), Always);
         }
         let (vault, mut entry) = (Contents::new("V"), Entry::new("E"));
         assert_eq!(decide(&Rules::default(), &vault, &entry, "Codex", See), Never);

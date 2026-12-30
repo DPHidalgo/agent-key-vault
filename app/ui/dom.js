@@ -20,6 +20,15 @@ export function h(tag, props = {}, ...children) {
   return node;
 }
 
+const nameOf = (agent) => agent.replace(/ \(unverified\)$/, '');
+
+/** Who a request is from, and if it's known to be really them. */
+export const agentName = ({ agent, trust }) => h('strong', { class: 'agent' }, nameOf(agent),
+  trust === 'verified' && h('span', { class: 'proven', role: 'img', title: `It’s really ${agent}: the app checked the program`, 'aria-label': 'verified' }, glyph('check')),
+  trust === 'doubtful' && h('span', { class: 'doubtful' }, 'unverified'));
+export const doubt = ({ agent, trust }) => trust === 'doubtful'
+  && h('p', { class: 'hint' }, `It says it’s ${nameOf(agent)}, but the app couldn’t confirm it. Refuse if you weren’t expecting it.`);
+
 export const plural = (count, word, words = `${word}s`) => `${count.toLocaleString()} ${count === 1 ? word : words}`;
 
 const relative = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });

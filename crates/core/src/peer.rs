@@ -1,10 +1,15 @@
 //! Works out who is on the other end of a connection.
 
-use std::path::Path;
+use std::{cell::RefCell, path::Path};
 
+use serde::Serialize;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use crate::{Result, ipc::Stream};
+use crate::{
+    Result,
+    ipc::Stream,
+    proof::{ANTHROPIC, OPENAI, Program, Publisher},
+};
 
 /// Accepts only the `akv` tool that came with the app.
 ///
@@ -25,63 +30,124 @@ impl Verifier {
     }
 }
 
-const AGENTS: [(&str, &str); 13] = [
-    ("claude", "Claude Code"),
-    ("codex", "Codex"),
-    ("cursor", "Cursor"),
-    ("cursor-agent", "Cursor"),
-    ("opencode", "OpenCode"),
-    ("gemini", "Gemini"),
-    ("gemini-cli", "Gemini"),
-    ("copilot", "Copilot"),
-    ("aider", "Aider"),
-    ("goose", "Goose"),
-    ("amp", "Amp"),
-    ("windsurf", "Windsurf"),
-    ("zed", "Zed"),
+/// What the programs of each agent are called, its name, and who signs it if that can be checked.
+const AGENTS: [(&str, &str, Option<&Publisher>); 13] = [
+    ("claude", "Claude Code", Some(&ANTHROPIC)),
+    ("codex", "Codex", Some(&OPENAI)),
+    ("cursor", "Cursor", None),
+    ("cursor-agent", "Cursor", None),
+    ("opencode", "OpenCode", None),
+    ("gemini", "Gemini", None),
+    ("gemini-cli", "Gemini", None),
+    ("copilot", "Copilot", None),
+    ("aider", "Aider", None),
+    ("goose", "Goose", None),
+    ("amp", "Amp", None),
+    ("windsurf", "Windsurf", None),
+    ("zed", "Zed", None),
 ];
 
+/// Added to the name of an agent that could have been checked and wasn't who it said. It's another agent to everyone
+/// else, so what the real one may do isn't for it.
+const UNVERIFIED: &str = " (unverified)";
+
+/// How much there is behind an agent's name.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Trust {
+    /// The program is signed by the company that makes the agent.
+    Verified,
+    /// It should be, and it isn't.
+    Doubtful,
+    /// A guess, because there's nothing to check.
+    Guess,
+}
+
+pub fn trust(agent: &str) -> Trust {
+    if claimed(agent).is_some() {
+        Trust::Doubtful
+    } else if AGENTS.iter().any(|(_, name, publisher)| *name == agent && publisher.is_some()) {
+        Trust::Verified
+    } else {
+        Trust::Guess
+    }
+}
+
+/// The agent that `agent` said it was, if it couldn't be confirmed.
+pub fn claimed(agent: &str) -> Option<&str> {
+    agent.strip_suffix(UNVERIFIED)
+}
+
 pub fn known_agents() -> Vec<String> {
-    let mut names: Vec<_> = AGENTS.iter().map(|(_, name)| name.to_string()).collect();
+    let mut names: Vec<_> = AGENTS.iter().map(|(_, name, _)| name.to_string()).collect();
     names.dedup();
     names
 }
 
-/// A best guess from the programs that started this one. Any program can start itself under another name.
-pub fn agent_name(stream: &Stream) -> String {
-    let Some(pid) = platform::pid(stream) else { return "Unknown".into() };
-    let Ok(mut system) = System::new() else { return "Unknown".into() };
-    let mut pid = Pid::from_u32(pid);
-    let mut fallback = None;
-    for depth in 0..16 {
-        let wanted = ProcessRefreshKind::nothing().with_exe(UpdateKind::Always).with_cmd(UpdateKind::Always);
-        system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), false, wanted);
-        let Some(process) = system.process(pid) else { break };
-        if depth > 0 {
-            let program = process.exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-            // Agents written in a script language run as `node /path/to/agent`.
-            let script = process.cmd().iter().take(2).map(|a| a.to_string_lossy().into_owned());
-            if let Some(name) = std::iter::once(program.clone()).chain(script).find_map(|path: String| known(&path)) {
-                return name.into();
-            }
-            let name = Path::new(&program).file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            let dull = ["", "zsh", "bash", "sh", "dash", "fish", "login", "env", "launchd", "systemd", "init", "cmd", "powershell", "pwsh", "explorer", "akv"];
-            if fallback.is_none() && !dull.contains(&name.to_lowercase().as_str()) {
-                fallback = Some(name);
-            }
-        }
-        match process.parent() {
-            Some(parent) if parent != pid && parent.as_u32() > 1 => pid = parent,
-            _ => break,
-        }
-    }
-    fallback.unwrap_or_else(|| "Script".into())
+/// One of the programs that led to `akv`: its file, the script it runs, and whether it really is from someone.
+struct Ancestor<'a> {
+    program: String,
+    script: Vec<String>,
+    is_from: Box<dyn Fn(&Publisher) -> bool + 'a>,
 }
 
-fn known(path: &str) -> Option<&'static str> {
-    path.to_lowercase().split(['/', '\\']).find_map(|part| {
-        let part = [".app", ".exe", ".js", ".mjs", ".cmd"].iter().find_map(|e| part.strip_suffix(e)).unwrap_or(part);
-        AGENTS.iter().find(|(key, _)| *key == part).map(|(_, name)| *name)
+/// Which agent is asking, from the programs that started this one.
+pub fn agent_name(stream: &Stream) -> String {
+    let Some(pid) = platform::pid(stream) else { return "Unknown".into() };
+    let Ok(system) = System::new() else { return "Unknown".into() };
+    let system = &RefCell::new(system);
+    let wanted = ProcessRefreshKind::nothing().with_exe(UpdateKind::Always).with_cmd(UpdateKind::Always);
+    let look = |pid: Pid| {
+        let mut system = system.borrow_mut();
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), false, wanted);
+        system.process(pid).map(|process| (Program::of(process), process.parent()))
+    };
+    let Some((mut child, mut parent)) = look(Pid::from_u32(pid)) else { return "Unknown".into() };
+    // Once a program isn't the one that started the next, nothing above it proves anything.
+    let mut is_certain = true;
+    let ancestors = std::iter::from_fn(|| {
+        let pid = parent.filter(|pid| pid.as_u32() > 1)?;
+        let (program, next) = look(pid)?;
+        is_certain &= child.zip(program).is_some_and(|(child, parent)| child.was_started_by(&parent));
+        (child, parent) = (program, next.filter(|next| *next != pid));
+        let borrowed = system.borrow();
+        let process = borrowed.process(pid)?;
+        let certain = program.filter(|_| is_certain);
+        Some(Ancestor {
+            program: process.exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+            // Agents written in a script language run as `node /path/to/agent`.
+            script: process.cmd().iter().take(2).map(|a| a.to_string_lossy().into_owned()).collect(),
+            is_from: Box::new(move |publisher| certain.is_some_and(|program| system.borrow().process(pid).is_some_and(|p| program.is_from(publisher, p)))),
+        })
+    });
+    name_from(ancestors.take(16))
+}
+
+/// The closest one that is an agent. One that isn't who it says could be just a folder with that name, so the real one
+/// can still be further up.
+fn name_from<'a>(ancestors: impl Iterator<Item = Ancestor<'a>>) -> String {
+    let (mut claim, mut fallback) = (None, None);
+    for Ancestor { program, script, is_from } in ancestors {
+        match std::iter::once(&program).chain(&script).find_map(|path| known(path)) {
+            Some((name, Some(publisher))) if is_from(publisher) => return name.into(),
+            Some((name, Some(_))) => claim = claim.or_else(|| Some(format!("{name}{UNVERIFIED}"))),
+            Some((name, None)) if claim.is_none() => return name.into(),
+            _ => {}
+        }
+        let name = Path::new(&program).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let dull = ["", "zsh", "bash", "sh", "dash", "fish", "login", "env", "launchd", "systemd", "init", "cmd", "powershell", "pwsh", "explorer", "akv"];
+        if fallback.is_none() && !dull.contains(&name.to_lowercase().as_str()) {
+            fallback = Some(name);
+        }
+    }
+    claim.or(fallback).unwrap_or_else(|| "Script".into())
+}
+
+/// The closest to the end of the path wins: `~/codex/node_modules/…/claude` is Claude Code.
+fn known(path: &str) -> Option<(&'static str, Option<&'static Publisher>)> {
+    path.to_lowercase().trim_end_matches(" (deleted)").rsplit(['/', '\\']).find_map(|part| {
+        let part = [".app", ".exe", ".js", ".mjs", ".cmd"].iter().find_map(|e| part.strip_suffix(e)).unwrap_or(part).trim();
+        AGENTS.iter().find(|(key, name, _)| *key == part || name.to_lowercase() == part).map(|(_, name, publisher)| (*name, *publisher))
     })
 }
 
@@ -211,18 +277,48 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
-    use super::known;
+    use super::*;
 
     #[test]
     fn recognizes_agents() {
         for (path, name) in [
             ("/Users/me/.local/share/claude/versions/2.1.3", Some("Claude Code")),
+            ("/home/me/.local/share/claude/versions/2.1.3 (deleted)", Some("Claude Code")),
             ("/usr/local/lib/node_modules/@openai/codex/bin/codex.js", Some("Codex")),
             (r"C:\Users\me\AppData\Local\Programs\Cursor\Cursor.exe", Some("Cursor")),
+            ("/Users/me/codex/node_modules/@anthropic-ai/claude-code/bin/claude.exe", Some("Claude Code")),
+            ("/Users/me/bin/Claude Code", Some("Claude Code")),
             ("/usr/bin/python3", None),
             ("/home/me/amplifier/run", None),
         ] {
-            assert_eq!(known(path), name, "{path}");
+            assert_eq!(known(path).map(|(name, _)| name), name, "{path}");
         }
+    }
+
+    #[test]
+    fn a_name_has_to_be_proven() {
+        // Each program from the closest to `akv`: its file, the script it runs, and who signed it.
+        let name = |programs: &[(&str, &str, Option<&'static Publisher>)]| {
+            name_from(programs.iter().map(|(program, script, signer)| Ancestor {
+                program: program.to_string(),
+                script: vec![program.to_string(), script.to_string()],
+                is_from: Box::new(|publisher| signer.is_some_and(|s| s.company == publisher.company)),
+            }))
+        };
+        let (claude, codex) = (("/opt/claude", "", Some(&ANTHROPIC)), ("/opt/codex", "", Some(&OPENAI)));
+        assert_eq!(name(&[("/bin/zsh", "-c", None), claude]), "Claude Code");
+        assert_eq!(name(&[codex, ("/usr/bin/node", "/lib/@openai/codex/bin/codex.js", None)]), "Codex");
+        // Anything can be called like an agent.
+        assert_eq!(name(&[("/bin/bash", "/tmp/claude", None)]), "Claude Code (unverified)");
+        assert_eq!(name(&[("/tmp/Claude Code", "", None)]), "Claude Code (unverified)");
+        assert_eq!(name(&[("/tmp/claude", "", Some(&OPENAI))]), "Claude Code (unverified)");
+        // A folder with that name doesn't hide the agent that runs what's inside.
+        assert_eq!(name(&[("/bin/bash", "/work/codex/build.sh", None), claude]), "Claude Code");
+        assert_eq!(name(&[("/bin/bash", "/work/codex/build.sh", None), ("/opt/cursor", "", None)]), "Codex (unverified)");
+        // The rest is a guess, as before.
+        assert_eq!(name(&[("/usr/bin/node", "/lib/gemini-cli/index.js", None), claude]), "Gemini");
+        assert_eq!(name(&[("/usr/bin/node", "/work/x.js", None)]), "node");
+        assert_eq!(name(&[("/bin/zsh", "", None)]), "Script");
+        assert_eq!(["Claude Code", "Claude Code (unverified)", "Gemini", "node"].map(trust), [Trust::Verified, Trust::Doubtful, Trust::Guess, Trust::Guess]);
     }
 }

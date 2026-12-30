@@ -2,7 +2,7 @@
 
 import { CAPABILITIES, PRESETS } from './access.js';
 import { lineEditor, hostsBox, readHosts } from './editor.js';
-import { button, call, h, icon, labeled, passwordInput, plural, say, select, toggle, valueInput } from './dom.js';
+import { agentName, button, call, doubt, h, icon, labeled, passwordInput, plural, say, select, toggle, valueInput } from './dom.js';
 import { glyph } from './glyphs.js';
 import { unlockForm } from './vault.js';
 
@@ -75,21 +75,22 @@ const cards = {
     const vault = view.vaults.find(({ id }) => id === request.vault);
     const isFirst = view.requests[0].id === request.id;
     return [
-      h('h2', {}, h('strong', {}, request.agent), ' needs ', h('strong', {}, vault ? vault.name : 'your keys')),
+      h('h2', {}, agentName(request), ' needs ', h('strong', {}, vault ? vault.name : 'your keys')),
       h('p', {}, vault ? 'That vault is locked.' : 'The app is locked. Unlock it and the agent carries on.'),
       vault ? unlockForm(vault, isFirst, refuse(request)) : mainUnlockForm(isFirst, refuse(request)),
     ];
   },
 
   access(request) {
-    const { agent, entryName, vaultName, newHost, capabilities } = request;
+    const { entryName, vaultName, newHost, capabilities } = request;
     const message = messageBox();
     const scope = select([['entry', `Only ${entryName}`], ['vault', `Everything in ${vaultName}`]], 'entry', null, { hidden: true, 'aria-label': 'For what' });
     const lasts = select(LASTS, 'once', null, { 'aria-label': 'For how long', onchange: () => (scope.hidden = lasts.value === 'once') });
     // Something that doesn't exist yet can only be approved once, or together with the rest of the vault.
     if (!request.entry) scope.replaceChildren(h('option', { value: 'vault' }, `Everything in ${vaultName}`));
     return [
-      h('h2', {}, icon(request.icon, entryName), h('span', {}, h('strong', {}, agent), ' wants to use ', h('strong', {}, entryName), ` in ${vaultName}`)),
+      h('h2', {}, icon(request.icon, entryName), h('span', {}, agentName(request), ' wants to use ', h('strong', {}, entryName), ` in ${vaultName}`)),
+      doubt(request),
       h('pre', {}, request.action),
       request.directory && h('p', { class: 'path' }, request.directory),
       newHost && h('p', { class: 'banner' }, h('strong', {}, newHost), ' isn’t on the list of this entry. Refuse if you don’t recognize it.'),
@@ -106,7 +107,7 @@ const cards = {
   brake(request) {
     const answer = (allow) => () => call('answer', { request: request.id, answer: { allow } });
     return [
-      h('h2', {}, h('strong', {}, request.agent), ' is stopped'),
+      h('h2', {}, agentName(request), ' is stopped'),
       h('p', {}, `${request.reason} Is that right?`),
       h('p', { class: 'hint' }, 'If you let it go on, this doesn’t stop it again for an hour. It still needs the same permissions.'),
       h('menu', {}, button('Let it go on', answer(true)), button('Keep it stopped', answer(false), { class: 'primary' })),
@@ -117,7 +118,7 @@ const cards = {
     const { agent, request: wanted } = request;
     const vaults = view.vaults.filter((vault) => vault.isOpen && (!request.vault || vault.id === request.vault));
     const existing = vaults.flatMap((vault) => vault.entries).find((entry) => entry.id === request.entry);
-    const title = [h('h2', {}, h('strong', {}, agent), ' needs ', h('strong', {}, existing?.name ?? wanted.entry)), wanted.reason && h('p', { class: 'notes' }, wanted.reason)];
+    const title = [h('h2', {}, agentName(request), ' needs ', h('strong', {}, existing?.name ?? wanted.entry)), doubt(request), wanted.reason && h('p', { class: 'notes' }, wanted.reason)];
     if (!vaults.length) return [title, h('p', { class: 'banner' }, 'Unlock or create a vault first. This will wait.'), h('menu', {}, button('Open Agent Key Vault', () => call('show_main')), refuse(request))];
 
     const fields = wanted.fields.map(({ name, kind, hint }) => {

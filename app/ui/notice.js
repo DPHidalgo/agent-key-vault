@@ -2,7 +2,7 @@
 // and stays in its place until all of them are, so nothing moves under the pointer.
 
 import { CAPABILITIES } from './access.js';
-import { button, call, h, icon, iconButton, passwordInput, place, plural, say, toggle, valueInput } from './dom.js';
+import { agentName, button, call, doubt, h, icon, iconButton, passwordInput, place, plural, say, toggle, valueInput } from './dom.js';
 import { emblem, glyph } from './glyphs.js';
 import { fillIn, hostOf } from './requests.js';
 
@@ -186,10 +186,11 @@ function describe({ action, capabilities, newHost }) {
 
 const cards = {
   access(row) {
-    const { agent, icon: image, entry, entryName, vaultName, newHost, directory, allowed } = row.request;
+    const { icon: image, entry, entryName, vaultName, newHost, directory, allowed } = row.request;
     const { drawing, tag, isRisky, title, text, warning } = describe(row.request);
     return [
-      head(badge(image, entryName), `${agent} wants to use ${entryName}`, vaultName),
+      head(badge(image, entryName), [agentName(row.request), ` wants to use ${entryName}`], vaultName),
+      doubt(row.request),
       h('div', { class: 'what' }, h('div', {}, glyph(drawing), h('strong', {}, title), h('span', { class: isRisky ? 'tag risky' : 'tag' }, tag)),
         h('pre', {}, text), directory && h('p', { class: 'path' }, `in ${directory}`)),
       newHost && hint(`${entryName} has never been sent there. Allow it only if you recognize it.`),
@@ -201,7 +202,7 @@ const cards = {
   },
 
   brake: (row) => [
-    head(h('span', { class: 'icon large stopped' }, glyph('stop')), `${row.request.agent} is stopped`, 'It can’t use anything until you say so'),
+    head(h('span', { class: 'icon large stopped' }, glyph('stop')), [agentName(row.request), ' is stopped'], 'It can’t use anything until you say so'),
     h('div', { class: 'what' }, h('p', {}, row.request.reason)),
     actions(button('Let it go on', () => letGoOn(row)), button('Keep it stopped', () => refuse([row]), { class: 'primary' })),
   ],
@@ -213,7 +214,7 @@ const cards = {
     const vaults = view.vaults.filter((vault) => vault.isOpen && (!row.request.vault || vault.id === row.request.vault));
     const existing = vaults.flatMap((vault) => vault.entries).find(({ id }) => id === row.request.entry);
     const name = existing?.name ?? wanted.entry.split('/').pop();
-    const top = head(badge(existing?.icon, name), `${agent} needs ${name}`, wanted.reason);
+    const top = head(badge(existing?.icon, name), [agentName(row.request), ` needs ${name}`], wanted.reason);
     const later = button('Not now', () => refuse([row]));
     if (!vaults.length) return [top, hint('It needs an open vault to keep it in.'), actions(later, button('Open the app', openApp, { class: 'primary' }))];
 
@@ -226,7 +227,7 @@ const cards = {
     return h('form', { onsubmit: submitted(async () => {
       await fillIn(row.request, vault.id, existing, fields.map(({ name: field, kind, value }) => ({ name: field, kind, value: value.input.value })), { name, hosts });
       ended(row, 'Saved');
-    }) }, top, h('div', { class: 'fields' }, fields.map(({ row: line }) => line)),
+    }) }, top, doubt(row.request), h('div', { class: 'fields' }, fields.map(({ row: line }) => line)),
       hint(`Saved in ${vault.name}. ${agent} never sees it${hosts.length ? `, and it can only be sent to ${hosts.join(', ')}` : ''}. `,
         wanted.url && button(`Get it at ${hostOf(wanted.url)}`, () => call('open_link', { url: wanted.url }), { class: 'link' })),
       actions(later, h('button', { type: 'submit', class: 'primary' }, 'Save')));

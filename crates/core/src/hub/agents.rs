@@ -108,6 +108,7 @@ impl Hub {
         let request = Request {
             id: new_id()[..10].into(),
             agent: agent.into(),
+            trust: trust(agent),
             created: now(),
             expires: now() + lasts,
             state: RequestState::Waiting,

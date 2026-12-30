@@ -13,7 +13,7 @@ use akv_core::{
     ipc,
     model::{Capability::*, Decision, Entry, FieldKind, Icon},
     paths,
-    peer::Verifier,
+    peer::{Trust, Verifier},
     proto::{Call, Op, Reply},
 };
 
@@ -376,6 +376,36 @@ fn stops_a_commit_with_a_key_in_it() {
     git(&["add", "."]);
     let (code, text) = git(&["commit", "-m", "Three"]);
     assert_eq!(code, 0, "{text}");
+}
+
+#[test]
+fn a_name_is_not_enough_to_be_an_agent() {
+    let app = app(tool());
+    let id = app.hub.view().vaults[0].entries.iter().find(|e| e.entry.name == "Careful").unwrap().entry.id.clone();
+    let mut entry = app.hub.reveal(&app.vault, &id).unwrap();
+    entry.agents = [("Claude Code".into(), [(Run, Decision::Always)].into())].into();
+    app.hub.save_entry(&app.vault, entry).unwrap();
+
+    let ask = ["run", "-e", "Careful", "--wait", "0", "--", "x"];
+    let mut fake = if cfg!(windows) {
+        // Any program can be copied with another name.
+        let copy = app.folder.path().join("claude.exe");
+        std::fs::copy(std::env::var("ComSpec").unwrap(), &copy).unwrap();
+        let mut fake = Command::new(copy);
+        fake.arg("/c").arg(tool()).args(ask);
+        fake
+    } else {
+        let script = app.folder.path().join("claude");
+        std::fs::write(&script, format!("sleep 0.3\n'{}' {}\n:", tool().display(), ask.join(" "))).unwrap();
+        // On its own, because the real agent could be the one running this test.
+        let mut fake = Command::new("sh");
+        fake.args(["-c", "sh \"$0\" &"]).arg(script);
+        fake
+    };
+    let output = fake.env("AKV_HOME", app.folder.path()).stdin(Stdio::null()).output().unwrap();
+    let requests = app.hub.view().requests;
+    let request = requests.first().unwrap_or_else(|| panic!("{}", finish(output).1));
+    assert_eq!((request.agent.as_str(), request.trust), ("Claude Code (unverified)", Trust::Doubtful));
 }
 
 #[test]

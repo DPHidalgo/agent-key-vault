@@ -32,6 +32,7 @@ use crate::{
     new_id, now,
     otp::{Code, Otp},
     paths::{self, suggested_folders},
+    peer::{Trust, trust},
     policy::{Rules, is_visible},
     proto::CredentialRequest,
     services,
@@ -242,6 +243,7 @@ pub enum RequestKind {
 pub struct Request {
     pub id: String,
     pub agent: String,
+    pub trust: Trust,
     pub created: u64,
     pub expires: u64,
     pub state: RequestState,

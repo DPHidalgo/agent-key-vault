@@ -14,6 +14,7 @@ pub mod otp;
 pub mod paths;
 pub mod peer;
 pub mod policy;
+mod proof;
 pub mod proto;
 pub mod redact;
 pub mod scan;

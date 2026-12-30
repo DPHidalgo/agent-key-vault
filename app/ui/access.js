@@ -94,7 +94,7 @@ function addException(known, save) {
   dialog('Exception for one agent', [
     labeled('Agent', agent, 'The name shown in its requests and in Activity.'), list,
     labeled('Access', preset),
-    h('p', { class: 'hint' }, 'The name is a good guess from the program that asks. Any program you run could pretend to be another, so use this for convenience.'),
+    h('p', { class: 'hint' }, 'The app checks that Claude Code and Codex are really them. Any other name is a guess, and another program could use it too.'),
   ], 'Add', () => save(agent.value.trim(), PRESETS[preset.value]));
 }
 
