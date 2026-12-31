@@ -27,8 +27,8 @@ use crate::{
     sign::{Reader, put},
 };
 
-pub(crate) use config::uses;
 pub use config::{changed, set_config};
+pub(crate) use config::{names, uses};
 pub(crate) use login::Login;
 pub(crate) use servers::{is_known as knows, page_of, visited};
 

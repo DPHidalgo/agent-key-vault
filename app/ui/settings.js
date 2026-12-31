@@ -109,7 +109,8 @@ const tabs = {
         h('div', { class: 'card' }, view.connections.map(({ id, name, command }) => h('div', { class: 'setting' }, h('span', {}, name, h('code', {}, command)),
           iconButton('copy', `Copy the command for ${name}`, () => call('copy_text', { text: command })), id !== 'other' && button('Connect', async () => say(await call('connect_agent', { agent: id }))))),
           setting('akv in the terminal', 'For scripts, and for agents without MCP.', button('Install', async () => say(await call('install_tool')))),
-          toggle('Git and SSH use the keys in the vault', settings.ssh, (ssh) => save({ ssh }), 'Only for the servers of the entries with an SSH key. It adds a few lines to your SSH settings, and turning it off takes them away.').row)),
+          toggle('Git and SSH use the keys in the vault', settings.ssh, (ssh) => save({ ssh }), 'Only for the servers of the entries with an SSH key. It adds a few lines to your SSH settings, and turning it off takes them away.').row,
+          settings.ssh && toggle('Set Git up for each account', settings.git, (git) => save({ git }), 'The https:// addresses of your accounts go through SSH too, and commits there use the GIT_NAME and GIT_EMAIL of the entry. It adds one line to your Git settings.').row)),
     ];
   },
 

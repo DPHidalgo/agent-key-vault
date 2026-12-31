@@ -108,7 +108,11 @@ pub fn run() -> Result {
     let ssh_add = if cfg!(windows) { r"C:\Windows\System32\OpenSSH\ssh-add.exe" } else { "ssh-add" };
     let config = || fs::read_to_string(app.home.join("user/.ssh/config")).unwrap_or_default();
     let text = config();
-    check(text.contains("Host git.example.com\n"), "The SSH settings say to ask the app", &text)?;
+    check(text.contains("Host git.localhost\n"), "The SSH settings say to ask the app", &text)?;
+    let git = || fs::read_to_string(app.home.join("user/.gitconfig")).unwrap_or_default();
+    let about = fs::read_to_string(app.home.join("git/config")).unwrap_or_default();
+    let is_there = git().contains("git/config\"\n") && about.contains("insteadOf = https://git.localhost/acme/\n") && about.contains("path = person-");
+    check(is_there, "Git knows about the account", &format!("{}\n{about}", git()))?;
     let endpoint = text.split('"').nth(1).unwrap_or_default().replace(r"\\", r"\");
     let output = Command::new(ssh_add).arg("-L").env("SSH_AUTH_SOCK", endpoint).stdin(Stdio::null()).output();
     let output = output.map_err(|e| format!("{ssh_add}: {e}"))?;
@@ -117,7 +121,7 @@ pub fn run() -> Result {
     // It tells the window that this is over.
     akv(&["request", "Nothing", "--field", "X", "--reason", "Done", "--wait", "0"])?;
     until(&lines, "a certificate and rules are saved")?;
-    check(config().is_empty(), "Turning it off takes them away", &config())?;
+    check(config().is_empty() && git().is_empty(), "Turning it off takes them away", &format!("{}\n{}", config(), git()))?;
 
     until(&lines, "TOO MUCH")?;
     // Without waiting, because the window lets it go on as soon as it can.

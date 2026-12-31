@@ -48,6 +48,8 @@ pub(super) struct Look {
     pub exception: Option<Decision>,
     /// Nobody knows which host that is, so the person can only say yes to this request.
     pub is_nameless: bool,
+    /// Anyone can do it without the entry, so there's nothing to ask.
+    pub is_free: bool,
 }
 
 const TOO_LATE: &str = "Another use got there first. Repeat the same request to ask the user.";
@@ -365,7 +367,7 @@ impl Hub {
             };
             let trust = state.trust(caller.who);
             let contents = state.contents(&vault)?;
-            let Look { new_host, exception, is_nameless } = (need.check)(&entry)?;
+            let Look { new_host, exception, is_nameless, is_free } = (need.check)(&entry)?;
             let has_address = need.capabilities.iter().any(|c| c.has_address());
             if exception == Some(Decision::Never) {
                 return stop(format!("The user's settings say “{}” can't be used in requests like this one.", entry.name));
@@ -390,6 +392,7 @@ impl Hub {
                 };
                 match decision.unwrap_or_else(|| state.decide(contents, &entry, agent, trust, *capability)) {
                     Decision::Never => return stop(refusal(*capability, &entry.name)),
+                    Decision::Ask if is_free && exception.is_none() && new_host.is_none() && used.is_none() => {}
                     Decision::Ask => to_ask.push(*capability),
                     Decision::Always if new_host.is_some() || used.is_some() => to_ask.push(*capability),
                     Decision::Always => {}

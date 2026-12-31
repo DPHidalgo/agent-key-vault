@@ -318,9 +318,14 @@ const PARTS = {
     }),
   },
   repos: {
-    label: 'Code for its SSH key', has: (entry) => entry.repos?.length, make(entry) {
+    label: 'Code for its SSH key', has: (entry) => entry.repos?.length, make(entry, lines) {
       const text = h('textarea', { rows: Math.max(1, entry.repos?.length ?? 0), spellcheck: false, autocapitalize: 'off', value: (entry.repos ?? []).join('\n'), placeholder: 'github.com/owner' });
-      return { node: [text, h('small', {}, 'One per line: github.com/owner, or github.com/owner/code. If you have several keys for the same server, Git uses this one for these.')], focus: text, read: () => ({ repos: text.value.split(/\s+/).filter(Boolean) }) };
+      return { node: [text, h('small', {}, 'One per line: github.com/owner, or github.com/owner/code. If you have several keys for the same server, Git uses this one for these.'),
+        button([glyph('plus'), 'Name and email of its commits'], () => {
+          const missing = ['GIT_NAME', 'GIT_EMAIL'].filter((name) => !lines.names().includes(name)).map((name) => lines.add({ name, kind: 'text' }));
+          if (missing.length) missing[0].nextElementSibling.focus();
+          else say('They’re already in the lines GIT_NAME and GIT_EMAIL.');
+        }, { class: 'quiet' })], focus: text, read: () => ({ repos: text.value.split(/\s+/).filter(Boolean) }) };
     },
   },
 };

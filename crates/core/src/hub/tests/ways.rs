@@ -656,6 +656,87 @@ fn signs_for_git_with_permission() {
 }
 
 #[test]
+fn git_knows_each_account() {
+    let app = app();
+    let add = |name: &str, host: &str, repos: &[&str], tested: Option<Tested>| {
+        app.add(name, |e| {
+            e.hosts = vec![host.into()];
+            let text = |field: &str, value: &str| Field::new(field, value, FieldKind::Text);
+            e.fields = vec![Field::new("SSH_KEY", &sign::new_ssh_key("me"), FieldKind::Secret), text("GIT_NAME", name), text("GIT_EMAIL", " me@example.com ")];
+            e.repos = repos.iter().map(|repo| repo.to_string()).collect();
+            e.tested = tested;
+        });
+    };
+    let works = |account: &str| Some(Tested { account: account.into(), ..Tested::new(Verdict::Works, "") });
+    add("Team", "code.example.com:2222", &["code.example.com:2222/team", "other.example.com/team"], None);
+    add("Me", "api.github.com", &[], works("Octocat"));
+    add("Only this", "github.com", &[], works("Octocat/server"));
+    add("Old", "github.com", &["github.com/old"], Some(Tested::new(Verdict::Fails, "")));
+    let home = app.folder.path().join("home");
+    let settings = || fs::read_to_string(home.join("user/.gitconfig")).unwrap_or_default();
+    let ours = || fs::read_to_string(home.join("git/config")).unwrap_or_default();
+    app.hub.refresh();
+    assert_eq!(settings() + &ours(), "");
+    app.hub.set_settings(Settings { ssh: true, ..app.hub.settings() }).unwrap();
+    assert!(settings().contains(&format!("path = \"{}\"", home.join("git/config").display()).replace('\\', "\\\\")), "{}", settings());
+    for (address, reached) in [
+        ("https://code.example.com/team/", "ssh://git@code.example.com:2222/team/"),
+        ("https://Octocat@github.com/octocat/", "git@github.com:octocat/"),
+        ("https://github.com/Octocat/server.git", "git@github.com:Octocat/server.git"),
+    ] {
+        let block = ours().split("[url ").find(|block| block.contains(&format!("insteadOf = {address}\n"))).map(String::from).unwrap_or_default();
+        assert!(block.starts_with(&format!("\"{reached}\"]")), "{address}: {}", ours());
+    }
+    assert!(!ours().contains("other.example.com") && !ours().contains("/old/"));
+    let people =
+        || fs::read_dir(home.join("git")).unwrap().filter_map(|file| fs::read_to_string(file.unwrap().path()).ok().filter(|text| text.starts_with("[user]")));
+    assert_eq!(people().count(), 3);
+    assert!(people().any(|text| text == "[user]\n\tname = \"Team\"\n\temail = \"me@example.com\"\n"));
+    // Whatever changes in the vault changes there.
+    let mut entry = app.entry("Me");
+    entry.repos = vec!["github.com/acme".into()];
+    app.hub.save_entry(&app.vault, entry).unwrap();
+    app.hub.refresh();
+    assert!(ours().contains("insteadOf = https://Octocat@github.com/acme/\n"));
+    app.hub.set_settings(Settings { git: false, ..app.hub.settings() }).unwrap();
+    assert_eq!(settings() + &ours(), "");
+}
+
+#[test]
+fn code_that_anyone_can_get_needs_no_permission() {
+    let app = app();
+    app.add("GitHub", |e| {
+        e.hosts = vec!["github.com".into()];
+        e.fields = vec![Field::new("SSH_KEY", &sign::new_ssh_key("me"), FieldKind::Secret)];
+    });
+    let public = sign::public_of(&app.entry("GitHub").fields[0].value, None).unwrap();
+    // Nothing here goes to the internet, so it's as if the app had already looked.
+    for (code, is_public) in [("open", true), ("closed", false)] {
+        app.hub.lock_state().public_code.insert(format!("github.com/me/{code}"), (is_public, now()));
+    }
+    let sign = |code: &str, capability, is_fake, line: bool| {
+        let purpose = Purpose { capability, host: "github.com".into(), action: code.into(), path: format!("/me/{code}.git/git-upload-pack"), is_fake };
+        app.hub.sign_for_ssh(&public, b"data", 0, &purpose, "/code", &signed("Codex"), &move || line).is_ok()
+    };
+    assert!(sign("open", Capability::Pull, false, true));
+    let others = [("closed", Capability::Pull, false), ("open", Capability::Push, false), ("open", Capability::Login, false), ("open", Capability::Pull, true)];
+    for (code, capability, is_fake) in others {
+        assert!(!sign(code, capability, is_fake, false), "{code} {capability:?}");
+        app.asked();
+    }
+    // Unless someone has said otherwise.
+    let mut entry = app.entry("GitHub");
+    entry.access = [(Capability::Pull, Decision::Never)].into();
+    app.hub.save_entry(&app.vault, entry.clone()).unwrap();
+    assert!(!sign("open", Capability::Pull, false, true));
+    entry.access.clear();
+    entry.exceptions = vec![exception(&[], "github.com/me/open.git/*", Decision::Ask)];
+    app.hub.save_entry(&app.vault, entry).unwrap();
+    assert!(!sign("open", Capability::Pull, false, false));
+    app.asked();
+}
+
+#[test]
 fn asks_once_which_key_is_for_some_code() {
     let app = app();
     let key = sign::new_ssh_key("me");
@@ -763,6 +844,7 @@ fn says_what_happened_with_git_and_ssh() {
     };
     tell(Capability::Pull);
     let text = why();
+    assert!(text.contains("With an https:// address, Git only does it for the code of: github.com/octocat."), "{text}");
     assert!(text.starts_with("Pull acme/app.git at code.example.com:2222, just now:\n  It offered Main/Work (octocat), and the server took none."), "{text}");
     assert!(text.contains("the only key you can use there") && !text.contains("--repo"), "{text}");
     let mut story = tell(Capability::Pull);

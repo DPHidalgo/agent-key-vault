@@ -146,6 +146,8 @@ pub struct Settings {
     pub check_all: bool,
     /// Git and SSH ask the app for the keys in the vault.
     pub ssh: bool,
+    /// If they do, Git also uses SSH for the web addresses of each account, and its name and email there.
+    pub git: bool,
     /// Look once a day for a new version.
     pub updates: bool,
 }
@@ -171,6 +173,7 @@ impl Default for Settings {
             programs: vec![],
             check_all: false,
             ssh: false,
+            git: true,
             updates: true,
         }
     }
@@ -364,6 +367,9 @@ struct Grant {
     until: u64,
 }
 
+/// When the person's SSH settings changed, and the ones of Git.
+type ChangedAt = (Option<SystemTime>, [Option<SystemTime>; 2]);
+
 struct State {
     config: Config,
     locked_keyring: Option<LockedFile>,
@@ -387,10 +393,12 @@ struct State {
     env_files: HashMap<PathBuf, guard::Seen>,
     /// The servers SSH was told to ask the app about, and when its settings had changed then.
     ssh: Option<(Vec<String>, Option<SystemTime>)>,
+    /// The accounts Git was told about, and when the settings of SSH and Git had changed then.
+    git: Option<(Vec<crate::git::Account>, ChangedAt)>,
     /// The keys whose owner the app has already asked about since it started, by the ID of their entry.
     asked_whose: BTreeSet<String>,
-    /// Code that anyone can get, as far as the app has seen since it started.
-    public_code: BTreeSet<String>,
+    /// Whether anyone can get some code, and when the app looked.
+    public_code: BTreeMap<String, (bool, u64)>,
     /// The last times that Git and SSH wanted a key.
     stories: Vec<Story>,
     /// A newer version, and when the app last looked for one.
@@ -610,8 +618,9 @@ impl Hub {
             looking: None,
             env_files: HashMap::new(),
             ssh: None,
+            git: None,
             asked_whose: BTreeSet::new(),
-            public_code: BTreeSet::new(),
+            public_code: BTreeMap::new(),
             stories: vec![],
             update: None,
             looked_for_update: 0,
@@ -667,6 +676,9 @@ impl Hub {
         let is_different = self.rescan(&mut state);
         if let Err(error) = self.connect_ssh(&mut state) {
             self.tell(&mut state, Notice::new("SSH can’t use the vault", error.0, "settings"));
+        }
+        if let Err(error) = self.connect_git(&mut state) {
+            self.tell(&mut state, Notice::new("Git can’t use your accounts", error.0, "settings"));
         }
         let time = now();
         let mut expired = Vec::new();
@@ -1352,6 +1364,7 @@ impl Hub {
         keyring.contents.settings = settings;
         self.save_keyring(&mut state)?;
         self.connect_ssh(&mut state)?;
+        self.connect_git(&mut state)?;
         drop(state);
         self.announce();
         Ok(())
