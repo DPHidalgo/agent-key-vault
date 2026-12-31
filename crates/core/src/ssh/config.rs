@@ -14,7 +14,7 @@ use crate::{
 const START: &str = "# Agent Key Vault: Git and SSH use the keys in the vault for these. Turn it off in the app's settings.";
 const END: &str = "# End of Agent Key Vault";
 
-fn file(user: &Path) -> PathBuf {
+pub(super) fn file(user: &Path) -> PathBuf {
     user.join(".ssh/config")
 }
 
@@ -24,7 +24,7 @@ pub fn changed(user: &Path) -> Option<SystemTime> {
 }
 
 /// Whether SSH would run a program just by reading the settings, as with `Match exec`. When in doubt, it would.
-pub(super) fn runs_something(user: &Path) -> bool {
+pub(crate) fn runs_something(user: &Path) -> bool {
     let mut lines = Vec::new();
     let is_all = read(&file(user), &user.join(".ssh"), user, 0, &mut lines);
     !is_all || lines.iter().any(|words| words[0].eq_ignore_ascii_case("match") && words[1..].iter().any(|word| word.to_lowercase().contains("exec")))

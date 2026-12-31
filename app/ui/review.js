@@ -1,7 +1,9 @@
-// Going over the vaults: what doesn't work, what's repeated, what nobody uses and what lets agents do too much.
+// Going over the vaults: what doesn't work, what's repeated, what nobody uses and what lets agents do too much. And over
+// this computer, which can lack something that agents need.
 
 import { CAPABILITIES } from './access.js';
 import { canChange, changeKey } from './change.js';
+import { computer } from './doctor.js';
 import { ask, button, call, day, fromNow, h, icon, plural, say, some } from './dom.js';
 import { edit } from './editor.js';
 import { glyph } from './glyphs.js';
@@ -30,12 +32,15 @@ export function reviewPage(view, redraw, go) {
     redraw();
   }).catch(say);
   const locked = view.vaults.filter(({ isOpen }) => !isOpen).map(({ name }) => name);
+  const { isFine, section: here } = computer(view, redraw, go);
   return [
-    h('header', { class: 'title' }, h('div', {}, h('h1', {}, 'Review'), h('p', {}, 'What could be better in your vaults. Nothing changes by itself.'))),
-    last && !last.length && h('div', { class: 'calm' }, h('span', { class: 'tile' }, glyph('review')), h('div', {}, h('strong', {}, 'Everything is in order'),
+    h('header', { class: 'title' }, h('div', {}, h('h1', {}, 'Review'), h('p', {}, 'What could be better, here and in your vaults. Nothing changes by itself.'))),
+    !isFine && here,
+    last && !last.length && h('div', { class: 'calm' }, h('span', { class: 'tile' }, glyph('review')), h('div', {}, h('strong', {}, 'Your vaults are in order'),
       h('p', { class: 'hint' }, 'Nothing is repeated, expired, forgotten or too free.'))),
     last && [...Map.groupBy(last, ({ problem }) => problem)].map(([problem, findings]) => section(problem, findings, view, go)),
     locked.length > 0 && h('p', { class: 'hint' }, `Not in this review, because ${locked.length === 1 ? 'it’s' : 'they’re'} locked: ${locked.join(', ')}.`),
+    isFine && here,
   ];
 }
 

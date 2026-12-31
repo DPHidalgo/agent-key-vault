@@ -9,17 +9,20 @@ use crate::{
     proto::HttpRequest,
 };
 
+/// The server and the path in any of the ways to write an address, as they're written.
+pub(crate) fn parts(text: &str) -> Option<(&str, &str)> {
+    let (has_scheme, rest) = text.trim().split_once("://").map_or((false, text.trim()), |(_, rest)| (true, rest));
+    let rest = rest.split_once('@').filter(|(user, _)| !user.contains('/')).map_or(rest, |(_, rest)| rest);
+    let is_port = |path: &str| path.split('/').next().is_some_and(|port| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()));
+    let is_place = |(host, path): &(&str, &str)| !has_scheme && !host.contains('/') && !is_port(path);
+    rest.split_once(':').filter(is_place).or_else(|| rest.split_once('/'))
+}
+
 /// `github.com/owner` or `github.com/owner/code`, from any of the ways to write it: `https://github.com/owner/code.git` or
 /// `git@github.com:owner/code.git`.
 pub fn clean(text: &str) -> Result<String> {
     let invalid = || Error(format!("“{}” doesn't say whose code it is. It should look like github.com/owner or github.com/owner/code.", text.trim()));
-    let (has_scheme, rest) = text.trim().split_once("://").map_or((false, text.trim()), |(_, rest)| (true, rest));
-    let rest = rest.split_once('@').filter(|(user, _)| !user.contains('/')).map_or(rest, |(_, rest)| rest);
-    let is_port = |path: &str| path.split('/').next().is_some_and(|port| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()));
-    let (host, path) = match rest.split_once(':').filter(|(host, path)| !has_scheme && !host.contains('/') && !is_port(path)) {
-        Some(parts) => parts,
-        None => rest.split_once('/').ok_or_else(invalid)?,
-    };
+    let (host, path) = parts(text).ok_or_else(invalid)?;
     let host = http::clean_host(host).map_err(|_| invalid())?;
     let path = path.trim_matches('/');
     let path = path.strip_suffix("/*").unwrap_or(path);

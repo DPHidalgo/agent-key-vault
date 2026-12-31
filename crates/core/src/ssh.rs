@@ -23,16 +23,17 @@ use crate::{
     hub::{Hub, Offer, Story},
     ipc::{self, Stream},
     model::Capability,
+    paths,
     peer::{self, Peer},
     repos,
     sign::{Reader, put},
 };
 
 pub use config::{changed, set_config};
-pub(crate) use config::{names, uses};
+pub(crate) use config::{names, runs_something, uses};
 pub(crate) use login::Login;
 pub use login::is_git;
-pub(crate) use servers::{is_known as knows, named, page_of, visited};
+pub(crate) use servers::{has_visited, is_known as knows, named, page_of, visited};
 
 const LARGEST_MESSAGE: usize = 256 * 1024;
 /// The `ssh` that came with the system. Any other could say one thing and do another.
@@ -349,11 +350,35 @@ fn find_route(program: &str, order: &Order, user: &Path) -> Option<Route> {
         return None;
     }
     let mut command = std::process::Command::new(program);
+    // SSH always reads the settings of whoever runs it, and tests have their own.
+    if user != paths::user_home() {
+        command.arg("-F").arg(Some(config::file(user)).filter(|file| file.exists()).unwrap_or_else(|| "none".into()));
+    }
     command.arg("-G").args(&order.options).arg("--").arg(&order.destination).stdin(std::process::Stdio::null());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
     let output = command.output().ok().filter(|o| o.status.success())?;
     Some(read_route(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// What the person's settings say about going to a server.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Habit {
+    /// The real one, with its port.
+    pub host: String,
+    /// The keys they name, and the public half of the ones that are there.
+    pub files: Vec<String>,
+    pub named: Vec<Vec<u8>>,
+    /// It doesn't try any other.
+    pub is_only: bool,
+}
+
+/// Asks SSH what it would do, without going anywhere. Nil if it would have to run something to know.
+pub(crate) fn habit(host: &str, user: &Path) -> Option<Habit> {
+    let program = PROGRAMS.iter().find(|program| Path::new(program).exists())?;
+    let route = find_route(program, &Order { destination: host.into(), is_known: true, ..Default::default() }, user)?;
+    let named = route.files.iter().filter_map(|file| key_in(file, user, user)).collect();
+    Some(Habit { host: route.address(), named, is_only: route.is_only, files: route.files })
 }
 
 fn read_route(settings: &str) -> Route {

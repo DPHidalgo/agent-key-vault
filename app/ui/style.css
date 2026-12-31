@@ -291,6 +291,7 @@ tbody th { min-width: 190px; padding-right: 20px; }
 .empty .row { margin-top: 6px; }
 .empty .card { width: 100%; max-width: 560px; margin-top: 8px; text-align: left; }
 .tile { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--good-back); color: var(--strong); }
+.tile.bad { background: var(--bad-back); color: var(--bad); }
 .empty > .tile { width: 56px; height: 56px; border-radius: 16px; }
 .empty > .tile .glyph { width: 28px; height: 28px; stroke-width: 1.1; }
 .emblem { width: 64px; height: 64px; }
@@ -311,7 +312,6 @@ tbody th { min-width: 190px; padding-right: 20px; }
 .suggestion h2 { font-weight: 600; }
 .suggestion .ticks { margin-top: 4px; font-size: 12px; }
 .suggestion menu { grid-column: 2; margin-top: 8px; }
-.suggestion .tile.bad { background: var(--bad-back); color: var(--bad); }
 .uses { margin: 6px 0; }
 .uses li { gap: 6px; }
 .uses li > span:first-child { flex: 1; color: var(--soft); }
@@ -471,7 +471,7 @@ button.program[aria-pressed='true'] { background: var(--chosen); }
   .paper .small { color: #5b6a65; font-size: 12px; }
 }
 
-.toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); max-width: 80%; padding: 10px 18px; border-radius: 12px; background: light-dark(#17211f, #e7edeb); color: light-dark(#fff, #17211f); box-shadow: 0 10px 32px rgb(0 0 0 / 0.24); overflow-wrap: anywhere; }
+.toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); max-width: 80%; padding: 10px 18px; border-radius: 12px; background: light-dark(#17211f, #e7edeb); color: light-dark(#fff, #17211f); box-shadow: 0 10px 32px rgb(0 0 0 / 0.24); overflow-wrap: anywhere; white-space: pre-line; }
 
 @media (prefers-color-scheme: dark) {
   input[type='checkbox']:checked { background-image: var(--dark-tick); }

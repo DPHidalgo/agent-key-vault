@@ -73,7 +73,7 @@ fn instructions() -> String {
          - For web APIs use http_request. The app adds the key where the service wants it, or you write {{{{FIELD}}}} there: describe_entry says which.\n\
          - To send or save files, or for answers that take more than a minute, run in your shell `akv http ENTRY METHOD URL -F file=@PATH -o FILE`\n\
          - For command line tools that need a key, run in your shell `akv run -e ENTRY -- COMMAND`\n\
-         - Git and SSH can take their keys from the app by themselves. Run them as always, without options or settings about keys. If one fails, `akv why` says what happened and what to do.\n\
+         - Git and SSH can take their keys from the app by themselves. Run them as always, without options or settings about keys. If one fails, `akv why` says what happened and what to do, and `akv doctor` what this computer lacks.\n\
          - If you don't trust what a command does with a key, add --fake after run: it gets a made-up one, and the app puts the real one in its https requests.\n\
          - In .env files, write links instead of values: API_KEY=akv://Entry/FIELD, and run `akv run --env-file .env -- COMMAND`\n\
          - An MCP server that needs a key gets it like that, too: links in its env, and `akv run -- COMMAND` to start it.\n\

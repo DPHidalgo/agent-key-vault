@@ -6,20 +6,6 @@ use crate::{leaks::Place, proto::Piece};
 const KEY: &str = "sk-0123456789abcdef";
 
 impl App {
-    fn user(&self) -> PathBuf {
-        self.folder.path().join("home/user")
-    }
-
-    fn write(&self, path: &str, text: &str) -> PathBuf {
-        let path = self.user().join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, text).unwrap();
-        // The guard waits until whoever is writing has finished.
-        let earlier = std::time::SystemTime::now() - Duration::from_secs(60);
-        fs::File::options().write(true).open(&path).unwrap().set_modified(earlier).unwrap();
-        path
-    }
-
     fn suggestions(&self) -> Vec<String> {
         let kind = |s: &Suggestion| serde_json::to_value(s).unwrap()["id"].as_str().unwrap().split(':').next().unwrap().to_string();
         self.hub.view().suggestions.iter().map(kind).collect()

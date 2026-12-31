@@ -52,6 +52,10 @@ pub fn run() -> Result {
     fs::write(plain(&home).join(".env"), "PORT=3000\nSESSION_SECRET=left-in-plain-text-1\n").map_err(|e| e.to_string())?;
     let servers = r#"{"mcpServers": {"echo": {"command": "echo-mcp", "args": ["-v"], "env": {"ECHO_TOKEN": "left-in-plain-text-2"}}}}"#;
     fs::write(plain(&home).join(".mcp.json"), servers).map_err(|e| e.to_string())?;
+    // An agent that was connected before the app was moved.
+    let codex = home.join("user/.codex/config.toml");
+    fs::create_dir_all(codex.parent().expect("a folder")).map_err(|e| e.to_string())?;
+    fs::write(&codex, "[mcp_servers.agent-key-vault]\ncommand = \"/gone/akv\"\nargs = [\"mcp\"]\n").map_err(|e| e.to_string())?;
 
     let binary = |name: &str| root().join("target/debug").join(format!("{name}{}", env::consts::EXE_SUFFIX));
     let process = Command::new(binary("agent-key-vault")).env("AKV_HOME", &home).env("AKV_TEST_SCRIPT", &script).stdout(Stdio::piped()).spawn();
@@ -172,6 +176,20 @@ pub fn run() -> Result {
     let servers = fs::read_to_string(plain(&app.home).join(".mcp.json")).map_err(|e| e.to_string())?;
     let is_right = [r#""args": ["run", "--", "echo-mcp", "-v"]"#, r#""ECHO_TOKEN": "akv://"#].iter().all(|part| servers.contains(part));
     check(is_right && servers.contains(&*binary("akv").to_string_lossy()), "The MCP server starts with akv, and gets its key from a link", &servers)?;
+
+    let text = fs::read_to_string(codex).map_err(|e| e.to_string())?;
+    check(
+        !text.contains("/gone/") && text.contains(&binary("akv").to_string_lossy().replace('\\', "\\\\")),
+        "The agent starts the akv of this app again",
+        &text,
+    )?;
+    check(git().contains("name = Ana") && git().contains("email = ana@example.com"), "Git knows who the commits are from", &git())?;
+    #[cfg(unix)]
+    {
+        let link = app.home.join("user/.local/bin/akv");
+        let is_right = fs::read_link(&link).is_ok_and(|target| target == binary("akv"));
+        check(is_right, "Terminals find akv", &format!("{} isn't a link to it", link.display()))?;
+    }
 
     for file in files(&app.home).into_iter().filter(|f| !f.ends_with("ui.js")) {
         let bytes = fs::read(&file).unwrap_or_default();

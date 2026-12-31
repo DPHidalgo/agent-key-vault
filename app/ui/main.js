@@ -129,7 +129,7 @@ function overview() {
     h('div', { class: 'card' },
       step('scan', 'Bring in the keys you already have', 'Finds the ones in plain text on this computer, and checks which still work.', 'Find…', () => go({ name: 'find' })),
       step('key', 'Add one by hand', 'An API key, a login, a one-time code or several lines together.', 'New entry…', newEntry),
-      step('pulse', 'Connect your agents', 'Claude Code, Codex or any other that speaks MCP.', 'Connect…', goToAgents)));
+      step('review', 'Set this computer up', 'Claude Code, Codex, the terminal and Git. All at once, if you want.', 'Set up…', () => go({ name: 'review' }))));
 }
 
 function newEntry() {

@@ -33,7 +33,7 @@ Get it from [Releases](https://github.com/DPHidalgo/agent-key-vault/releases/lat
 
 Apple and Microsoft don't know this app yet, so your computer stops it the first time. On macOS, open it, then go to System Settings › Privacy & Security and click **Open Anyway**. On Windows, click **More info** and **Run anyway**.
 
-Choose a password, and click **Connect** next to your agent in Settings. Any other agent can use the `akv` command or its MCP server, `akv mcp`.
+Choose a password, open **Review** and click **Set it all up**. That's your agents, the terminal and Git, in one go. Any other agent can use the `akv` command or its MCP server, `akv mcp`.
 
 Then tell your agent, from the sofa:
 
@@ -49,6 +49,7 @@ You don't have to learn any commands. That's what the agent is for.
 - *"Deploy this with my Cloudflare key."*
 - *"Did I leave any keys lying around in this project? Be honest."*
 - *"Which of my keys are dead?"*
+- *"Git won't let me push. It worked yesterday, and I swear I didn't touch anything."*
 - *"Go over my vault and tell me what I'd be ashamed of."*
 - *"I need a RevenueCat key in the vault. Send me the form."*
 - *"Make a new webhook secret, and don't show it to anyone. Not even me."*
@@ -123,6 +124,7 @@ It looks once a day without getting in the way, and nothing it reads leaves your
 | **Move in from plain text** | `akv scan --save`<br>Finds, checks and saves what's lying around. |
 | **Tidy up a project** | `akv clean .env`<br>The keys go to the vault and the file gets links. Also for `.mcp.json` and the settings of your agents. |
 | **Look for leaks** | `akv leaks`<br>Where there are copies of your keys, without showing them. |
+| **Find out why it fails** | `akv doctor`<br>What's wrong with this computer: agents that aren't connected, SSH settings that get in the way, a key that isn't the one for that code. The app has a button for most of it. |
 
 The MCP server offers the same things as tools, except running commands, reading values, and sending or saving files.
 
@@ -236,6 +238,11 @@ CHECK
 
   akv why
       What happened the last times that Git or SSH asked the app for a key, and what to do if it failed.
+
+  akv doctor [--json]
+      What this computer lacks so that agents, Git and SSH get along with the vault: which agents are connected, if
+      the terminal finds akv, which key and which author the code in this folder has, and settings that get in the
+      way. Changes nothing. Exits with 1 if something is broken.
 
   akv wait ID
       Waits for an earlier request. Run it in the background to be told when it's answered.

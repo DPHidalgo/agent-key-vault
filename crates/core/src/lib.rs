@@ -28,6 +28,7 @@ pub mod services;
 pub mod sign;
 pub mod ssh;
 pub mod template;
+pub mod terminal;
 pub mod updates;
 pub mod vault;
 pub mod when;

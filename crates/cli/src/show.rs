@@ -5,7 +5,7 @@ use akv_core::{
     leaks::Place,
     model::{Capability, Decision, Exception, FieldKind, Verdict},
     now,
-    proto::{FieldSummary, Flagged, Outcome, Problem, Reply, Sighting, Summary},
+    proto::{Check, FieldSummary, Flagged, Health, Outcome, Problem, Reply, Sighting, Summary},
     ssh, when,
 };
 
@@ -361,6 +361,29 @@ pub fn findings(reply: &Reply) -> String {
         text += &format!("  {advice}\n\n");
     }
     text + "Nothing has changed. `akv organize` renames, moves and deletes, and the user decides once about the whole plan.\n" + &locked(reply)
+}
+
+/// What's wrong with this computer first, and what's fine in as few words as it takes.
+pub fn checks(checks: &[Check]) -> String {
+    let of = |health| checks.iter().filter(move |check| check.health == health);
+    let mut text = String::new();
+    for (health, title) in [(Health::Broken, "Broken"), (Health::Better, "Could be better")] {
+        let lines = of(health).map(|check| {
+            let more = [&check.detail, &check.fix].into_iter().filter(|text| !text.is_empty()).map(|text| format!("    {text}\n")).collect::<String>();
+            format!("  {}\n{more}", check.title)
+        });
+        let lines: String = lines.collect();
+        if !lines.is_empty() {
+            text += &format!("{title}\n{lines}\n");
+        }
+    }
+    if text.is_empty() {
+        text += "Everything is in order.\n\n";
+    } else {
+        text += "The app has a button for most of it, in Review. `akv why` says why Git or SSH didn't get a key.\n\n";
+    }
+    let fine = of(Health::Fine).map(|check| if check.detail.is_empty() { check.title.clone() } else { format!("{}: {}", check.title, check.detail) });
+    text + "Fine\n" + &fine.map(|line| format!("  {}\n", line.trim_end_matches('.'))).collect::<String>()
 }
 
 pub fn leaks(found: &[Sighting]) -> String {

@@ -458,6 +458,32 @@
     }
     document.querySelector('#go-review').click();
     await title('Review');
+    // This computer goes first, because an agent of it can't start akv.
+    const lacks = (start) => [...document.querySelectorAll('#computer .setting')].find((item) => item.innerText.trim().startsWith(start));
+    const isFine = (words) => [...document.querySelectorAll('#computer .ticks li')].some((item) => item.textContent.includes(words));
+    const LOST = 'Codex can’t start akv';
+    await until('what’s wrong with this computer', () => lacks(LOST));
+    expect(document.querySelector('main section').id === 'computer' && lacks(LOST).innerText.includes('/gone/akv, which isn’t there any more'), 'It says why');
+    await press('Fix it', lacks(LOST));
+    await until('Codex to be right', () => !lacks(LOST) && isFine('Codex is connected'));
+    if ((await invoke('view')).platform !== 'windows') {
+      const OFF = 'Git and SSH don’t use the keys in the vault';
+      expect(lacks(OFF) && lacks('akv isn’t in the terminal'), 'There are several things to do');
+      await press('Set it all up');
+      await until('all of it to be right', () => !lacks(OFF) && isFine('Git and SSH use the keys in the vault') && isFine('akv works in the terminal'));
+      expect(!buttons().some((item) => item.textContent === 'Set it all up'), 'There’s nothing left to do together');
+      await until('it to say so', () => document.querySelector('.toast')?.textContent.startsWith('Done.'));
+      expect(lacks('This computer has never been to git.localhost:1').innerText.includes('ssh -p 1 git.localhost'), 'It says how to meet a server');
+      await invoke('set_settings', { settings: { ...(await invoke('view')).settings, ssh: false } });
+    }
+    await press('Set it…', lacks('Git doesn’t know who your commits are from'));
+    const whose = await box();
+    type(labeled('Name', whose).querySelector('input'), 'Ana');
+    type(labeled('Email', whose).querySelector('input'), 'ana@example.com');
+    await press('Save', whose);
+    await closed();
+    await until('Git to know it', () => isFine('Commits are from Ana <ana@example.com>'));
+    await log('ok   The app says what this computer lacks, and fixes it');
     const part = (start) => [...document.querySelectorAll('main section')].find((item) => item.textContent.startsWith(start));
     const about = (start, name) => [...(part(start)?.querySelectorAll('.setting') ?? [])].find((item) => item.querySelector('.link')?.textContent === name);
     const [SAME, NOWHERE, LOOSE] = ['The same key more than once', 'Nobody has said where they go', 'Agents can do harm without asking'];

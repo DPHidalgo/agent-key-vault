@@ -29,7 +29,7 @@ pub(super) struct Kept {
     pub skipped: Vec<String>,
     /// Copies the person doesn't mind: an entry and a file.
     ignored: BTreeSet<(String, PathBuf)>,
-    linked: Vec<Linked>,
+    pub linked: Vec<Linked>,
     /// Keys in files that the person has heard about, and those they want to leave there.
     told: BTreeMap<PathBuf, BTreeSet<String>>,
     left: BTreeMap<PathBuf, BTreeSet<String>>,
@@ -177,7 +177,7 @@ fn replace(path: &Path, text: &str, tool: &str, new: impl FnMut(&str, &str) -> O
     if scan::is_env_file(path) { Some(dotenv::replace(text, new)) } else { mcp::replace(path, text, tool, new) }
 }
 
-fn read_file(path: &Path) -> Result<Zeroizing<String>> {
+pub(super) fn read_file(path: &Path) -> Result<Zeroizing<String>> {
     if !scan::is_env_file(path) && !mcp::can_be_read(path) {
         bail!("Only .env files and the settings of MCP servers can have links.");
     }
@@ -189,7 +189,7 @@ fn read_file(path: &Path) -> Result<Zeroizing<String>> {
 }
 
 /// Changes the file in one step, unless someone else has changed it since it was read.
-fn write_file(path: &Path, before: &str, after: &str) -> Result<()> {
+pub(super) fn write_file(path: &Path, before: &str, after: &str) -> Result<()> {
     if *read_file(path)? != before {
         bail!("The file has just changed. Try again.");
     }
@@ -552,7 +552,7 @@ impl Hub {
 
     /// How a file starts `akv`. Other people can have a copy of a project, so there it's only its name, if terminals know
     /// it here.
-    fn tool_for(&self, path: &Path) -> Result<String> {
+    pub(super) fn tool_for(&self, path: &Path) -> Result<String> {
         let tool = paths::lasting_tool()?;
         let first = path.strip_prefix(&self.user).ok().and_then(|p| p.iter().next()).unwrap_or_default().to_string_lossy();
         let is_of_person = first.starts_with('.') || ["Library", "AppData"].contains(&&*first);
