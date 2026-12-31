@@ -4,6 +4,7 @@ import { CAPABILITIES, PRESETS } from './access.js';
 import { lineEditor, hostsBox, readHosts } from './editor.js';
 import { agentName, button, call, doubt, filler, h, icon, labeled, nameOf, numberButtons, passwordInput, plural, say, select, toggle, whyNumber } from './dom.js';
 import { glyph } from './glyphs.js';
+import { planParts, PLAN_ENDS } from './plan.js';
 import { unlockForm } from './vault.js';
 
 const SETTLES_AFTER = 800;
@@ -124,6 +125,24 @@ const WHAT_CHANGES = {
 export const planNotes = (steps) => Object.entries(WHAT_CHANGES).filter(([action]) => steps.some((step) => step.action === action)).map(([, text]) => text).join(' ');
 
 const cards = {
+  plan(request) {
+    const { reason, needs } = request;
+    const message = messageBox();
+    const submit = button('Allow', () => call('allow_plan', { request: request.id, ...parts.read(), message: message.value }), { class: 'primary' });
+    const parts = planParts(request, submit);
+    return [
+      h('h2', {}, h('span', {}, agentName(request), ' needs ', h('strong', {}, needs.length === 1 ? needs[0].entryName : plural(needs.length, 'entry', 'entries')), ' for a task')),
+      doubt(request),
+      reason && h('p', { class: 'notes' }, reason),
+      parts.list,
+      parts.care && h('p', { class: 'hint' }, parts.care),
+      parts.limits,
+      h('p', { class: 'hint' }, `Take out what you don’t like. ${PLAN_ENDS}`),
+      message,
+      h('menu', {}, refuse(request, message), submit),
+    ];
+  },
+
   organize(request) {
     const { steps } = request;
     const entries = plannedFor(steps);

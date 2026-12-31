@@ -4,6 +4,7 @@
 import { CAPABILITIES } from './access.js';
 import { agentName, button, call, doubt, filler, h, icon, iconButton, nameOf, numberButtons, passwordInput, place, plural, say, toggle, whyNumber } from './dom.js';
 import { emblem, glyph } from './glyphs.js';
+import { planParts, PLAN_ENDS } from './plan.js';
 import { codeName, fillIn, hostOf, keyButtons, plannedFor, planNotes, waysToLast, whyOnce, WITH_CARE } from './requests.js';
 
 const SETTLES_AFTER = 800;
@@ -220,6 +221,24 @@ const cards = {
     ];
   },
 
+  plan(row) {
+    const { reason, needs } = row.request;
+    const submit = button('Allow', () => answer(async () => {
+      await call('allow_plan', { request: row.request.id, ...parts.read(), message: '' });
+      ended(row, 'Allowed');
+    }), { class: 'primary' });
+    const parts = planParts(row.request, submit);
+    return [
+      head(h('span', { class: 'icon large many' }, glyph('review')), [agentName(row.request), ` needs ${needs.length === 1 ? needs[0].entryName : plural(needs.length, 'entry', 'entries')} for a task`], reason),
+      doubt(row.request),
+      parts.list,
+      parts.care && hint(parts.care),
+      parts.limits,
+      hint(PLAN_ENDS),
+      actions(button('Refuse', () => refuse([row])), submit),
+    ];
+  },
+
   organize(row) {
     const { steps } = row.request;
     const entries = plannedFor(steps);
@@ -330,6 +349,7 @@ function listCard() {
         number: () => ({ name: request.agent, line: 'Choose the number it shows you', drawing: 'show', step: 'Confirm' }),
         key: () => ({ name: codeName(request.code), line: 'Which key is for it?', drawing: 'key', step: 'Choose' }),
         organize: () => ({ name: `Tidy up ${plural(plannedFor(request.steps).length, 'entry', 'entries')}`, image: { symbol: '✦' }, line: `${request.agent} has a plan`, drawing: 'show', step: 'See', isRisky: request.steps.some(({ action }) => action === 'delete'), tag: 'Delete' }),
+        plan: () => ({ name: `A task with ${plural(request.needs.length, 'entry', 'entries')}`, image: { symbol: '✓', color: '#174540' }, line: request.reason, drawing: 'show', step: 'See' }),
         brake: () => ({ name: request.agent, image: { color: '#ad3527' }, line: `Is stopped. ${request.reason}`, drawing: 'stop', step: 'See' }),
         unlock: () => ({ name: vault?.name ?? 'Agent Key Vault', image: vault?.icon, line: 'Is locked', drawing: 'open', step: 'Unlock' }),
       }[request.kind]();

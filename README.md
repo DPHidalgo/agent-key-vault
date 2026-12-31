@@ -102,6 +102,7 @@ It looks once a day without getting in the way, and nothing it reads leaves your
 | | |
 | --- | --- |
 | **Find the right one** | `akv list stripe refunds`, then `akv show Stripe`<br>Everything about it, except the values. |
+| **Ask for it all at once** | `akv plan --reason 'Weekly report' Stripe=read Supabase=read,run`<br>You cross out what you don't like and say yes once. It ends by itself. |
 | **Call an API** | `akv http Stripe GET https://api.stripe.com/v1/balance`<br>The app makes the request, and puts the key where Stripe wants it. It never reaches the agent, even if the server repeats it. |
 | **Run a command** | `akv run -e Cloudflare -- npx wrangler deploy`<br>Each line of the entry becomes an environment variable, hidden in the output. |
 | **Run it with fake keys** | `akv run --fake -e Stripe -- node report.js`<br>The app puts the real ones in its requests to Stripe. The command can print the fake ones, leak them or frame them. |
@@ -135,6 +136,12 @@ FIND
       Everything about one entry: instructions, what you may do, documentation, scopes and examples.
 
 USE
+  akv plan --reason TEXT [--for 1h] [--uses 100] ENTRY=WHAT[,WHAT]...
+      Asks for everything a task needs before it starts, so the user answers once. They can take things
+      out, and it ends by itself. WHAT is read or write (web requests), run, code, edit, pull, push, ssh
+      or sign. Deleting, new places and reading values always ask on their own.
+      akv plan --reason 'Weekly report' Stripe=read Supabase=read,run
+
   akv http ENTRY METHOD URL [-H 'Name: value']... [-d DATA|@FILE|@-] [-F NAME=VALUE|NAME=@FILE]...
            [-o FILE] [-i] [--timeout SECONDS] [--save FIELD=path.in.json]...
       Makes a web request from the app, which adds the key if it knows how the service takes it:
@@ -265,6 +272,8 @@ On a Mac, a notice drops from the menu bar icon and stays until you answer. You 
 Nothing takes the keyboard or opens under your pointer, and buttons ignore clicks for a moment after they appear, so you can't approve something by accident. If you'd rather have silence, only the number on the icon changes.
 
 Allow it once, for an hour, until you lock the vault, or always. For that entry, for the whole vault, or only for exactly this: the same address, command or repository, and nothing else. You can send the agent a message with your answer. If several requests are waiting, answer them one by one or all together.
+
+An agent that knows what it's doing can ask for the whole task before it starts. You cross out what you don't like, choose for how long and how many uses, and go and make some coffee. Deleting things and new places still ask you, and whatever you handle with care is out unless you put it in.
 
 It also takes hints. Say yes to the same thing five times and it offers to stop asking. Forget about a key for 90 days and it asks if you still need it. You don't, but it asks.
 

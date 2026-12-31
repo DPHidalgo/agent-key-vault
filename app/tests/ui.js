@@ -121,6 +121,27 @@
     await until('the cards to go', () => !document.querySelector('article'));
     await log('ok   Several requests are approved together');
 
+    // Everything a task needs, in one card
+    (await until('the plan', () => document.querySelector('#go-requests'))).click();
+    card = await until('its card', () => [...document.querySelectorAll('article')].find((item) => item.innerText.includes('for a task')));
+    expect(['2 entries', 'The report of the week'].every((part) => card.innerText.includes(part)) && !card.innerText.includes('Read from the web'), 'It only has what isn’t allowed yet');
+    const chips = [...card.querySelectorAll('.choice')];
+    expect(chips.length === 2 && chips.every((chip) => chip.textContent === 'Run commands'), 'It says what it needs from each one');
+    await until('the buttons', () => getComputedStyle(buttons(card).find((item) => item.textContent === 'Allow')).pointerEvents !== 'none');
+    chips.forEach((chip) => chip.click());
+    expect(buttons(card).find((item) => item.textContent === 'Allow').disabled, 'Something has to be left in it');
+    chips[0].click();
+    expect(card.querySelector('select').value === '30' && card.querySelector('input[type=number]').value === '5', 'It starts with what the agent said');
+    await press('Allow', card);
+    await until('the card to go', () => !document.querySelector('article'));
+    (await until('its first use', () => [...document.querySelectorAll('.item.plan')].find((item) => item.textContent.includes('1 / 5')))).click();
+    form = await box();
+    expect(form.innerText.includes('The report of the week') && form.innerText.includes('Echo') && !form.innerText.includes('Weekly'), 'It says what’s in it');
+    await press('End it now', form);
+    await closed();
+    await until('it to go', () => !document.querySelector('.item.plan'));
+    await log('ok   A whole task is approved from one card');
+
     // One by one, in the notice of a Mac. It's another page, so a script of its own uses it.
     if ((await invoke('view')).platform === 'macos') {
       await log('ONE BY ONE');

@@ -319,6 +319,8 @@ fn speaks_mcp() {
         r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"get_code","arguments":{"entry":"Open","field":"API_KEY"}}}"#,
         r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"check_leaks","arguments":{"paths":[]}}}"#,
         r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"review_entries","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"plan_task","arguments":{"reason":"A report","needs":[{"entry":"Open","for":["edit","run"]}],"minutes":5}}}"#,
+        r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"plan_task","arguments":{"reason":"A report","needs":[{"entry":"Open","for":["delete"]}]}}}"#,
     ];
     let mut child = app.command(&["mcp"]).stdin(Stdio::piped()).spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
@@ -330,8 +332,8 @@ fn speaks_mcp() {
     let (_, text) = finish(child.wait_with_output().unwrap());
     let replies: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let reply = |id: u64| replies.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no reply {id}: {text}"));
-    assert_eq!(replies.len(), 10);
-    assert_eq!(reply(2)["result"]["tools"].as_array().unwrap().len(), 15);
+    assert_eq!(replies.len(), 12);
+    assert_eq!(reply(2)["result"]["tools"].as_array().unwrap().len(), 16);
     assert!(reply(3)["result"]["content"][0]["text"].as_str().unwrap().contains("Careful"));
     assert!(reply(4)["result"]["content"][0]["text"].as_str().unwrap().contains("Saved NEW"));
     assert_eq!(reply(5)["result"]["isError"], true);
@@ -340,6 +342,8 @@ fn speaks_mcp() {
     assert_eq!(reply(8)["result"]["isError"], true);
     assert_eq!(reply(9)["result"]["isError"], true);
     assert!(reply(10)["result"]["content"][0]["text"].as_str().unwrap().contains("The same key in more than one entry"), "{text}");
+    assert_eq!(reply(11)["result"]["content"][0]["text"], "You can already do all of that without asking.", "{text}");
+    assert!(reply(12)["result"]["isError"] == true && reply(12).to_string().contains("“delete” can't be in a plan"), "{text}");
     assert!(!text.contains(SECRET));
 }
 
@@ -371,6 +375,36 @@ fn tidies_up_with_one_yes() {
         (&["organize", "--rename", "Bank", "--delete", "Bank"], "--rename “Bank” to what?"),
         (&["organize", "--json", r#"[{"action": "burn", "entry": "Bank"}]"#], "That JSON isn't valid"),
         (&["organize", "--move", "Bank", "Nowhere"], "Nowhere"),
+    ] {
+        let (code, text) = app.akv(arguments);
+        assert!(code == 1 && text.contains(wanted), "{arguments:?}: {text}");
+    }
+}
+
+#[test]
+fn asks_for_a_whole_task_at_once() {
+    let app = app(tool());
+    let arguments = ["plan", "--reason", "Weekly report", "--for", "2h", "--uses", "20", "Careful=run,read,push", "Main/Open=run", "--wait", "0"];
+    let (code, text) = app.akv(&arguments);
+    assert!(code == 3 && text.contains("akv wait"), "{text}");
+    let request = app.hub.view().requests.pop().unwrap();
+    let RequestKind::Plan { reason, needs, minutes, uses, .. } = &request.kind else { panic!("{request:?}") };
+    assert_eq!((reason.as_str(), *minutes, *uses, needs.len()), ("Weekly report", 120, 20, 1));
+    let chosen = [(needs[0].entry.clone(), vec![Fetch, Run])].into();
+    app.hub.allow_plan(&request.id, &chosen, *minutes, *uses, "Go on").unwrap();
+    let (code, text) = app.akv(&arguments);
+    let parts = ["for 2 hours and up to 20 uses: Careful (read, run).", "didn't need to ask for Open (run)", "took out Careful (push)", "They said: Go on"];
+    assert!(code == 0 && parts.iter().all(|part| text.contains(part)), "{text}");
+    assert_eq!(app.akv(&["run", "-e", "Careful", "--wait", "0", "--", tool().to_str().unwrap(), "version"]).0, 0);
+    assert_eq!(app.hub.view().plans[0].used, 1);
+
+    for (arguments, wanted) in [
+        (&["plan", "--reason", "Why"][..], "Say what the task needs"),
+        (&["plan", "Careful=run"], "with a reason"),
+        (&["plan", "--reason", "Why", "Careful"], "'Careful=read,run'"),
+        (&["plan", "--reason", "Why", "Careful=see"], "“see” can't be in a plan. Use read, write"),
+        (&["plan", "--reason", "Why", "--for", "never", "Careful=run"], "has to end"),
+        (&["plan", "--reason", "Why", "--uses", "many", "Careful=run"], "needs a number"),
     ] {
         let (code, text) = app.akv(arguments);
         assert!(code == 1 && text.contains(wanted), "{arguments:?}: {text}");

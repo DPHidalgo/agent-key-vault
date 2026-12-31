@@ -100,6 +100,12 @@ pub fn run() -> Result {
         Ok(())
     })?;
 
+    let (code, text) = akv(&["--wait", "20", "plan", "--reason", "The report of the week", "--for", "30m", "--uses", "5", "Echo=read,run", "Weekly=run"])?;
+    check(code == 0 && text.contains("5 uses: Echo (run).") && text.contains("took out Weekly (run)"), "The agent hears what's in its plan", &text)?;
+    let (code, text) = akv(&["--wait", "0", "run", "-e", "Echo", "--", &binary("akv").to_string_lossy(), "version"])?;
+    check(code == 0, "What's in it doesn't ask again", &text)?;
+    until(&lines, "approved from one card")?;
+
     if cfg!(target_os = "macos") {
         until(&lines, "ONE BY ONE")?;
         thread::scope(|scope| -> Result {

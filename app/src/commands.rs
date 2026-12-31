@@ -12,7 +12,7 @@ use akv_core::{
     activity::Record,
     dotenv, git,
     hub::{Answer, Changed, Hub, NightChoice, Settings, Sheet, Users, View, random_text},
-    model::{Access, Entry, Field, FieldKind, Icon, Tested},
+    model::{Access, Capability, Entry, Field, FieldKind, Icon, Tested},
     otp::Otp,
     programs::{self, Candidate, Proof},
     proto::{Finding, Outcome, Step},
@@ -82,6 +82,8 @@ commands! {
     answer(request: String, answer: Answer) { hub => hub.answer(&request, answer) }
     fill(request: String, vault: String, entry: Entry, message: String) { hub => hub.fill(&request, &vault, entry, &message) }
     choose_key(request: String, entry: String, everything: bool) { hub => hub.choose_key(&request, &entry, everything) }
+    allow_plan(request: String, chosen: BTreeMap<String, Vec<Capability>>, minutes: u64, uses: u32, message: String) { hub => hub.allow_plan(&request, &chosen, minutes, uses, &message) }
+    end_plan(plan: String) { hub => { hub.end_plan(&plan); Ok(()) } }
     look_for_leaks() { hub => hub.look_for_leaks(false).map(|_| ()) }
     look_in_folder(folder: PathBuf) { hub => hub.look_in_folder(&folder) }
     stop_looking() { hub => { hub.stop_looking(); Ok(()) } }
@@ -437,6 +439,8 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         answer,
         fill,
         choose_key,
+        allow_plan,
+        end_plan,
         confirm,
         set_remembers,
         set_opens_at_login,

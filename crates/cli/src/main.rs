@@ -15,10 +15,10 @@ use std::{
 
 use akv_core::{
     Error, Result, bail, git, ipc,
-    model::{Field, FieldKind, LARGEST_FILE, Scopes, Verdict},
+    model::{Capability, Field, FieldKind, LARGEST_FILE, Scopes, Verdict},
     otp::Otp,
     paths,
-    proto::{Action, Call, Changes, CredentialRequest, Op, Outcome, Reply, Save, Step, Summary, WantedField},
+    proto::{Action, Call, Changes, CredentialRequest, Op, Outcome, Reply, Save, Step, Summary, Task, TaskItem, WantedField},
     scan, when,
 };
 
@@ -34,6 +34,12 @@ FIND
       Everything about one entry: instructions, what you may do, documentation, scopes and examples.
 
 USE
+  akv plan --reason TEXT [--for 1h] [--uses 100] ENTRY=WHAT[,WHAT]...
+      Asks for everything a task needs before it starts, so the user answers once. They can take things
+      out, and it ends by itself. WHAT is read or write (web requests), run, code, edit, pull, push, ssh
+      or sign. Deleting, new places and reading values always ask on their own.
+      akv plan --reason 'Weekly report' Stripe=read Supabase=read,run
+
   akv http ENTRY METHOD URL [-H 'Name: value']... [-d DATA|@FILE|@-] [-F NAME=VALUE|NAME=@FILE]...
            [-o FILE] [-i] [--timeout SECONDS] [--save FIELD=path.in.json]...
       Makes a web request from the app, which adds the key if it knows how the service takes it:
@@ -150,6 +156,7 @@ fn main() -> ExitCode {
             print!("{}", show::entry(&find(&name, wait)?));
             Ok(0)
         }),
+        "plan" => plan(rest, wait),
         "http" => http::http(rest, wait),
         "run" => run::run(rest, wait),
         "request" => request(rest, wait),
@@ -616,6 +623,26 @@ fn organize(mut arguments: Arguments, wait: u64) -> Result<u8> {
         steps.push(Step { action, entry, to });
     }
     message(&ask(Op::Organize { steps }, wait)?)
+}
+
+/// Everything a task needs, asked at once.
+fn plan(mut arguments: Arguments, wait: u64) -> Result<u8> {
+    let mut task = Task::default();
+    while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            "--reason" => task.reason = arguments.value("--reason")?,
+            "--for" => task.minutes = when::minutes(&arguments.value("--for")?)?,
+            "--uses" => task.uses = arguments.value("--uses")?.parse().map_err(|_| Error("--uses needs a number.".into()))?,
+            option if option.starts_with('-') => bail!("Unknown option {option}."),
+            // The name of an entry can have an = too.
+            _ => {
+                let (entry, words) = argument.rsplit_once('=').ok_or_else(|| Error(format!("What for? Say it like this: '{argument}=read,run'")))?;
+                let capabilities = words.split(',').map(Capability::from_word).collect::<Result<_>>()?;
+                task.items.push(TaskItem { entry: entry.into(), capabilities });
+            }
+        }
+    }
+    message(&ask(Op::Plan(task), wait)?)
 }
 
 /// What comes after `--json`: the text itself, `@FILE`, or `@-` for standard input.

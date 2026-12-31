@@ -51,6 +51,14 @@ pub fn parse(text: &str) -> Result<u64> {
     end.ok_or_else(|| Error(format!("“{text}” isn't a time. Use 90m, 12h, 30d, a date like 2027-01-31, or never.")))
 }
 
+/// How many minutes there are until then: `90m`, `2h`.
+pub fn minutes(text: &str) -> Result<u64> {
+    match parse(text)? {
+        0 => Err(Error("It has to end some time.".into())),
+        end => Ok(end.saturating_sub(now()).div_ceil(60_000).max(1)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

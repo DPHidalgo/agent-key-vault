@@ -10,8 +10,8 @@ use std::{
 
 use akv_core::{
     Error, Result,
-    model::{FieldKind, Scopes},
-    proto::{Changes, CredentialRequest, HttpRequest, Op, Reply, Save, WantedField},
+    model::{Capability, FieldKind, Scopes},
+    proto::{Changes, CredentialRequest, HttpRequest, Op, Reply, Save, Task, TaskItem, WantedField},
     when,
 };
 use serde_json::{Value, json};
@@ -68,6 +68,7 @@ fn instructions() -> String {
          In your shell, `akv` is '{tool}'.\n\
          - Before asking the user for a credential, look for it with list_entries. If it's missing, use request_credentials, never the chat.\n\
          - describe_entry has the user's instructions, the documentation links and what each key can access. Read it before you use an entry for the first time.\n\
+         - If a task takes several steps, call plan_task first with everything it needs. The user answers once, instead of at each step.\n\
          - For web APIs use http_request. The app adds the key where the service wants it, or you write {{{{FIELD}}}} there: describe_entry says which.\n\
          - To send or save files, or for answers that take more than a minute, run in your shell `akv http ENTRY METHOD URL -F file=@PATH -o FILE`\n\
          - For command line tools that need a key, run in your shell `akv run -e ENTRY -- COMMAND`\n\
@@ -107,6 +108,35 @@ fn tools() -> Value {
             "description": "Everything about one entry except its values: the user's instructions, what you may do, documentation links, scopes and examples.",
             "inputSchema": { "type": "object", "properties": { "entry": entry }, "required": ["entry"] },
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        },
+        {
+            "name": "plan_task",
+            "description": "Ask for everything a task needs before you start, so the user answers once instead of at each step. They can take things out, and it ends by itself after a while or after so many uses. Deleting things, new places and reading values always ask on their own.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "reason": text("What the task is, in one sentence for the user"),
+                    "needs": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "entry": entry,
+                                "for": {
+                                    "type": "array",
+                                    "items": { "type": "string", "enum": Capability::WORDS.map(|(word, _)| word) },
+                                    "description": "read and write are for web requests, run for `akv run`, code for one-time codes, edit to save and describe, and the rest for Git and SSH"
+                                }
+                            },
+                            "required": ["entry", "for"]
+                        }
+                    },
+                    "minutes": { "type": "integer", "minimum": 1, "maximum": 720, "description": "60 if you leave it out" },
+                    "uses": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "How many times you'll use something, in total. 100 if you leave it out" }
+                },
+                "required": ["reason", "needs"]
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }
         },
         {
             "name": "http_request",
@@ -324,6 +354,21 @@ fn use_tool(name: &str, arguments: &Value) -> Result<String> {
             save: texts("save").into_iter().collect(),
             stream: false,
         },
+        "plan_task" => {
+            let item = |need: &Value| {
+                let words = need["for"].as_array().into_iter().flatten().filter_map(Value::as_str);
+                Ok(TaskItem {
+                    entry: need["entry"].as_str().unwrap_or_default().into(),
+                    capabilities: words.map(Capability::from_word).collect::<Result<_>>()?,
+                })
+            };
+            Op::Plan(Task {
+                reason: text("reason"),
+                items: arguments["needs"].as_array().into_iter().flatten().map(item).collect::<Result<_>>()?,
+                minutes: arguments["minutes"].as_u64().unwrap_or(0),
+                uses: arguments["uses"].as_u64().unwrap_or(0).try_into().unwrap_or(u32::MAX),
+            })
+        }
         "request_credentials" => Op::Request(CredentialRequest {
             entry: text("entry"),
             fields: serde_json::from_value::<Vec<WantedField>>(arguments["fields"].clone()).map_err(|e| Error(format!("fields isn't valid: {e}")))?,

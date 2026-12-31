@@ -83,6 +83,8 @@ pub enum Op {
     Organize {
         steps: Vec<Step>,
     },
+    /// Asks for everything a task needs before it starts.
+    Plan(Task),
     /// Checks that entries still work. All of them, if none are named.
     Test {
         #[serde(default)]
@@ -310,6 +312,27 @@ pub struct Reference {
     pub name: String,
     pub entry: String,
     pub field: String,
+}
+
+/// What an agent is about to do, so the person can decide about all of it at once.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Task {
+    /// What it's for.
+    pub reason: String,
+    pub items: Vec<TaskItem>,
+    /// How long it takes. 0 is the usual.
+    #[serde(default)]
+    pub minutes: u64,
+    /// How many times it'll use something, all together. 0 is the usual.
+    #[serde(default)]
+    pub uses: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TaskItem {
+    /// `Entry` or `Vault/Entry`.
+    pub entry: String,
+    pub capabilities: Vec<Capability>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

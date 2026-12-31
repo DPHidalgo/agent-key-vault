@@ -288,6 +288,7 @@ impl Hub {
                 capabilities: vec![purpose.capability],
                 digest: Some(digest),
                 until: now() + ONCE_LASTS,
+                plan: None,
             });
         }
         self.settle(state, id, RequestState::Approved, format!("The user chose “{}”.", chosen.name));

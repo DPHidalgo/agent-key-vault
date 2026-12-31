@@ -98,6 +98,8 @@ pub(super) struct Permit {
     pub by_hand: bool,
     /// Night mode did, so it counts as one of its uses.
     pub by_night: bool,
+    /// They said yes to this plan, so it's one of its uses.
+    pub by_plan: Option<String>,
 }
 
 /// Whoever is waiting at the other end.
@@ -175,6 +177,7 @@ impl Hub {
             }
             Op::Edit { entry, changes } => self.edit(&caller, &entry, *changes),
             Op::Organize { steps } => self.organize_for(&caller, &steps),
+            Op::Plan(task) => self.plan(&caller, task),
             Op::Test { entries } => self.test_for(&caller, &entries),
             Op::Renew { entry } => self.renew_for(&caller, &entry),
             Op::Import { vault, found, save } => self.import(&caller, vault.as_deref(), found, save),
@@ -194,7 +197,7 @@ impl Hub {
                 Some(RequestKind::Unlock { name, .. }) => format!("{name} is locked. The user was asked to unlock it."),
                 Some(RequestKind::Credentials { .. }) => "The user was asked to fill it in.".into(),
                 Some(RequestKind::Brake { reason }) => format!("Agent Key Vault stopped you. {reason} The user was asked if you can go on."),
-                Some(RequestKind::Organize { .. }) => "The user was asked about the whole plan.".into(),
+                Some(RequestKind::Organize { .. } | RequestKind::Plan { .. }) => "The user was asked about the whole plan.".into(),
                 _ => "The user was asked for permission.".into(),
             };
             return Err(Stop::Waiting { id: id.into(), message, number: None });
@@ -300,6 +303,11 @@ impl Hub {
         state.grants = others;
         if permits.iter().any(|p| p.by_night) && !state.count_night_use() {
             return stop("Night mode has just ended. Repeat the same request to ask the user.");
+        }
+        // One thing with several entries is one use.
+        let plans: BTreeSet<_> = permits.iter().filter_map(|p| p.by_plan.as_ref()).collect();
+        if !plans.into_iter().all(|id| state.count_plan_use(id)) {
+            return stop(TOO_LATE);
         }
         for permit in permits.iter().filter(|p| p.entry.per_day != 0) {
             state.count_day_use(&permit.entry.id);
@@ -419,9 +427,14 @@ impl Hub {
             // The person wants to hear about each one of these.
             let is_once =
                 used.is_some() || is_nameless && new_host.is_some() || has_address && exception == Some(Decision::Ask) || must_show_number && caller.is_mute;
+            let mut by_plan = None;
             to_ask.retain(|c| match new_host {
                 _ if can_show_number => true,
-                None if !must_show_number && !is_once => !state.has_grant(agent, &vault, &entry, *c, need.digest),
+                None if !must_show_number && !is_once => {
+                    let grant = state.covered(agent, &vault, &entry, *c, need.digest);
+                    by_plan = by_plan.take().or(grant.and_then(|g| g.plan.clone()));
+                    grant.is_none()
+                }
                 _ => !state.grants.iter().filter(exact).any(|g| g.capabilities.contains(c)),
             });
             let by_night = !to_ask.is_empty() && new_host.is_none() && !is_once && to_ask.iter().all(|c| state.night_covers(&entry, *c));
@@ -430,7 +443,7 @@ impl Hub {
                     return stop("The agent stopped waiting.");
                 }
                 let by_hand = state.grants.iter().any(|g| exact(&g));
-                return Ok(Permit { vault, entry, by_hand, by_night });
+                return Ok(Permit { vault, entry, by_hand, by_night, by_plan });
             }
             if can_show_number && let Some(program) = caller.who.program {
                 return Err(self.ask_for_number(&mut state, caller, program));
