@@ -103,8 +103,9 @@ pub struct Order {
 /// Options that need something else, right after or in the next argument.
 const WITH_VALUE: &str = "BbcDEeFIiJLlmOoPpQRSWw";
 /// Settings that don't change where it goes.
-const STAYS: [&str; 29] = [
+const STAYS: [&str; 30] = [
     "addkeystoagent",
+    "addressfamily",
     "batchmode",
     "clearallforwardings",
     "compression",
@@ -134,8 +135,29 @@ const STAYS: [&str; 29] = [
     "tcpkeepalive",
     "userknownhostsfile",
 ];
-/// And don't change anything else either.
-const HARMLESS: [&str; 5] = ["batchmode", "connecttimeout", "sendenv", "serveralivecountmax", "serveraliveinterval"];
+/// And don't change anything else either. Choosing a key only says which one Git asks for.
+const HARMLESS: [&str; 18] = [
+    "addressfamily",
+    "batchmode",
+    "compression",
+    "connectionattempts",
+    "connecttimeout",
+    "identitiesonly",
+    "identityagent",
+    "identityfile",
+    "ipqos",
+    "kbdinteractiveauthentication",
+    "loglevel",
+    "passwordauthentication",
+    "preferredauthentications",
+    "pubkeyauthentication",
+    "sendenv",
+    "serveralivecountmax",
+    "serveraliveinterval",
+    "tcpkeepalive",
+];
+/// The same, for the ones that are a letter. `-i` says which key.
+const HARMLESS_LETTERS: &str = "46CTaikqvx";
 
 fn read_order(arguments: &[String]) -> Option<Order> {
     let mut order = Order { is_known: true, is_plain: true, ..Default::default() };
@@ -159,7 +181,7 @@ fn read_order(arguments: &[String]) -> Option<Order> {
         order.is_plain &= order.destination.is_empty();
         let at = option.find(|c| WITH_VALUE.contains(c));
         let flags = &option[..at.unwrap_or(option.len())];
-        order.is_plain &= flags.chars().all(|c| "46Tqxak".contains(c));
+        order.is_plain &= flags.chars().all(|c| HARMLESS_LETTERS.contains(c));
         order.options.extend(flags.chars().filter(|c| "46".contains(*c)).map(|c| format!("-{c}")));
         let Some(at) = at else { continue };
         let value = if option.len() > at + 1 { option[at + 1..].to_string() } else { left.next()?.clone() };
@@ -181,11 +203,13 @@ fn read_order(arguments: &[String]) -> Option<Order> {
             "o" if setting == "remotecommand" && rest.eq_ignore_ascii_case("none") => order.is_plain = false,
             "o" => {
                 order.is_known &= STAYS.contains(&setting.as_str());
-                order.is_plain &= HARMLESS.contains(&setting.as_str());
+                // With `no` it would also go to a server that isn't the one it was.
+                let is_strict = setting == "stricthostkeychecking" && ["yes", "ask", "accept-new"].contains(&rest);
+                order.is_plain &= is_strict || HARMLESS.contains(&setting.as_str());
             }
             letter => {
                 order.is_known &= !["F", "P"].contains(&letter);
-                order.is_plain = false;
+                order.is_plain &= HARMLESS_LETTERS.contains(letter);
             }
         }
     }
@@ -521,10 +545,18 @@ mod tests {
             (&["-p", "443", "git@github.com", "git-receive-pack '/me/code.git'"], Push),
             (&["git@github.com", "git-lfs-authenticate me/code.git download"], Pull),
             (&["git@github.com", "git-lfs-authenticate me/code.git upload"], Push),
+            // Neither choosing a key nor saying more about it changes what it does.
+            (&["-v", "git@github.com", pull], Pull),
+            (&["-Cvvi", "~/.ssh/me.pub", "git@github.com", pull], Pull),
+            (&["-i", "~/.ssh/me", "-o", "IdentitiesOnly=yes", "-oIdentityAgent=/a", "git@github.com", pull], Pull),
+            (&["-o", "IdentityFile ~/.ssh/me", "-oLogLevel=ERROR", "-oStrictHostKeyChecking=accept-new", "git@github.com", pull], Pull),
             // Anything that isn't exactly that could do more.
             (&["git@github.com"], Login),
             (&["-A", "git@github.com", pull], Login),
-            (&["-v", "git@github.com", pull], Login),
+            (&["-i", "a", "-A", "git@github.com", pull], Login),
+            (&["-oStrictHostKeyChecking=no", "git@github.com", pull], Login),
+            (&["-oUserKnownHostsFile=/dev/null", "git@github.com", pull], Login),
+            (&["-oControlMaster=auto", "git@github.com", pull], Login),
             (&["-l", "me", "github.com", pull], Login),
             (&["--", "git@github.com", pull], Login),
             (&["-oUser=git", "github.com", pull], Login),
