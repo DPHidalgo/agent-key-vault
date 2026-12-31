@@ -39,6 +39,11 @@ const LARGEST_MESSAGE: usize = 256 * 1024;
 /// The `ssh` that came with the system. Any other could say one thing and do another.
 const PROGRAMS: &[&str] = if cfg!(windows) { &[r"C:\Windows\System32\OpenSSH\ssh.exe"] } else { &["/usr/bin/ssh", "/bin/ssh"] };
 
+/// The one of this computer, if there is one.
+pub fn program() -> Option<&'static str> {
+    PROGRAMS.iter().find(|program| Path::new(program).exists()).copied()
+}
+
 // What messages are called in the protocol.
 const FAILURE: u8 = 5;
 const SUCCESS: u8 = 6;
@@ -375,8 +380,7 @@ pub(crate) struct Habit {
 
 /// Asks SSH what it would do, without going anywhere. Nil if it would have to run something to know.
 pub(crate) fn habit(host: &str, user: &Path) -> Option<Habit> {
-    let program = PROGRAMS.iter().find(|program| Path::new(program).exists())?;
-    let route = find_route(program, &Order { destination: host.into(), is_known: true, ..Default::default() }, user)?;
+    let route = find_route(program()?, &Order { destination: host.into(), is_known: true, ..Default::default() }, user)?;
     let named = route.files.iter().filter_map(|file| key_in(file, user, user)).collect();
     Some(Habit { host: route.address(), named, is_only: route.is_only, files: route.files })
 }

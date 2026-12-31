@@ -6,9 +6,12 @@ use std::{
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc::{Receiver, channel},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, channel},
+    },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use crate::{Result, cargo, prepare, root};
@@ -16,6 +19,7 @@ use crate::{Result, cargo, prepare, root};
 const SECRET: &str = "sk-test-4f9a8b7c6d5e";
 /// What someone gets when they sign in.
 const TOKENS: &str = r#"{"access_token": "signed-in-token-1", "refresh_token": "signed-in-token-2", "expires_in": 3600}"#;
+const BOT_TOKEN: &str = "123456:made-up-bot-token";
 const PATIENCE: Duration = Duration::from_secs(60);
 
 struct App {
@@ -42,13 +46,15 @@ pub fn run() -> Result {
     cargo(&["build", "--package", "agent-key-vault", "--features", "tauri/custom-protocol"])?;
 
     let (port, received) = echo().map_err(|e| e.to_string())?;
+    let telegram = Telegram::new().map_err(|e| e.to_string())?;
     // Unix sockets need a short path.
     let base = if cfg!(unix) { "/tmp".into() } else { env::temp_dir() };
     let home = base.join(format!("akv-test-{}", std::process::id()));
     fs::create_dir_all(&home).map_err(|e| e.to_string())?;
     let script = home.join("ui.js");
-    let text =
-        include_str!("../../app/tests/ui.js").replace("PORT", &port.to_string()).replace("FOLDER", &plain(&home).to_string_lossy().replace('\\', "\\\\"));
+    let bot = format!("http://127.0.0.1:{}|{BOT_TOKEN}", telegram.port);
+    let folder = plain(&home).to_string_lossy().replace('\\', "\\\\");
+    let text = include_str!("../../app/tests/ui.js").replace("PORT", &port.to_string()).replace("FOLDER", &folder).replace("TELEGRAM_BOT", &bot);
     fs::write(&script, text).map_err(|e| e.to_string())?;
     fs::create_dir_all(plain(&home)).map_err(|e| e.to_string())?;
     fs::write(plain(&home).join(".env"), "PORT=3000\nSESSION_SECRET=left-in-plain-text-1\n").map_err(|e| e.to_string())?;
@@ -186,6 +192,40 @@ pub fn run() -> Result {
     let result = said(&folder.join("gemini.txt"), "git version")?;
     check(!result.contains(SECRET), "An agent with the right number gets what it's allowed", &result)?;
 
+    #[cfg(unix)]
+    {
+        until(&lines, "SHARE")?;
+        // In the place of `ssh`, something that says what a server would, and stays there.
+        let (ssh, (_, version)) = (folder.join("ssh"), akv(&["version"])?);
+        fs::write(&ssh, format!("#!/bin/sh\necho 'akv-share ready {}'\ncat > /dev/null\n", version.trim())).map_err(|e| e.to_string())?;
+        fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(|e| e.to_string())?;
+        let path = format!("{}:{}", folder.display(), env::var("PATH").unwrap_or_default());
+        let mut akv = Command::new(binary("akv"));
+        akv.args(["--wait", "20", "share", "me@build.example.com"]).env("AKV_HOME", &app.home).env("PATH", path).stdin(Stdio::null());
+        let output = akv.output().map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+        let is_right = output.status.success() && text.contains("can ask for what's in your vault now") && text.contains("isn't sharing the vault");
+        check(is_right, "The vault is shared until the person stops it", &text)?;
+        until(&lines, "can be stopped")?;
+    }
+
+    let line = until(&lines, "PHONE ")?;
+    let code = line.split(' ').next_back().unwrap_or_default();
+    telegram.happens(&format!(r#""message": {{"message_id": 1, "chat": {{"id": 7, "type": "private"}}, {PERSON}, "text": "/start {code}"}}"#));
+    until(&lines, "CONNECTED")?;
+    thread::scope(|scope| -> Result {
+        let edit = scope.spawn(|| akv(&["--wait", "20", "edit", "Weekly", "--description", "Every Tuesday"]));
+        let message = telegram.message("wants to use Weekly")?;
+        let no = message.split('"').find(|part| part.ends_with(":no")).ok_or_else(|| format!("FAIL There's no way to refuse in {message}"))?;
+        // What's pressed as soon as it arrives doesn't count, because nobody has read it.
+        thread::sleep(Duration::from_millis(1200));
+        telegram.happens(&format!(r#""callback_query": {{"id": "1", {PERSON}, "message": {{"message_id": 5, "chat": {{"id": 7}}}}, "data": "{no}"}}"#));
+        let (code, text) = edit.join().map_err(|_| "akv stopped")??;
+        check(code != 0 && text.contains("said no"), "Whoever isn't at the computer answers from the phone", &text)?;
+        telegram.message("✕ Refused").map(|_| ())
+    })?;
+    until(&lines, "disconnects it")?;
+
     until(&lines, "NIGHT")?;
     let (code, text) = akv(&["--wait", "1", "edit", "Weekly", "--description", "Every Monday"])?;
     check(code == 0 && text.contains("Changed"), "Nobody has to approve it at night", &text)?;
@@ -213,9 +253,18 @@ pub fn run() -> Result {
 
     for file in files(&app.home).into_iter().filter(|f| !f.ends_with("ui.js")) {
         let bytes = fs::read(&file).unwrap_or_default();
-        let leaked = [SECRET, "signed-in-token", "sk-test-the-next-one", "another-secret-value", "filled-in-secret", "GEZDGNBVGY3TQOJQ", "left-in-plain-text"]
-            .iter()
-            .any(|s| bytes.windows(s.len()).any(|w| w == s.as_bytes()));
+        let leaked = [
+            SECRET,
+            "made-up-bot-token",
+            "signed-in-token",
+            "sk-test-the-next-one",
+            "another-secret-value",
+            "filled-in-secret",
+            "GEZDGNBVGY3TQOJQ",
+            "left-in-plain-text",
+        ]
+        .iter()
+        .any(|s| bytes.windows(s.len()).any(|w| w == s.as_bytes()));
         check(!leaked, &format!("{} has no secrets in plain text", file.strip_prefix(&app.home).unwrap_or(&file).display()), "It has one.")?;
     }
     Ok(())
@@ -317,6 +366,70 @@ fn lines(output: impl Read + Send + 'static) -> Receiver<String> {
     receiver
 }
 
+/// Who answers from the phone.
+const PERSON: &str = r#""from": {"id": 7, "is_bot": false, "first_name": "Ana"}"#;
+
+/// The part of Telegram that a bot uses, for one person who does what this test says.
+struct Telegram {
+    port: u16,
+    sent: Receiver<String>,
+    news: Arc<Mutex<Vec<String>>>,
+}
+
+impl Telegram {
+    fn new() -> std::io::Result<Self> {
+        let server = TcpListener::bind("127.0.0.1:0")?;
+        let port = server.local_addr()?.port();
+        let (sender, sent) = channel();
+        let news: Arc<Mutex<Vec<String>>> = Arc::default();
+        let happened = news.clone();
+        thread::spawn(move || {
+            for mut stream in server.incoming().flatten() {
+                let (head, body) = request(&stream);
+                let path = head.split(' ').nth(1).unwrap_or_default();
+                let result = match path.strip_prefix(&format!("/bot{BOT_TOKEN}/")) {
+                    Some("getMe") => r#"{"username": "test_keys_bot"}"#.into(),
+                    Some("getUpdates") => format!("[{}]", happened.lock().unwrap().drain(..).collect::<Vec<_>>().join(",")),
+                    Some(_) => r#"{"message_id": 5, "chat": {"id": 7}}"#.into(),
+                    None => String::new(),
+                };
+                let answer = format!(r#"{{"ok": true, "result": {result}}}"#);
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
+                let _ = sender.send(body);
+            }
+        });
+        Ok(Telegram { port, sent, news })
+    }
+
+    fn happens(&self, what: &str) {
+        let number = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+        self.news.lock().unwrap().push(format!(r#"{{"update_id": {number}, {what}}}"#));
+    }
+
+    /// Something the app sends with these words.
+    fn message(&self, words: &str) -> Result<String> {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let body = self.sent.recv_timeout(left).map_err(|_| format!("FAIL Nothing on the phone said “{words}”."))?;
+            if body.contains(words) {
+                return Ok(body);
+            }
+        }
+    }
+}
+
+/// What someone asks a web server for: its first lines, and the rest.
+fn request(stream: &TcpStream) -> (String, String) {
+    let mut head = String::new();
+    let mut reader = BufReader::new(stream);
+    while !head.ends_with("\r\n\r\n") && reader.read_line(&mut head).unwrap_or(0) > 0 {}
+    let length = head.lines().find_map(|line| line.to_lowercase().strip_prefix("content-length: ")?.parse().ok()).unwrap_or(0);
+    let mut body = vec![0; length];
+    let _ = reader.read_exact(&mut body);
+    (head, String::from_utf8_lossy(&body).into())
+}
+
 /// A web server that answers with whatever it was sent. It also gives tokens to whoever signs in.
 fn echo() -> std::io::Result<(u16, Receiver<String>)> {
     let server = TcpListener::bind("127.0.0.1:0")?;
@@ -324,15 +437,10 @@ fn echo() -> std::io::Result<(u16, Receiver<String>)> {
     let (sender, receiver) = channel();
     thread::spawn(move || {
         for mut stream in server.incoming().flatten() {
-            let mut request = String::new();
-            let mut reader = BufReader::new(&stream);
-            while !request.ends_with("\r\n\r\n") && reader.read_line(&mut request).unwrap_or(0) > 0 {}
-            let length = request.lines().find_map(|line| line.to_lowercase().strip_prefix("content-length: ")?.parse().ok()).unwrap_or(0);
-            let mut body = vec![0; length];
-            let _ = reader.read_exact(&mut body);
-            let answer = if request.starts_with("POST /token ") { TOKENS } else { &request };
+            let (head, _) = request(&stream);
+            let answer = if head.starts_with("POST /token ") { TOKENS } else { &head };
             let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
-            let _ = sender.send(request);
+            let _ = sender.send(head);
         }
     });
     Ok((port, receiver))

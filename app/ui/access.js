@@ -1,6 +1,6 @@
 // What agents may do with an entry, a vault or everything, from one click to every detail.
 
-import { button, call, choices, dialog, fold, h, iconButton, labeled, select } from './dom.js';
+import { button, call, choices, dialog, fold, h, iconButton, isAway, labeled, nameOf, select } from './dom.js';
 import { glyph } from './glyphs.js';
 
 const GROUPS = {
@@ -25,6 +25,9 @@ const GROUPS = {
 };
 const GIT = 'With Git and SSH';
 export const CAPABILITIES = Object.assign({}, ...Object.values(GROUPS));
+/** What each one means for whoever asks. What another computer gets stays there. */
+export const explained = (key, { agent, trust }) =>
+  trust === 'remote' && ['run', 'see'].includes(key) ? `The values go to ${nameOf(agent)}, and the app can’t tell what happens to them there.` : CAPABILITIES[key][1];
 
 const every = (decision, others) => ({ ...Object.fromEntries(Object.keys(CAPABILITIES).map((key) => [key, decision])), ...others });
 const NEEDS_YOU = { elsewhere: 'ask', delete: 'ask', push: 'ask', login: 'ask', sign: 'ask' };
@@ -50,8 +53,9 @@ const HARMLESS = ['fetch', 'pull', 'code', 'change'];
 const meaning = (name, trust) => ({
   verified: `The app knows the real ${name} by its signature, so this is only for it.`,
   guess: `${name} can’t prove who it is. This starts once you choose its number, each time you open it, and seeing the values always asks you.`,
+  remote: `This is for everything that asks from ${nameOf(name)}, while you share your vault with it. Seeing the values always asks you.`,
 }[trust] ?? `The app doesn’t know who ${name} is, so this is for any program with that name.`);
-const trustOf = (known, agent) => known.find(({ name }) => name === agent)?.trust ?? 'unknown';
+const trustOf = (known, agent) => known.find(({ name }) => name === agent)?.trust ?? (isAway(agent) ? 'remote' : 'unknown');
 
 /** The permissions that came later, where nobody has said anything about them. The app decides the same in `policy.rs`. */
 export function filled(access) {
@@ -70,6 +74,9 @@ const { delete: _delete, pull: _pull, push: _push, login: _login, sign: _sign, .
 /** What's been said about a vault, or about an entry in it, where they say nothing. The later permissions may be missing. */
 export const above = (settings, vault) => ({ ...FIRST, ...settings.access, ...(vault?.access ?? {}) });
 
+/** What's fine for everyone is only for this computer. The app decides the same in `policy.rs`. */
+const forAway = (access) => Object.fromEntries(Object.entries(access).map(([key, decision]) => [key, decision === 'always' ? 'ask' : decision]));
+
 /**
  * `item` has `access` for everyone and `agents` with exceptions. `base` is what applies where it says nothing, and
  * `sameLabel` what to call that. The settings have nothing above them. `save(access, agents)` stores both.
@@ -86,7 +93,7 @@ export function accessEditor(id, item, base, sameLabel, known, save, hasGit = tr
   };
   const columns = [
     { title: 'Everyone', access, base, own: Boolean(sameLabel), set: (next) => save(next, agents) },
-    ...Object.entries(agents).map(([agent, access]) => ({ title: agent, access, base: effective, own: true, set: (next) => change(agent, next), remove: () => change(agent, {}) })),
+    ...Object.entries(agents).map(([agent, access]) => ({ title: agent, access, base: isAway(agent) ? forAway(effective) : effective, own: true, set: (next) => change(agent, next), remove: () => change(agent, {}) })),
   ];
   return [
     choices(id, options, current, (key) => key !== 'custom' && save(key === 'same' ? {} : PRESETS[key], agents)),

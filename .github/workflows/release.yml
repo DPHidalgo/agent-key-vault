@@ -1,5 +1,5 @@
-# A tag like v1.2.3 makes a draft release with the installers for Windows and Linux. The one for macOS comes from a Mac,
-# as the README explains. Run by hand, it only builds and tries them.
+# A tag like v1.2.3 makes a draft release with the installers for Windows and Linux, and the `akv` for servers. The installer
+# for macOS comes from a Mac, as the README explains. Run by hand, it only builds and tries them.
 name: Release
 
 on:
@@ -20,6 +20,39 @@ jobs:
     steps:
       - if: github.ref_type == 'tag'
         run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Agent Key Vault ${GITHUB_REF_NAME#v}" --generate-notes
+
+  # `akv share --install` puts this one in a server. It has everything inside, so it doesn't matter which Linux that is.
+  server:
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, computer: x86_64 }
+          - { os: ubuntu-22.04-arm, computer: aarch64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ matrix.computer }}-unknown-linux-musl
+      TOOL: akv-linux-${{ matrix.computer }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup update stable && rustup default stable && rustup target add "$TARGET"
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: |
+          export "CC_${TARGET//-/_}=musl-gcc"
+          cargo build --release --package akv --target "$TARGET"
+      - name: Try it in two systems that have little in common
+        run: |
+          cp "target/$TARGET/release/akv" "$TOOL"
+          for system in alpine:latest debian:oldstable-slim; do
+            docker run --rm --volume "$PWD/$TOOL:/usr/bin/akv:ro" "$system" akv version
+          done
+      - if: github.ref_type == 'tag'
+        run: gh release upload "$GITHUB_REF_NAME" "$TOOL"
 
   build:
     needs: draft

@@ -57,6 +57,7 @@ You don't have to learn any commands. That's what the agent is for.
 - *"Log in to the shop's admin and get me November's invoices. No, you're not getting the password."*
 - *"What did last week's downloads look like? Sign in to App Store Connect with my key."*
 - *"Run that script, but give it fake keys. I don't like its face."*
+- *"Share my vault with the staging server while you deploy. And this time, don't leave any keys there."*
 - *"Write down what each key is for, because I won't remember."*
 - *"My vault is a mess. Come up with better names, move work to its own vault, and show me the plan."*
 
@@ -114,6 +115,7 @@ It looks once a day without getting in the way, and nothing it reads leaves your
 | **Run it with fake keys** | `akv run --fake -e Stripe -- node report.js`<br>The app puts the real ones in its requests to Stripe. The command can print the fake ones, leak them or frame them. |
 | **Sign a token** | `akv http 'App Store' GET https://api.appstoreconnect.apple.com/v1/apps`<br>A new one for each request. The private key stays home. |
 | **Use Git and SSH** | `git pull`, `git push`, `ssh my-server`<br>As always. Only the app has the key. |
+| **Work in a server** | `akv share my-server`<br>While it's open, agents there can use the `akv` of that server, and ask you as if they were here. The keys stay home, except the ones you give to a command. |
 | **Move big files** | `akv http Storage PUT https://files.example.com/video.mp4 -d @video.mp4`<br>Any size, and up to an hour. `-o` saves the answer in a file. |
 | **Log in with two factors** | `akv code GitHub`<br>The current code, never the setup key. |
 | **Log in to a website** | `akv login 'Shop admin'`<br>In its own browser, at the site of the entry and nowhere else. The app types the user name, the password and the code. |
@@ -192,6 +194,12 @@ USE
 
   akv get ENTRY FIELD
       Prints a value. Off unless the user allowed it for this entry.
+
+  akv share SERVER [--install]
+      Lets the agents of a server ask for what's in the vault, with the akv that's there, for as long as this
+      runs: leave it in the background. SERVER is what you'd say to `ssh`. The user says yes to the server
+      first, and then to each thing, except what they always allow to it. The values stay in this computer
+      with `akv http` and `akv run --fake`. --install puts akv there, if it's Linux.
 
 SAVE
   akv request ENTRY --field NAME[:text|:otp|:file][=HINT]... [--host HOST]... [--reason TEXT] [--url LINK]
@@ -314,6 +322,8 @@ Nothing takes the keyboard or opens under your pointer, and buttons ignore click
 
 Allow it once, for an hour, until you lock the vault, or always. For that entry, for the whole vault, or only for exactly this: the same address, command or repository, and nothing else. You can send the agent a message with your answer. If several requests are waiting, answer them one by one or all together.
 
+Not at your desk? Connect your phone in *Settings › Notifications*. If nobody answers here, a Telegram bot of your own asks you there, and one tap gets the agent going again. Anywhere new, deleting things and whatever else deserves a proper look wait until you're back.
+
 An agent that knows what it's doing can ask for the whole task before it starts. You cross out what you don't like, choose for how long and how many uses, and go and make some coffee. Deleting things and new places still ask you, and whatever you handle with care is out unless you put it in.
 
 It also takes hints. Say yes to the same thing five times and it offers to stop asking. Forget about a key for 90 days and it asks if you still need it. You don't, but it asks.
@@ -377,11 +387,13 @@ On another computer, install the app, choose **Open…**, pick the folder, and t
 A stranger on the internet wants you to put your keys in their app. Be suspicious. It's young, nobody has audited it, and all the code is here. No jokes in this part.
 
 - Files use XChaCha20-Poly1305, with the key wrapped by your password through Argon2id (128 MiB). Names and values are encrypted. A vault's own name and icon aren't, so you can tell which one is locked.
-- There's no server, no account and no telemetry. The app connects to what your agents ask for, and to a credential's own service to check it, renew it or sign in. Once a day it asks GitHub if there's a new version. It only tells you, never installs anything, and you can turn it off. On Linux it also asks Anthropic and OpenAI which programs they've published, to check that an agent is the real one.
+- There's no server, no account and no telemetry. The app connects to what your agents ask for, and to a credential's own service to check it, renew it or sign in. If you connect your phone, also to Telegram. Once a day it asks GitHub if there's a new version. It only tells you, never installs anything, and you can turn it off. On Linux it also asks Anthropic and OpenAI which programs they've published, to check that an agent is the real one.
 - Only the `akv` that came with the app can talk to it, and only as your user. On macOS that's checked by its code signature. On Linux and Windows it's checked by its file, which is weaker.
 - If you turn on Git and SSH, there's a second door that any program of yours can knock on, as with `ssh-agent`. It gives out public keys and signatures, never a private key, and each signature needs its permission. What it's for is read from the `ssh` program that asks. If that isn't the one that came with your system, or it does more than get or push code, it counts as logging in. If the app can't tell where it goes, it says so and asks.
 - With `--fake`, the requests of the command go through the app, on your computer. It opens the ones to the services of its entries, with a certificate made for that command and forgotten when it ends, and checks the permission of each one. The rest pass through closed. Lines that aren't secret, such as a user name, go as they are.
+- When you share the vault with a server, its agents reach the app through the SSH of your system, and only while `akv share` is open. The app can't tell which program is asking in another computer, so they're all one agent with the name of the server. What you allow to everyone, to your own agents or in night mode isn't for it: it asks, until you allow something to that server. It sees the names of your entries, and it can't reach anything else in your network. With `--fake`, only the requests to the services of the entries come through your computer.
 - When you sign in with the browser, the page is the service's own, in your own browser, and the app never sees your password. It listens for the answer on port 25858 of your computer, only while you're at it. What comes back is a code that works once, and only for whoever started it (PKCE), so it's no use to another program.
+- If you connect your phone, Telegram can read the messages: who asks, for which entry and what for. They never have a value of your vault, not even if an agent writes one in its command. The app calls Telegram and nobody can call the app, so nothing in your computer is open to the internet, and nothing is sent unless something waits for you. Only the account that sent the code on your screen can answer. Each answer is for one request, and a yes needs the message to have shown all of it.
 - Claude Code, Codex and Zed have to prove who they are. On macOS and Windows, their program has to be signed by the company that makes it. On Linux, where Zed can't do it, it has to be one that only the administrator could install, or one its company says it published. Anything else using their name appears as “unverified” and is treated like the rest.
 - The other agents can't prove it. Some aren't signed, and others are but let other programs get inside, which makes the signature worth little. They show you a number, and until you choose it they get none of the permissions you gave to that name. It counts for the one that's open, until it closes, you lock the app or 12 hours go by. Even then, you can't let one of them see the values for good.
 - A program the app doesn't know appears as “unknown”, with its file. *Always* is then for anything with that name, so add it in *Settings › Agents* if it's an agent of yours.
@@ -399,6 +411,8 @@ What it can't do:
 - **Uploads from Xcode need the real key file.** `akv run` gives it a temporary one.
 - **A key that's still in `~/.ssh` can be used without asking.** The app only looks after the ones it has. Once it works from the vault, it's up to you to delete the file.
 - **An SSH signature doesn't say what it's for.** The app trusts what the `ssh` of your system says, so a program written to fool it could ask to get code and then push some, or make a server look like another by touching your SSH settings. The second doesn't work with GitHub, GitLab, Bitbucket and Codeberg if your `ssh` is from 2022 or later, because the app knows their keys. For what you can't afford to lose, use a key that can only read. Agents that can't prove who they are need a yes every single time, because there's no way to show a number there.
+- **What you give to a server is in the server.** `akv run` there hands the real values to a computer that isn't yours alone, so use `akv http` or `akv run --fake`. Whoever can use your account there can ask while you share, and so can its administrator. If two people share with the same account, the last one wins. Git, SSH keys and logging in to websites stay in your computer, sharing doesn't work from Windows yet, and a cloud machine you can't reach with `ssh` can't join.
+- **Whoever can use your Telegram can say yes.** That's whoever has your phone unlocked, whoever gets into your account, and an agent that controls the screen of a computer where Telegram is open. They can only allow what's simple, for an hour at most. The bot's token could change what the messages say, so paste it in the app and nowhere else. If you want Touch ID or the main password before anything is approved, the phone can only refuse. And while the app is locked it stays silent, because what it needs to write to you is locked too.
 - **It recognizes the usual ways of deleting**, not all the ones a service could invent. If something can't be undone, use a key that can't do it.
 - **It checks who the agent is, not who gives it orders.** A script can start the real Claude Code and make it ask, unless you turn on the number for all of them in *Settings › Agents*. Whatever an agent runs counts as the agent, and that includes the terminal of an editor once you've chosen its number. The number says you're looking at the right one, not that nothing else has got inside it. On Windows and Linux, a program written to fool the check can do it. *Always* still means “anything running as me” to someone determined.
 - **Scopes are notes.** They tell agents what a credential should be able to do. Only the service can limit it.
@@ -425,6 +439,6 @@ cargo xtask test        # Those, and the real app on a throwaway vault
 
 `crates/core` has the vaults, the rules and everything that touches a key. `crates/cli` is `akv`. `app` is the window, built with [Tauri](https://tauri.app), and its interface is plain JavaScript with no dependencies. The known services are in `crates/core/src/services.rs`, one line each, if you want to add yours.
 
-To release, push a tag such as `v1.2.3`. GitHub makes a draft with the installers for Windows and Linux. On a Mac with an Apple chip, add the other one with `cargo xtask build --bundles dmg` and `gh release upload`. The programs don't have the folders of your computer in them, and they're only signed with your name if you have a Developer ID certificate.
+To release, push a tag such as `v1.2.3`. GitHub makes a draft with the installers for Windows and Linux, and the `akv` that `akv share --install` puts in servers. On a Mac with an Apple chip, add the other one with `cargo xtask build --bundles dmg` and `gh release upload`. The programs don't have the folders of your computer in them, and they're only signed with your name if you have a Developer ID certificate.
 
 [MIT](LICENSE)

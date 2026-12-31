@@ -21,11 +21,14 @@ pub struct Call {
     /// The project the agent is in, if it says what it needs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<Project>,
+    /// The share it comes through, if it's from another computer. `akv share` puts it in, and nobody there can take it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 impl Call {
     pub fn new(op: Op, wait: u64) -> Self {
-        Self { op, wait, project: None }
+        Self { op, wait, project: None, from: None }
     }
 }
 
@@ -161,6 +164,11 @@ pub enum Op {
     /// Waits for an earlier request to be answered.
     Wait {
         id: String,
+    },
+    /// Lets the agents of a server ask for things too, for as long as this connection is open.
+    Share {
+        /// What `ssh` calls it.
+        host: String,
     },
     /// What happened the last times that Git and SSH wanted a key.
     Why,
@@ -520,6 +528,9 @@ pub struct Reply {
     pub has_more: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proxy: Option<Proxy>,
+    /// What to say with everything that comes from the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share: Option<String>,
 }
 
 /// Where a command with fake values sends its web requests while it runs.
@@ -528,6 +539,9 @@ pub struct Proxy {
     pub url: String,
     /// The certificate it has to trust, only good for this run.
     pub certificate: String,
+    /// The only ones it's for, if the command is in another computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
 }
 
 /// What agents are told about an entry. Never includes values.

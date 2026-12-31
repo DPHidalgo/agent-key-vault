@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::{
-    peer::{Added, best_trust, check_name, known_agents},
+    peer::{Added, best_trust, check_name, is_away, known_agents},
     programs::{self, Candidate},
     proof::Program,
 };
@@ -34,6 +34,11 @@ pub struct Connected {
 pub struct Known {
     pub name: String,
     pub trust: Trust,
+}
+
+/// The most that whoever has this name could prove.
+pub(super) fn at_most(agent: &str) -> Trust {
+    if is_away(agent) { Trust::Remote } else { Trust::Verified }
 }
 
 impl State {

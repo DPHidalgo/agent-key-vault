@@ -29,6 +29,7 @@ pub mod scan;
 pub mod services;
 pub mod sign;
 pub mod ssh;
+pub mod telegram;
 pub mod template;
 pub mod terminal;
 pub mod updates;

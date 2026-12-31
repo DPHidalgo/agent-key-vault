@@ -394,10 +394,11 @@ impl Hub {
         let name = format!("{}/{}", key.vault_name, key.name);
         let would_ask = purpose.capability == Capability::Pull
             && state.decide(state.contents(&key.vault)?, &entry, &who.name, state.trust(&who), Capability::Pull) == Decision::Ask;
+        let is_to_share = !entry.is_careful() && state.is_to_share(peer, purpose);
         drop(state);
         // With a web address nobody would need a key for this one, and the app turns those into SSH.
         let code = purpose.path.rsplit_once('/').map_or("", |(code, _)| code);
-        let is_free = would_ask && !purpose.is_fake && self.is_public(&purpose.host, &repos::address(&purpose.host, code));
+        let is_free = is_to_share || would_ask && !purpose.is_fake && self.is_public(&purpose.host, &repos::address(&purpose.host, code));
         let digest = purpose_digest(&who.name, &name, purpose);
         let check = |entry: &Entry| {
             let (host, _) = purpose.host.rsplit_once(':').unwrap_or((&purpose.host, ""));

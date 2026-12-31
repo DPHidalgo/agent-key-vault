@@ -1,11 +1,11 @@
 // On a Mac, what agents wait for hangs from the menu bar icon. Each request can be answered on its own or with the rest,
 // and stays in its place until all of them are, so nothing moves under the pointer.
 
-import { CAPABILITIES } from './access.js';
+import { CAPABILITIES, explained } from './access.js';
 import { agentName, button, call, doubt, filler, h, hostOf, icon, iconButton, nameOf, numberButtons, passwordInput, place, plural, say, toggle, whyNumber } from './dom.js';
 import { emblem, glyph } from './glyphs.js';
 import { planParts, PLAN_ENDS } from './plan.js';
-import { codeName, fillIn, IN_BROWSER, keyButtons, notNeeded, plannedFor, planNotes, waysToLast, whyOnce, WITH_CARE } from './requests.js';
+import { codeName, fillIn, goesTo, IN_BROWSER, keyButtons, notNeeded, plannedFor, planNotes, SHARING, waysToLast, whyOnce, WITH_CARE } from './requests.js';
 
 const SETTLES_AFTER = 800;
 const SAYS_SO_FOR = 1300;
@@ -188,7 +188,8 @@ function splitLink(link) {
 }
 
 /** What an agent wants to do, in one place and one line. */
-function describe({ action, capabilities, newHost, outside, site }) {
+function describe(request) {
+  const { action, capabilities, newHost, outside, site } = request;
   if (site) return { drawing: 'globe', tag: outside ? 'Not this project' : 'Log in', isRisky: Boolean(outside), title: site, text: action, line: action.split('\n')[0], warning: IN_BROWSER };
   const main = ['see', 'run', 'delete', 'send', 'push', 'login', 'sign', 'pull', 'fetch', 'code', 'change'].find((key) => capabilities.includes(key)) ?? capabilities[0];
   const [short, drawing, name] = USES[main];
@@ -199,7 +200,7 @@ function describe({ action, capabilities, newHost, outside, site }) {
     title: newHost ?? parts?.host ?? name ?? CAPABILITIES[main][0],
     text: parts ? `${method} ${parts.rest}${action.slice(method.length + 1 + link.length)}` : action,
     line: newHost ?? (parts ? `${DOES[main]} ${parts.host}` : action.split('\n')[0]),
-    warning: newHost ? null : ['see', 'run'].includes(main) && CAPABILITIES[main][1],
+    warning: newHost ? null : ['see', 'run'].includes(main) && explained(main, request),
   };
 }
 
@@ -253,6 +254,14 @@ const cards = {
       actions(button('Refuse', () => refuse([row])), button('Do all of it', () => agreeTo(row), { class: 'primary' })),
     ];
   },
+
+  share: (row) => [
+    head(h('span', { class: 'icon large many' }, glyph('globe')), [agentName(row.request), ` wants to share your vault with ${row.request.host}`]),
+    doubt(row.request),
+    goesTo(row.request) && h('div', { class: 'what' }, h('p', {}, goesTo(row.request))),
+    SHARING.map((text) => hint(text)),
+    actions(button('Refuse', () => refuse([row])), button('Share', () => agreeTo(row), { class: 'primary' })),
+  ],
 
   key: (row) => [
     head(badge({}, codeName(row.request.code)), `Which key is for ${codeName(row.request.code)}?`, [agentName(row.request), ' wants to use it']),
@@ -356,6 +365,7 @@ function listCard() {
         number: () => ({ name: request.agent, line: 'Choose the number it shows you', drawing: 'show', step: 'Confirm' }),
         key: () => ({ name: codeName(request.code), line: 'Which key is for it?', drawing: 'key', step: 'Choose' }),
         organize: () => ({ name: `Tidy up ${plural(plannedFor(request.steps).length, 'entry', 'entries')}`, image: { symbol: '✦' }, line: `${request.agent} has a plan`, drawing: 'show', step: 'See', isRisky: request.steps.some(({ action }) => action === 'delete'), tag: 'Delete' }),
+        share: () => ({ name: `Share with ${request.host}`, image: { symbol: '⇄', color: '#174540' }, line: `${request.agent} wants agents there to ask you`, drawing: 'show', step: 'See' }),
         plan: () => ({ name: `A task with ${plural(request.needs.length, 'entry', 'entries')}`, image: { symbol: '✓', color: '#174540' }, line: request.reason, drawing: 'show', step: 'See' }),
         brake: () => ({ name: request.agent, image: { color: '#ad3527' }, line: `Is stopped. ${request.reason}`, drawing: 'stop', step: 'See' }),
         unlock: () => ({ name: vault?.name ?? 'Agent Key Vault', image: vault?.icon, line: 'Is locked', drawing: 'open', step: 'Unlock' }),

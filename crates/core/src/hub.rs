@@ -13,9 +13,11 @@ mod guard;
 mod log_in;
 mod night;
 mod organize;
+mod phone;
 mod plan;
 mod rescue;
 mod review;
+mod share;
 mod sign_in;
 mod ssh;
 mod who;
@@ -52,13 +54,15 @@ use crate::{
 };
 
 pub use advice::Suggestion;
-pub use agents::Line;
+pub use agents::{Line, Stays};
 pub use change::{Changed, Users};
 pub use guard::{Exposed, Linked, Loose};
 pub use night::{NightChoice, NightReport};
 pub use organize::Planned;
+pub use phone::{Phone, PhonePage};
 pub use plan::{Needed, Plan};
 pub use rescue::Sheet;
+pub use share::Share;
 pub use sign_in::SignInPage;
 pub(crate) use ssh::{Offer, Story};
 pub use who::{Connected, Known};
@@ -128,6 +132,8 @@ pub struct Settings {
     pub activity: Limits,
     /// How long a request waits before it's refused by itself.
     pub request_minutes: u32,
+    /// How long it waits for an answer here before it goes to the phone, if there's one.
+    pub phone_seconds: u32,
     /// What agents may do in vaults that don't say otherwise.
     #[serde(flatten)]
     pub rules: Rules,
@@ -169,6 +175,7 @@ impl Default for Settings {
             sound: true,
             activity: Limits::default(),
             request_minutes: 15,
+            phone_seconds: 20,
             rules: Rules::default(),
             lock_minutes: None,
             expiry_days: 7,
@@ -197,6 +204,7 @@ struct Keyring {
     vaults: BTreeMap<String, String>,
     rescue: rescue::Kept,
     notes: Notes,
+    phone: Option<phone::Paired>,
 }
 
 /// What this computer remembers of how the vault is used. It never leaves it.
@@ -276,6 +284,9 @@ pub enum RequestKind {
         /// The website it logs in to, in its browser.
         site: Option<String>,
     },
+    /// Lets the agents of a server ask too. `address` is where that name really goes: empty if it's the same, and nothing if
+    /// SSH can't tell.
+    Share { host: String, address: Option<String> },
     /// The person says which number the agent shows, so the app knows it's the one they're looking at.
     Number {
         numbers: [u8; 3],
@@ -352,6 +363,40 @@ pub struct Request {
     digest: String,
 }
 
+impl Request {
+    /// What it says where there's only room for two lines.
+    pub fn headline(&self) -> (String, String) {
+        let agent = &self.agent;
+        match &self.kind {
+            RequestKind::Unlock { name, .. } => (format!("{agent} needs you to unlock"), format!("{name} is locked.")),
+            RequestKind::Access { entry_name, action, .. } => (format!("{agent} wants to use {entry_name}"), action.lines().next().unwrap_or_default().into()),
+            RequestKind::Number { .. } => (format!("Is it really {agent}?"), "Choose the number it shows you.".into()),
+            RequestKind::Brake { reason } => (format!("{agent} was stopped"), reason.clone()),
+            RequestKind::Credentials { request: wanted, sign_in, .. } => {
+                let what = if sign_in.is_some() { "needs you to sign in to" } else { "needs" };
+                (format!("{agent} {what} {}", wanted.entry), wanted.reason.clone())
+            }
+            RequestKind::Key { code, .. } => (format!("Which key is for {code}?"), format!("{agent} wants to use it.")),
+            RequestKind::Share { host, .. } => {
+                (format!("{agent} wants to share your vault with {host}"), "Agents there could ask you for what they need.".into())
+            }
+            RequestKind::Organize { steps } => {
+                (format!("{agent} wants to tidy up"), format!("{} to rename, move or delete. You decide about all of it at once.", steps.len()))
+            }
+            RequestKind::Plan { reason, needs, .. } => {
+                let entries = if let [need] = &needs[..] { need.entry_name.clone() } else { format!("{} entries", needs.len()) };
+                let text = if reason.is_empty() { "You decide about all of it at once." } else { reason };
+                (format!("{agent} needs {entries} for a task"), text.into())
+            }
+        }
+    }
+
+    /// Whether it's about using an entry in a usual way. A new place and what can't be undone deserve a proper look.
+    pub fn is_plain(&self) -> bool {
+        matches!(&self.kind, RequestKind::Access { new_host: None, outside: None, capabilities, .. } if !capabilities.contains(&Capability::Delete))
+    }
+}
+
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Lasts {
@@ -410,6 +455,8 @@ struct State {
     grants: Vec<Grant>,
     plans: Vec<Plan>,
     sessions: Vec<who::Session>,
+    shares: Vec<share::Open>,
+    phone: phone::Talk,
     /// Programs that aren't agents and have asked for something, from the last one.
     strangers: Vec<String>,
     refusals: Vec<(String, u64, String)>,
@@ -452,6 +499,8 @@ pub struct Hub {
     renewing: Mutex<()>,
     /// The page where the person is about to say yes, in the browser.
     signing: Mutex<Option<Arc<oauth::Attempt>>>,
+    /// The bot they're about to write to.
+    linking: Mutex<Option<Arc<phone::Linking>>>,
 }
 
 enum Found {
@@ -680,6 +729,8 @@ impl Hub {
             grants: vec![],
             plans: vec![],
             sessions: vec![],
+            shares: vec![],
+            phone: phone::Talk::default(),
             strangers: vec![],
             refusals: vec![],
             confirmed_until: 0,
@@ -708,6 +759,7 @@ impl Hub {
             events: Mutex::new(events),
             renewing: Mutex::new(()),
             signing: Mutex::new(None),
+            linking: Mutex::new(None),
         };
         hub.refresh();
         Ok(hub)
@@ -772,6 +824,7 @@ impl Hub {
                 RequestKind::Access { vault, entry_name, action, .. } => state.record(&request.agent, vault, entry_name, action, "No answer"),
                 RequestKind::Organize { steps } => state.record(&request.agent, "", "", &organize::described(steps), "No answer"),
                 RequestKind::Plan { reason, needs, .. } => state.record(&request.agent, "", "", &plan::text(reason, needs), "No answer"),
+                RequestKind::Share { host, .. } => state.record(&request.agent, "", "", &format!("Share the vault with {host}"), "No answer"),
                 _ => {}
             }
         }
@@ -792,7 +845,7 @@ impl Hub {
         // Whoever leaves agents working at night doesn't want to find them locked out in the morning.
         let is_idle =
             state.keyring.is_some() && state.night().is_none() && state.settings().lock_minutes.is_some_and(|m| state.last_used + m as u64 * MINUTE < time);
-        let is_idle = is_idle && !self.is_signing_in();
+        let is_idle = is_idle && !self.is_signing_in() && !self.is_linking();
         drop(state);
         for request in &expired {
             self.emit(Event::Settled(request.id.clone()));
@@ -985,8 +1038,10 @@ impl Hub {
     /// Forgets every key.
     pub fn lock(&self) {
         self.stop_sign_in();
+        self.stop_linking();
         let mut state = self.lock_state();
         self.end_night(&mut state);
+        state.leave_phone("✕ The app was locked");
         if state.has_new_notes && state.keyring.is_some() {
             let _ = self.save_keyring(&mut state);
         }
@@ -1496,6 +1551,12 @@ impl Hub {
     }
 
     pub fn answer(&self, id: &str, answer: Answer) -> Result<()> {
+        self.answer_from(id, answer, "")
+    }
+
+    /// `place` is what Activity adds to a refusal, if it wasn't at this computer.
+    fn answer_from(&self, id: &str, answer: Answer, place: &str) -> Result<()> {
+        let refused = format!("Refused{place}");
         let mut state = self.lock_state();
         let request = Self::waiting(&mut state, id)?;
         let is_number = matches!(request.kind, RequestKind::Number { .. });
@@ -1519,23 +1580,26 @@ impl Hub {
                 state.refusals.push((request.digest.clone(), now() + REFUSAL_LASTS, message.clone()));
             }
             if let RequestKind::Access { vault, entry, entry_name, action, .. } = &request.kind {
-                state.record(&request.agent, vault, entry_name, action, "Refused");
+                state.record(&request.agent, vault, entry_name, action, &refused);
                 state.forget_allowed(&request.agent, entry.as_deref());
             }
             if let RequestKind::Credentials { request: wanted, .. } = &request.kind {
-                state.record(&request.agent, "", &wanted.entry, "Asked for it to be filled in", "Refused");
+                state.record(&request.agent, "", &wanted.entry, "Asked for it to be filled in", &refused);
             }
             if is_number {
-                state.record(&request.agent, "", "", "Showed its number", "Refused");
+                state.record(&request.agent, "", "", "Showed its number", &refused);
             }
             if let RequestKind::Key { code, .. } = &request.kind {
-                state.record(&request.agent, "", "", &format!("Asked which key is for {code}"), "Refused");
+                state.record(&request.agent, "", "", &format!("Asked which key is for {code}"), &refused);
             }
             if let RequestKind::Organize { steps } = &request.kind {
-                state.record(&request.agent, "", "", &organize::described(steps), "Refused");
+                state.record(&request.agent, "", "", &organize::described(steps), &refused);
             }
             if let RequestKind::Plan { reason, needs, .. } = &request.kind {
-                state.record(&request.agent, "", "", &plan::text(reason, needs), "Refused");
+                state.record(&request.agent, "", "", &plan::text(reason, needs), &refused);
+            }
+            if let RequestKind::Share { host, .. } = &request.kind {
+                state.record(&request.agent, "", "", &format!("Share the vault with {host}"), &refused);
             }
             self.settle(state, id, RequestState::Refused, message);
             return Ok(());
@@ -1546,11 +1610,12 @@ impl Hub {
             self.settle(state, id, RequestState::Approved, format!("The user says to go on.{note}"));
             return Ok(());
         }
-        if let RequestKind::Organize { .. } = &request.kind {
+        if let RequestKind::Organize { .. } | RequestKind::Share { .. } = &request.kind {
             state.needs_confirmation()?;
             let (agent, digest) = (request.agent.clone(), Some(request.digest.clone()));
             state.grants.push(Grant { agent, vault: String::new(), entry: None, capabilities: vec![], digest, until: now() + ONCE_LASTS, plan: None });
-            self.settle(state, id, RequestState::Approved, format!("The user said yes to the whole plan. Repeat the same request now.{note}"));
+            let what = if matches!(request.kind, RequestKind::Organize { .. }) { " to the whole plan" } else { "" };
+            self.settle(state, id, RequestState::Approved, format!("The user said yes{what}. Repeat the same request now.{note}"));
             return Ok(());
         }
         let RequestKind::Access { vault, entry, entry_name, capabilities, new_host, is_once, same, is_careful, outside, .. } = &request.kind else {
@@ -1696,6 +1761,8 @@ impl Hub {
             suggested_folders: suggested_folders(&self.home),
             agents: state.known_agents(),
             connected: state.connected(),
+            shares: state.shares(),
+            phone: state.phone(),
             home: self.home.clone(),
             night: state.night().cloned(),
             plans: state.plans(),
@@ -1720,6 +1787,9 @@ pub struct View {
     pub agents: Vec<Known>,
     /// The programs whose number was right.
     pub connected: Vec<Connected>,
+    /// The servers whose agents can ask.
+    pub shares: Vec<Share>,
+    pub phone: Option<Phone>,
     pub home: PathBuf,
     pub night: Option<night::Night>,
     /// What agents are doing now with a yes for all of it.
@@ -1914,6 +1984,17 @@ pub fn random_text(length: usize) -> String {
     }
     text.truncate(length);
     text
+}
+
+/// Text for the person to decide about, with the characters that nobody sees or that change the order of the others. With
+/// them, a command could look like another one.
+fn visible(text: &str) -> String {
+    let is_hidden = |c: char| {
+        let changes_order = matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        let is_nothing = matches!(c, '\u{ad}' | '\u{200b}' | '\u{2028}' | '\u{2029}' | '\u{2060}'..='\u{2064}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}');
+        changes_order || is_nothing || c.is_control() && c != '\n' && c != '\t'
+    };
+    text.chars().map(|c| if is_hidden(c) { c.escape_unicode().to_string() } else { c.into() }).collect()
 }
 
 /// Writes an argument the way a shell would need it, so spaces and quotes are easy to see.

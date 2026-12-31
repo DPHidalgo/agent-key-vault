@@ -235,6 +235,24 @@ impl Capability {
         })
     }
 
+    /// How the person knows it. The windows say the same, in `access.js`.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Fetch => "Read from the web",
+            Self::Send => "Change things on the web",
+            Self::Delete => "Delete things on the web",
+            Self::Elsewhere => "Use new places",
+            Self::Pull => "Get code",
+            Self::Push => "Push code",
+            Self::Login => "Log in to other computers",
+            Self::Sign => "Sign as you",
+            Self::Run => "Run commands",
+            Self::Code => "Read one-time codes",
+            Self::Change => "Save and describe",
+            Self::See => "See the values",
+        }
+    }
+
     pub fn word(self) -> Option<&'static str> {
         Self::WORDS.iter().find(|(_, capability)| *capability == self).map(|(word, _)| *word)
     }
@@ -1001,6 +1019,16 @@ impl Contents {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_windows_call_everything_the_same() {
+        let windows = include_str!("../../../app/ui/access.js");
+        for capability in Capability::ALL {
+            let key = serde_json::to_value(capability).unwrap();
+            let line = format!("    {}: ['{}', '", key.as_str().unwrap(), capability.title());
+            assert!(windows.contains(&line), "{line}");
+        }
+    }
 
     fn entry(name: &str, value: &str) -> Entry {
         let mut entry = Entry::new(name);

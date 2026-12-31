@@ -6,12 +6,12 @@ use std::io::Read;
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 
 use super::{
-    agents::{Caller, Look, Need, Permit, Stop, described, stop},
+    agents::{Caller, Look, Need, Permit, Stays, Stop, described, stop},
     *,
 };
 use crate::{
-    proto::{HttpRequest, Project, Reference, Reply},
-    proxy::{self, Answer, LARGEST_BODY, Service},
+    proto::{HttpRequest, Project, Proxy, Reference, Reply},
+    proxy::{self, Answer, LARGEST_BODY, Running, Service},
 };
 
 const SHORTEST: usize = 24;
@@ -51,6 +51,8 @@ struct Faked {
     directory: String,
     project: Option<Project>,
 }
+
+impl Stays for Running {}
 
 impl Hub {
     pub(super) fn fake(
@@ -141,9 +143,11 @@ impl Hub {
             state.record(caller.agent, &vault, entry, &action, "Started with fake values");
         }
         drop(state);
+        // Whoever is in another computer has to know what goes through this one.
+        let hosts = if faked.is_away() { faked.all_hosts() } else { vec![] };
         let running = proxy::start(Box::new(faked))?;
-        let proxy = Some(running.proxy.clone());
-        caller.line.stay(running)?;
+        let proxy = Some(Proxy { hosts, ..running.proxy.clone() });
+        caller.line.stay(Box::new(running))?;
         let message = (!left_out.is_empty()).then(|| format!("Left out, because the command would need the real one: {}.", left_out.join(", ")));
         Ok(Reply { values: Some(values), proxy, message, ..Default::default() })
     }
@@ -160,8 +164,14 @@ impl Service for Faked {
         })
     }
 
+    fn lets_through(&self) -> bool {
+        !self.is_away()
+    }
+
     fn answer(&self, mut request: HttpRequest, upload: Option<&mut dyn Read>, is_connected: &dyn Fn() -> bool) -> Answer {
         let used = match self.put_placeholders(&mut request) {
+            // A command in this computer could do it without the app. From another one, it's a way into this network.
+            Ok(None) if self.is_away() => self.entry_at(&request.url),
             Ok(used) => used,
             Err(error) => return Answer::text(403, &error.0),
         };
@@ -263,6 +273,21 @@ impl Faked {
             return Ok(Some(entry.clone()));
         }
         Ok(self.sign_in_git(request))
+    }
+
+    fn is_away(&self) -> bool {
+        self.who.trust == Trust::Remote
+    }
+
+    fn all_hosts(&self) -> Vec<String> {
+        self.hosts.lock().unwrap_or_else(|p| p.into_inner()).iter().flat_map(|(_, entry)| entry.hosts.clone()).collect()
+    }
+
+    /// The entry that a request without any of its values is for.
+    fn entry_at(&self, url: &str) -> Option<String> {
+        let host = http::host_of(url)?;
+        let hosts = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
+        hosts.iter().find(|(_, entry)| http::is_for(entry, &host)).map(|(name, _)| name.clone())
     }
 
     /// Git starts without saying who it is, and then asks the person for a password. It never gets that far.

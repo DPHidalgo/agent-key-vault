@@ -2,9 +2,12 @@ mod care;
 mod doctor;
 mod log_in;
 mod organize;
+mod phone;
 mod plan;
 mod projects;
 mod review;
+#[cfg(unix)]
+mod share;
 mod sign_in;
 mod ways;
 mod who;
@@ -200,6 +203,25 @@ fn asks_and_remembers_as_told() {
     app.hub.lock();
     app.hub.unlock(MAIN).unwrap();
     assert_eq!(value(&app.run("B", 0)), Some("secret-B"), "it's saved in the vault");
+}
+
+#[test]
+fn nothing_in_a_request_is_hidden() {
+    let app = app();
+    app.add("A", |_| {});
+    let action = |command: &str| {
+        let Op::Run { entries, references, directory, .. } = run_op(&["A"]) else { panic!() };
+        let id = app.call(Op::Run { entries, references, directory, command: vec![command.into()] }, 0).pending.unwrap();
+        let view = app.hub.view();
+        let RequestKind::Access { action, .. } = &view.requests.iter().find(|r| r.id == id).unwrap().kind else { panic!() };
+        action.clone()
+    };
+    // Its end would be read before the rest, a terminal would go back to the start of the line, and nobody would see a space.
+    for (command, expected) in
+        [("a\u{202e}b", r"'a\u{202e}b'"), ("a\rb", r"'a\u{d}b'"), ("rm\u{200b}x", r"'rm\u{200b}x'"), ("one\n\ttwo ñ 👩‍💻", "'one\n\ttwo ñ 👩‍💻'")]
+    {
+        assert_eq!(action(command), expected);
+    }
 }
 
 #[test]

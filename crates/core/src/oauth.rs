@@ -6,7 +6,7 @@ use std::{
     io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream},
     sync::{
-        Mutex,
+        Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -434,7 +434,8 @@ pub struct Attempt {
     resource: Option<String>,
     /// Where the app's secret goes, if it's known.
     is_basic: Option<bool>,
-    doors: Vec<TcpListener>,
+    /// Where it listens, until it's over.
+    doors: Mutex<Vec<TcpListener>>,
     until: Instant,
     pasted: Mutex<Option<String>>,
     is_over: AtomicBool,
@@ -461,7 +462,7 @@ impl Attempt {
         let query = pairs.map(|(name, value)| format!("{}={}", percent_encoded(name), percent_encoded(value))).collect::<Vec<_>>().join("&");
         Ok(Attempt {
             page: format!("{page}{}{query}", if page.contains('?') { "&" } else { "?" }),
-            doors: doors(&redirect)?,
+            doors: Mutex::new(doors(&redirect)?),
             redirect,
             state,
             verifier,
@@ -476,11 +477,17 @@ impl Attempt {
 
     /// Whether the browser comes back by itself. If not, the person has to bring the address where it ended.
     pub fn comes_back(&self) -> bool {
-        !self.doors.is_empty()
+        !self.doors().is_empty()
     }
 
+    fn doors(&self) -> MutexGuard<'_, Vec<TcpListener>> {
+        self.doors.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The next one can use the same port right away.
     pub fn stop(&self) {
         self.is_over.store(true, Ordering::Relaxed);
+        self.doors().clear();
     }
 
     /// Takes the address where the browser ended.
@@ -511,7 +518,7 @@ impl Attempt {
     pub fn wait<T>(&self, finish: impl Fn(&str) -> Result<T>) -> Result<T> {
         let (sender, arrived) = mpsc::channel();
         while !self.is_over.load(Ordering::Relaxed) {
-            for (stream, _) in self.doors.iter().filter_map(|door| door.accept().ok()) {
+            for (stream, _) in self.doors().iter().filter_map(|door| door.accept().ok()) {
                 let sender = sender.clone();
                 // Browsers also open connections that they never use.
                 std::thread::spawn(move || asked(&stream).map(|address| sender.send((address, stream))));

@@ -153,6 +153,7 @@ function drawSidebar() {
     night && h('button', { type: 'button', class: 'item night', id: 'go-night', onclick: () => nightDialog(view) }, glyph('moon'), h('span', {}, `Until ${clock(night.until)}`), h('span', { class: 'count', title: 'Used, and the most it allows' }, `${night.used} / ${night.choice.most}`)),
     view.plans.map((plan) => h('button', { type: 'button', class: 'item plan', title: `${nameOf(plan.agent)}: ${plan.reason}`, onclick: () => planDialog(plan) }, glyph('review'),
       h('span', {}, `Until ${clock(plan.until)}`), h('span', { class: 'count', title: 'Used, and the most it allows' }, `${plan.used} / ${plan.most}`))),
+    view.shares.map(({ host }) => h('button', { type: 'button', class: 'item plan', title: `Agents in ${host} can ask you for what’s in your vault`, onclick: goToAgents }, glyph('globe'), h('span', {}, host.split('@').pop()))),
     view.vaults.length > 0 && lists,
     view.suggestions.length > 0 && item({ name: 'suggestions' }, glyph('bulb'), h('span', {}, 'Suggestions'), h('span', { class: 'count' }, view.suggestions.length)),
     h('div', { class: 'heading' }, h('h2', {}, 'Vaults'), menuButton('Add a vault', [['plus', 'New vault…', () => newVault(view, go)], ['folder', 'Open an existing one…', () => openExisting(view)]])),

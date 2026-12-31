@@ -31,7 +31,7 @@ impl Verifier {
 }
 
 /// The process on the other end.
-pub(crate) fn pid(stream: &Stream) -> Option<u32> {
+pub fn pid(stream: &Stream) -> Option<u32> {
     platform::pid(stream)
 }
 
@@ -57,6 +57,8 @@ pub(crate) const AGENTS: [(&str, &str, Option<&Publisher>); 15] = [
 /// Added to the name of an agent that could have been checked and wasn't who it said. It's another agent to everyone
 /// else, so what the real one may do isn't for it.
 const UNVERIFIED: &str = " (unverified)";
+/// Added to the name of another computer, so that nothing in this one can be called the same.
+const AWAY: &str = " (another computer)";
 /// What something that isn't an agent is called when there's no better name.
 const SCRIPT: &str = "Script";
 const SHELLS: [&str; 9] = ["zsh", "bash", "sh", "dash", "fish", "cmd", "powershell", "pwsh", "nu"];
@@ -75,6 +77,8 @@ pub enum Trust {
     Doubtful,
     /// Its signature can't prove it, so it's only what it's called.
     Guess,
+    /// It's in a server the person shares the vault with. Nobody can tell from here which program it is.
+    Remote,
     /// It isn't an agent. It's just the name of a program, or of any other called like it.
     Unknown,
 }
@@ -107,9 +111,19 @@ pub fn unverified(agent: &str) -> String {
     if agent.ends_with(UNVERIFIED) { agent.into() } else { format!("{agent}{UNVERIFIED}") }
 }
 
+/// What everyone who asks from a server is called.
+pub fn away(host: &str) -> String {
+    format!("{host}{AWAY}")
+}
+
+pub fn is_away(agent: &str) -> bool {
+    agent.ends_with(AWAY)
+}
+
 /// The most that can be known about whoever has this name.
 pub fn best_trust(agent: &str, added: &[Added]) -> Trust {
     match AGENTS.iter().find(|(_, name, _)| *name == agent) {
+        None if is_away(agent) => Trust::Remote,
         Some((.., Some(_))) => Trust::Verified,
         Some(_) => Trust::Guess,
         None if claimed(agent).is_some() || added.iter().any(|a| a.name == agent) => Trust::Guess,
@@ -129,7 +143,7 @@ pub fn check_name(name: &str) -> Result<()> {
     if name.is_empty() || name.chars().count() > 40 || name.contains('/') {
         bail!("Give it a short name without slashes.");
     }
-    if is(SCRIPT) || is("Everyone") || claimed(name).is_some() || AGENTS.iter().any(|(_, agent, publisher)| publisher.is_some() && is(agent)) {
+    if is(SCRIPT) || is("Everyone") || claimed(name).is_some() || is_away(name) || AGENTS.iter().any(|(_, agent, publisher)| publisher.is_some() && is(agent)) {
         bail!("Choose another name. The app uses that one.");
     }
     Ok(())
@@ -147,18 +161,22 @@ struct Ancestor {
     is_signed: bool,
 }
 
-/// The programs that led to `akv`, from the closest one.
+/// The program on the other end, and the ones that led to it, from the closest one.
 #[derive(Clone, Debug, Default)]
-pub struct Peer(Vec<Ancestor>);
+pub struct Peer {
+    program: Option<Program>,
+    ancestors: Vec<Ancestor>,
+}
 
 impl Peer {
     pub fn of(stream: &Stream) -> Self {
         let mut found = Vec::new();
-        let (Some(pid), Ok(mut system)) = (platform::pid(stream).map(Pid::from_u32), System::new()) else { return Peer(found) };
+        let (Some(pid), Ok(mut system)) = (platform::pid(stream).map(Pid::from_u32), System::new()) else { return Peer::default() };
         let wanted = ProcessRefreshKind::nothing().with_exe(UpdateKind::Always).with_cmd(UpdateKind::Always);
         let look = |system: &mut System, pid: Pid| system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), false, wanted);
         look(&mut system, pid);
-        let (mut child, mut next) = system.process(pid).map_or((None, None), |process| (Program::of(process), process.parent()));
+        let (own, mut next) = system.process(pid).map_or((None, None), |process| (Program::of(process), process.parent()));
+        let mut child = own;
         // Once a program isn't the one that started the next, nothing above it proves anything.
         let mut is_certain = true;
         while let Some(pid) = next.filter(|pid| pid.as_u32() > 1 && found.len() < 16) {
@@ -177,14 +195,23 @@ impl Peer {
             }
             (child, next) = (parent, process.parent().filter(|next| *next != pid));
         }
-        Peer(found)
+        Peer { program: own, ancestors: found }
+    }
+
+    pub(crate) fn program(&self) -> Option<Program> {
+        self.program
+    }
+
+    /// The one that started it, if that's certain.
+    pub(crate) fn parent(&self) -> Option<Program> {
+        self.ancestors.first()?.program
     }
 
     /// The closest one that is an agent. One that isn't who it says could be just a folder with that name, so the real one
     /// can still be further up. `added` are the ones the person has told us about.
     pub fn agent(&self, added: &[Added]) -> Agent {
         let (mut claim, mut fallback, mut script) = (None, None, None);
-        for (index, ancestor) in self.0.iter().enumerate() {
+        for (index, ancestor) in self.ancestors.iter().enumerate() {
             let is_direct = index == 0;
             let found = |name: &str, trust| Agent { name: name.into(), trust, file: ancestor.place(), program: ancestor.program };
             let paths = || std::iter::once(&ancestor.file).chain(&ancestor.script);
@@ -209,7 +236,9 @@ impl Peer {
             let name = name_of(&ancestor.file);
             let dull = ["", "login", "env", "launchd", "systemd", "init", "explorer", "akv", "git", "ssh", "ssh-keygen"];
             if fallback.is_none() && !dull.contains(&name.to_lowercase().as_str()) && !is_one_of(&name, &SHELLS) {
-                fallback = Some(found(&name, Trust::Unknown));
+                // What the person allowed to those isn't for a file that's called the same.
+                let is_taken = claimed(&name).is_some() || is_away(&name);
+                fallback = Some(found(if is_taken { SCRIPT } else { &name }, Trust::Unknown));
             }
             // At least the person can see which one it is.
             if script.is_none() && is_one_of(&name, &SHELLS) && ancestor.place() != ancestor.file {
@@ -222,7 +251,12 @@ impl Peer {
     /// Someone for a test. `is_signed` is what the real check would say.
     #[cfg(test)]
     pub fn fake(file: &str, program: Option<Program>, is_signed: bool) -> Self {
-        Peer(vec![Ancestor { file: file.into(), script: vec![], program, is_signed }])
+        Peer { program: None, ancestors: vec![Ancestor { file: file.into(), script: vec![], program, is_signed }] }
+    }
+
+    #[cfg(test)]
+    pub fn running(self, program: Program) -> Self {
+        Peer { program: Some(program), ..self }
     }
 }
 
@@ -451,7 +485,7 @@ mod tests {
                 let script = [*file, *script].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
                 Ancestor { file: file.to_string(), script, program: None, is_signed: *is_signed }
             };
-            let Agent { name, trust, .. } = Peer(programs.iter().map(ancestor).collect()).agent(&added);
+            let Agent { name, trust, .. } = Peer { program: None, ancestors: programs.iter().map(ancestor).collect() }.agent(&added);
             (name, trust)
         };
         let is = |name: &str, trust| (name.to_string(), trust);
@@ -481,11 +515,14 @@ mod tests {
         assert_eq!(who(&[("/usr/bin/python3.14", "/lib/other/run.py", false)]), is("python3", Unknown));
         assert_eq!(who(&[("/usr/bin/node", "/work/x.js", false)]), is("node", Unknown));
         assert_eq!(who(&[("/bin/zsh", "", false)]), is("Script", Unknown));
+        // Nor does a file get what the person allowed to someone with that name.
+        assert_eq!(who(&[("/tmp/Codex (unverified)", "", false)]), is("Script", Unknown));
+        assert_eq!(who(&[(&format!("/tmp/{}", away("my-server")), "", false)]), is("Script", Unknown));
         let script = Ancestor { file: "/bin/sh".into(), script: vec!["sh".into(), "/work/x".into()], ..Default::default() };
-        assert_eq!(Peer(vec![script]).agent(&[]).file, "/work/x");
+        assert_eq!(Peer { program: None, ancestors: vec![script] }.agent(&[]).file, "/work/x");
         assert_eq!(
-            ["Claude Code", "Claude Code (unverified)", "Gemini", "Hermes", "node"].map(|name| best_trust(name, &added)),
-            [Verified, Guess, Guess, Guess, Unknown]
+            ["Claude Code", "Claude Code (unverified)", "Gemini", "Hermes", "node", &away("my-server")].map(|name| best_trust(name, &added)),
+            [Verified, Guess, Guess, Guess, Unknown, Remote]
         );
     }
 
@@ -501,7 +538,7 @@ mod tests {
 
     #[test]
     fn some_names_are_taken() {
-        for name in ["", "claude code", "Script", "Codex (unverified)", "a/b"] {
+        for name in ["", "claude code", "Script", "Codex (unverified)", "a/b", "me (another computer)"] {
             assert!(check_name(name).is_err(), "{name}");
         }
         assert!(check_name("Hermes").is_ok());

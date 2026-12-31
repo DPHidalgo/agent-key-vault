@@ -67,7 +67,7 @@ pub(super) fn text(reason: &str, needs: &[Needed]) -> String {
 }
 
 /// `1 hour`, or `90 minutes`.
-fn long(minutes: u64) -> String {
+pub(super) fn long(minutes: u64) -> String {
     match minutes {
         60 => "1 hour".into(),
         _ if minutes.is_multiple_of(60) => format!("{} hours", minutes / 60),

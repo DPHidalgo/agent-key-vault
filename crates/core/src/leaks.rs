@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 use crate::{mcp, model::Field, redact::forms, scan};
 
 /// Shorter values turn up everywhere by chance.
-const SHORTEST: usize = 8;
+pub const SHORTEST: usize = 8;
 const CHUNK: usize = 1024 * 1024;
 /// Anything bigger in a project is data, not something a person or an agent wrote.
 const LARGEST_FILE: u64 = 20 * 1024 * 1024;

@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{FAILURE, LIST, LISTED, PROGRAMS, SIGN, SIGNED, config::escaped, read_login, read_message, read_request, servers, write_message};
+use super::{FAILURE, LIST, LISTED, SIGN, SIGNED, config::escaped, read_login, read_message, read_request, servers, write_message};
 use crate::{
     Error, Result, bail,
     ipc::{self, Stream},
@@ -82,8 +82,7 @@ impl Login {
 
     /// Returns what `ssh` and the server say.
     fn knock(&self, key: Key, public: &str, user: &Path) -> Result<Vec<String>> {
-        let program =
-            PROGRAMS.iter().find(|program| Path::new(program).exists()).ok_or_else(|| Error("There's no SSH on this computer to check it with.".into()))?;
+        let program = super::program().ok_or_else(|| Error("There's no SSH on this computer to check it with.".into()))?;
         let folder = Folder::new()?;
         let file = |name: &str| folder.0.join(name);
         std::fs::write(file("key.pub"), public)?;

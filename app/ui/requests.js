@@ -1,6 +1,6 @@
 // What agents are waiting for. Cards stay as they are while others come and go, so nothing typed is lost.
 
-import { CAPABILITIES, PRESETS } from './access.js';
+import { CAPABILITIES, explained, PRESETS } from './access.js';
 import { lineEditor, hostsBox, readHosts } from './editor.js';
 import { agentName, button, call, doubt, filler, h, hostOf, icon, labeled, nameOf, numberButtons, passwordInput, plural, say, select, toggle, whyNumber } from './dom.js';
 import { glyph } from './glyphs.js';
@@ -19,9 +19,11 @@ const THIS = {
 };
 /** What it means to log in to a website in the browser of an agent. */
 export const IN_BROWSER = 'The app types the values in the page, and the agent isn’t told them. It controls that browser, though, so a bad one could still read them there.';
+/** Whoever lets others in, or is a whole computer, always asks to see the values. The app decides the same in `policy.rs`. */
+const goesOnAsking = ({ isCareful, outside, trust, capabilities }) => isCareful || outside || (['confirmed', 'remote'].includes(trust) && capabilities.includes('see'));
 /** For how long it can be allowed. “Only this” needs something that stays the same. What's handled with care goes on asking, and so does what a project doesn't need. */
 export const waysToLast = (options, requests) => options.filter(([key]) =>
-  (key !== 'same' || (requests.length > 0 && requests.every(({ same }) => same))) && (key !== 'always' || !requests.some(({ isCareful, outside }) => isCareful || outside)));
+  (key !== 'same' || (requests.length > 0 && requests.every(({ same }) => same))) && (key !== 'always' || !requests.some(goesOnAsking)));
 export const WITH_CARE = 'You handle this one with care, so it goes on asking.';
 /** A project says what it needs in its `akv.json`. */
 export const notNeeded = (folder) => ['The project in ', h('strong', {}, folder), ' doesn’t say it needs this one, so it asks there even if you’ve allowed it.'];
@@ -113,6 +115,13 @@ const STEPS = {
   move: ({ vaultName, toName }) => `Move from ${vaultName} to ${toName}`,
   rename: ({ toName }) => `Rename to ${toName}`,
 };
+/** What sharing the vault with a server means, and where that name goes if it isn't the obvious place. */
+export const SHARING = [
+  'Agents there can ask you for what they need. They see the names of your entries, never the values unless you say so, and ask even for what you allow everyone here.',
+  'It goes through SSH, and ends when you stop it in Settings, or whoever started it does. If the key to that server is in your vault, it’s used for this without asking you again.',
+];
+export const goesTo = ({ address }) => (address === '' ? null : address ? ['Your SSH settings take that name to ', h('strong', {}, address), '.'] : ['The app can’t tell where that name goes.']);
+
 /** What a plan does to each entry, in one line. What deletes goes first, because it matters most. */
 export function plannedFor(steps) {
   const entries = new Map();
@@ -163,6 +172,19 @@ const cards = {
     ];
   },
 
+  share(request) {
+    const place = goesTo(request);
+    const message = messageBox();
+    return [
+      h('h2', {}, h('span', {}, agentName(request), ' wants to share your vault with ', h('strong', {}, request.host))),
+      doubt(request),
+      place && h('p', { class: 'banner' }, place),
+      SHARING.map((text) => h('p', { class: 'hint' }, text)),
+      message,
+      h('menu', {}, refuse(request, message), button('Share', () => call('answer', { request: request.id, answer: { allow: true, message: message.value } }), { class: 'primary' })),
+    ];
+  },
+
   key(request) {
     return [
       h('h2', {}, h('span', {}, 'Which key is for ', h('strong', {}, codeName(request.code)), '?')),
@@ -206,7 +228,7 @@ const cards = {
       request.directory && h('p', { class: 'path' }, request.directory),
       newHost && h('p', { class: 'banner' }, h('strong', {}, newHost), ' isn’t on the list of this entry. Refuse if you don’t recognize it.'),
       request.outside && h('p', { class: 'banner' }, notNeeded(request.outside)),
-      site ? h('p', { class: 'hint' }, IN_BROWSER) : capabilities.map((key) => h('p', { class: 'hint' }, `${CAPABILITIES[key][0]}: ${CAPABILITIES[key][1]}`)),
+      site ? h('p', { class: 'hint' }, IN_BROWSER) : capabilities.map((key) => h('p', { class: 'hint' }, `${CAPABILITIES[key][0]}: ${explained(key, request)}`)),
       why && h('p', { class: 'hint' }, why),
       request.isCareful && !why && h('p', { class: 'hint' }, WITH_CARE),
       request.allowed > 1 && !newHost && h('p', { class: 'hint' }, `You’ve already allowed it ${request.allowed} times.`),

@@ -1,8 +1,11 @@
 //! Going over the vaults: what doesn't work, what's repeated, what nobody uses and what lets agents do too much. It only
 //! says so. Agents hear about the entries they can see, and nothing that would let them find out a value.
 
-use super::agents::{Caller, Stop};
-use super::*;
+use super::{
+    agents::{Caller, Stop},
+    who::at_most,
+    *,
+};
 use crate::proto::{Finding, Flagged, Problem, Reply};
 
 const UNCHECKED: u64 = 30 * DAY;
@@ -94,7 +97,7 @@ impl State {
     pub(super) fn is_loose(&self, vault: &Vault, entry: &Entry) -> bool {
         let contents = &vault.open.as_ref().expect("it has entries").contents;
         let mut agents = self.agents_of(contents, entry).into_iter().chain([String::new()]);
-        agents.any(|agent| !self.harm(contents, entry, &agent, Trust::Verified).is_empty())
+        agents.any(|agent| !self.harm(contents, entry, &agent, at_most(&agent)).is_empty())
     }
 }
 
@@ -171,7 +174,7 @@ impl<'a> Review<'a> {
             let anyone = self.state.harm(contents, entry, "", Trust::Verified);
             if !anyone.contains(&Capability::See) {
                 for agent in self.state.agents_of(contents, entry) {
-                    let mut harm = self.state.harm(contents, entry, &agent, Trust::Verified);
+                    let mut harm = self.state.harm(contents, entry, &agent, at_most(&agent));
                     harm.retain(|c| !anyone.contains(c));
                     add(agent, harm);
                 }

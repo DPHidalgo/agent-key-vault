@@ -152,14 +152,18 @@ pub fn new_code() -> Zeroizing<String> {
     Zeroizing::new(groups.join("-"))
 }
 
-/// Forgives what people do when they copy from paper.
-fn clean_code(text: &str) -> Result<Zeroizing<String>> {
+/// The letters of a code. Forgives what people do when they copy it.
+pub fn letters_of(text: &str) -> Zeroizing<String> {
     let letters = text.chars().filter(|c| c.is_alphanumeric()).map(|c| match c.to_ascii_uppercase() {
         'O' => '0',
         'I' | 'L' => '1',
         other => other,
     });
-    let code = Zeroizing::new(letters.collect::<String>());
+    Zeroizing::new(letters.collect())
+}
+
+fn clean_code(text: &str) -> Result<Zeroizing<String>> {
+    let code = letters_of(text);
     if code.len() != CODE_LENGTH || !code.bytes().all(|b| CODE_LETTERS.contains(&b)) {
         bail!("The code has {CODE_LENGTH} letters and numbers, in five groups. Check that none is missing.");
     }

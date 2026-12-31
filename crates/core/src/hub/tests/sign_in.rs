@@ -77,7 +77,7 @@ impl Service {
 }
 
 /// A request with its body, as text.
-fn whole(from: &mut impl BufRead) -> String {
+pub(super) fn whole(from: &mut impl BufRead) -> String {
     let mut text = String::new();
     while !text.ends_with("\r\n\r\n") {
         if from.read_line(&mut text).unwrap_or(0) == 0 {
@@ -213,6 +213,7 @@ fn waits_for_one_person_at_a_time() {
     let id = service.add(&app, |_| {});
     let cancelled = || Err(Error(oauth::CANCELLED.into()));
     let (first, call) = start(&app, &id, None);
+    assert!(browse(&format!("{}?state=guess", first.redirect)).starts_with("HTTP/1.1 404"), "it's waiting");
     let (second, other) = start(&app, &id, None);
     assert_eq!(call.join().unwrap(), cancelled(), "the page that was open before isn't good any more");
     assert!(say_yes(&SignInPage { redirect: second.redirect.clone(), ..first }).starts_with("HTTP/1.1 404"));
