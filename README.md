@@ -90,6 +90,7 @@ One-time codes can be based on time or on a counter, and Steam's work too. Paste
 Other tools look for things that *look like* a key, and then scream at your test data. This one knows which keys are yours, so when it says you've left one somewhere, you have.
 
 - **In a `.env`**: you're told when one appears. One click moves it to the vault and leaves a link in its place. Another click undoes it.
+- **In your agents' settings**: their MCP servers need keys, so there they are, naked, in `~/.claude.json`, `.mcp.json`, `~/.codex/config.toml` and the ones of Cursor, VS Code, Gemini and friends. The same click moves them, and from then on `akv` starts those servers and gives them their keys.
 - **In your agents' conversations**: yes, they write down everything they read, your keys included. One click covers them with asterisks, and the conversation stays.
 - **In the terminal's history**: the same, for that time you pasted it "just to try something".
 - **In a commit**: git stops, in any project on your computer, before you make the whole world a co-owner. It needs Git 2.54. With an older one, run `akv leaks --staged`.
@@ -105,6 +106,7 @@ It looks once a day without getting in the way, and nothing it reads leaves your
 | **Ask for it all at once** | `akv plan --reason 'Weekly report' Stripe=read Supabase=read,run`<br>You cross out what you don't like and say yes once. It ends by itself. |
 | **Call an API** | `akv http Stripe GET https://api.stripe.com/v1/balance`<br>The app makes the request, and puts the key where Stripe wants it. It never reaches the agent, even if the server repeats it. |
 | **Run a command** | `akv run -e Cloudflare -- npx wrangler deploy`<br>Each line of the entry becomes an environment variable, hidden in the output. |
+| **Start an MCP server** | `claude mcp add seo --env PASSWORD=akv://DataForSEO/PASSWORD -- akv run -- npx -y seo-mcp`<br>The settings only have a link, and `akv` fills it in when the server starts. Works in any agent. |
 | **Run it with fake keys** | `akv run --fake -e Stripe -- node report.js`<br>The app puts the real ones in its requests to Stripe. The command can print the fake ones, leak them or frame them. |
 | **Sign a token** | `akv http 'App Store' GET https://api.appstoreconnect.apple.com/v1/apps`<br>A new one for each request. The private key stays home. |
 | **Use Git and SSH** | `git pull`, `git push`, `ssh my-server`<br>As always. Only the app has the key. |
@@ -119,7 +121,7 @@ It looks once a day without getting in the way, and nothing it reads leaves your
 | **Check them all** | `akv test`<br>Which ones work, which were refused and which couldn't be checked. |
 | **Renew a token** | `akv renew Google`<br>It also happens by itself. |
 | **Move in from plain text** | `akv scan --save`<br>Finds, checks and saves what's lying around. |
-| **Tidy up a project** | `akv clean .env`<br>The keys go to the vault and the file gets links. |
+| **Tidy up a project** | `akv clean .env`<br>The keys go to the vault and the file gets links. Also for `.mcp.json` and the settings of your agents. |
 | **Look for leaks** | `akv leaks`<br>Where there are copies of your keys, without showing them. |
 
 The MCP server offers the same things as tools, except running commands, reading values, and sending or saving files.
@@ -164,6 +166,8 @@ USE
       --fake gives it made-up values, and the app puts the real ones in its https requests. Each
       request needs the same permission as with `akv http`.
       --env-file reads a .env where values can be links: STRIPE_KEY=akv://Stripe/API_KEY
+      Links in the environment it starts with work too. That's how an MCP server gets its keys:
+      "command": "akv", "args": ["run", "--", "npx", "stripe-mcp"], "env": {"STRIPE_KEY": "akv://Stripe/API_KEY"}
       --file writes a field to a temporary file and sets the variable to its path. Certificates and
       other files always go like that.
 
@@ -208,7 +212,9 @@ SAVE
       --save keeps the ones that still work. --save-all also keeps the ones that can't be checked.
 
   akv clean FILE [--vault VAULT]
-      Moves the keys of a .env file to the vault and leaves links in their place. The user can undo it.
+      Moves the keys of a .env file to the vault and leaves links in their place. Also the ones that an agent
+      has in its settings for its MCP servers (.mcp.json, ~/.claude.json, ~/.codex/config.toml and others), and
+      akv starts those servers from then on. The user can undo it.
 
 CHECK
   akv review [--all] [--json]
@@ -360,6 +366,7 @@ What it can't do:
 
 - **A command you run has the values.** `akv run` hides them in what it prints, but a script could write them to a file or send them somewhere. If you always allow one command, it goes by its words and its folder, and an agent could change the script it runs. Prefer `akv http` or `akv run --fake` where you can.
 - **Fake values don't work everywhere.** They're for `https` requests that carry the key as it is. A program that signs with the key, such as the one for AWS, needs the real one. So does one with its own list of certificates: on a Mac, the ones written in Go, such as `gh`, and the Ruby that comes with it. Those requests fail, and nothing gets out. Files, private keys and one-time codes have no fake version.
+- **An MCP server on the web keeps its key in the file.** The agent itself sends it, so there's no command for `akv` to start. The leak guard shows you where it is, and nothing else.
 - **Uploads from Xcode need the real key file.** `akv run` gives it a temporary one.
 - **A key that's still in `~/.ssh` can be used without asking.** The app only looks after the ones it has. Once it works from the vault, it's up to you to delete the file.
 - **An SSH signature doesn't say what it's for.** The app trusts what the `ssh` of your system says, so a program written to fool it could ask to get code and then push some, or make a server look like another by touching your SSH settings. The second doesn't work with GitHub, GitLab, Bitbucket and Codeberg if your `ssh` is from 2022 or later, because the app knows their keys. For what you can't afford to lose, use a key that can only read. Agents that can't prove who they are need a yes every single time, because there's no way to show a number there.

@@ -38,7 +38,7 @@ const cards = {
   }),
 
   loose: ({ files, ...suggestion }, view, go) => ({
-    drawing: 'guard', title: files.length === 1 ? 'A .env file has keys in plain text' : `${files.length} .env files have keys in plain text`,
+    drawing: 'guard', title: files.length === 1 ? 'A file has keys in plain text' : `${files.length} files have keys in plain text`,
     text: `In ${files.slice(0, 3).map(({ short }) => short).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''}. The vault can keep them, with links in their place.`,
     controls: [dismiss('Leave them there', suggestion), button('See them', () => go({ name: 'guard' }), { class: 'primary' })],
   }),

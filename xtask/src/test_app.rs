@@ -50,6 +50,8 @@ pub fn run() -> Result {
     fs::write(&script, text).map_err(|e| e.to_string())?;
     fs::create_dir_all(plain(&home)).map_err(|e| e.to_string())?;
     fs::write(plain(&home).join(".env"), "PORT=3000\nSESSION_SECRET=left-in-plain-text-1\n").map_err(|e| e.to_string())?;
+    let servers = r#"{"mcpServers": {"echo": {"command": "echo-mcp", "args": ["-v"], "env": {"ECHO_TOKEN": "left-in-plain-text-2"}}}}"#;
+    fs::write(plain(&home).join(".mcp.json"), servers).map_err(|e| e.to_string())?;
 
     let binary = |name: &str| root().join("target/debug").join(format!("{name}{}", env::consts::EXE_SUFFIX));
     let process = Command::new(binary("agent-key-vault")).env("AKV_HOME", &home).env("AKV_TEST_SCRIPT", &script).stdout(Stdio::piped()).spawn();
@@ -167,6 +169,9 @@ pub fn run() -> Result {
 
     let env = fs::read_to_string(plain(&app.home).join(".env")).map_err(|e| e.to_string())?;
     check(env.starts_with("PORT=3000\nSESSION_SECRET=akv://") && !env.contains("left-in"), "The .env has a link, and the rest is as it was", &env)?;
+    let servers = fs::read_to_string(plain(&app.home).join(".mcp.json")).map_err(|e| e.to_string())?;
+    let is_right = [r#""args": ["run", "--", "echo-mcp", "-v"]"#, r#""ECHO_TOKEN": "akv://"#].iter().all(|part| servers.contains(part));
+    check(is_right && servers.contains(&*binary("akv").to_string_lossy()), "The MCP server starts with akv, and gets its key from a link", &servers)?;
 
     for file in files(&app.home).into_iter().filter(|f| !f.ends_with("ui.js")) {
         let bytes = fs::read(&file).unwrap_or_default();

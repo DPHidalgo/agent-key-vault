@@ -318,21 +318,23 @@
     document.querySelector('#go-find').click();
     await button('Search this computer');
     const found = await invoke('find_credentials', { folder: 'FOLDER' });
-    expect(found.outcomes.length === 1 && found.outcomes[0].fields.join() === 'SESSION_SECRET', `It finds what’s in a .env: ${JSON.stringify(found)}`);
+    expect(found.outcomes.map(({ fields }) => fields.join()).toSorted().join() === 'ECHO_TOKEN,SESSION_SECRET', `It finds what’s in a .env and what an MCP server has: ${JSON.stringify(found)}`);
     expect(!JSON.stringify(found).includes('left-in-plain-text'), 'The window doesn’t get the value');
-    const [{ saved }] = await invoke('save_found', { vault: (await invoke('view')).vaults[0].id, chosen: [0] });
-    expect(saved.startsWith('Personal/'), `It’s saved: ${saved}`);
+    const added = await invoke('save_found', { vault: (await invoke('view')).vaults[0].id, chosen: [0, 1] });
+    expect(added.every(({ saved }) => saved.startsWith('Personal/')), `They’re saved: ${JSON.stringify(added)}`);
     await log('ok   Credentials in plain text are found and saved');
 
     // The leak guard
     await invoke('look_in_folder', { folder: 'FOLDER' });
     document.querySelector('#go-guard').click();
-    await until('the file with the key', () => text().includes('SESSION_SECRET'));
+    await until('the files with a key', () => text().includes('SESSION_SECRET') && text().includes('ECHO_TOKEN'));
     expect(!text().includes('left-in-plain-text'), 'The page has no values');
     await press('Move to the vault');
-    await until('the file to have links', () => text().includes('1 file has links'));
+    await until('one file to have links', () => text().includes('1 file has links'));
+    await press('Move to the vault');
+    await until('the other one to have them', () => text().includes('2 files have links'));
     expect(!document.querySelector('#go-guard .count'), 'There’s nothing left to do');
-    await log('ok   A .env gets links instead of its keys');
+    await log('ok   A .env and the settings of an agent get links instead of their keys');
 
     // A new key
     document.querySelector('#go-all').click();

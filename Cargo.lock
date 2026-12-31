@@ -131,6 +131,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "time",
+ "toml",
  "unicode-normalization",
  "ureq",
  "url",

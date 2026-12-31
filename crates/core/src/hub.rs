@@ -92,7 +92,7 @@ pub struct Notice {
     pub text: String,
     /// Where the app explains it.
     pub page: &'static str,
-    /// A `.env` file whose keys can move to the vault with one click.
+    /// A file whose keys can move to the vault with one click.
     pub link: Option<PathBuf>,
 }
 
@@ -139,7 +139,7 @@ pub struct Settings {
     pub show_seconds: u32,
     /// Look for copies of the values in plain text every day.
     pub guard: bool,
-    /// Say when a key appears in a `.env` file.
+    /// Say when a key appears in a `.env` file or in the settings of an agent.
     pub watch: bool,
     /// Stop an agent that uses the vault more than this many times in a minute, or suddenly wants keys it never uses.
     pub brake: Option<u32>,
@@ -421,7 +421,7 @@ struct State {
     stopped: BTreeMap<String, brake::Stopped>,
     /// The search for copies that's going on, if there is one.
     looking: Option<Arc<leaks::Progress>>,
-    env_files: HashMap<PathBuf, guard::Seen>,
+    seen_files: HashMap<PathBuf, guard::Seen>,
     /// The servers SSH was told to ask the app about, and when its settings had changed then.
     ssh: Option<(Vec<String>, Option<SystemTime>)>,
     /// The accounts Git was told about, and when the settings of SSH and Git had changed then.
@@ -686,7 +686,7 @@ impl Hub {
             paces: HashMap::new(),
             stopped: BTreeMap::new(),
             looking: None,
-            env_files: HashMap::new(),
+            seen_files: HashMap::new(),
             ssh: None,
             git: None,
             asked_whose: BTreeSet::new(),
@@ -988,7 +988,7 @@ impl Hub {
             looking.stop.store(true, Ordering::Relaxed);
         }
         state.keyring = None;
-        state.env_files.clear();
+        state.seen_files.clear();
         state.grants.clear();
         state.plans.clear();
         state.sessions.clear();

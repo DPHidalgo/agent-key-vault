@@ -76,9 +76,10 @@ fn instructions() -> String {
          - Git and SSH can take their keys from the app by themselves. Run them as always, without options or settings about keys. If one fails, `akv why` says what happened and what to do.\n\
          - If you don't trust what a command does with a key, add --fake after run: it gets a made-up one, and the app puts the real one in its https requests.\n\
          - In .env files, write links instead of values: API_KEY=akv://Entry/FIELD, and run `akv run --env-file .env -- COMMAND`\n\
+         - An MCP server that needs a key gets it like that, too: links in its env, and `akv run -- COMMAND` to start it.\n\
          - If the user asks you to save the keys on this computer, call scan_credentials with save \"working\". It finds them, checks which still work and saves those, without showing them to you. Don't read the files yourself. Don't change or delete the originals unless the user asks.\n\
          - Never commit or publish a file with a key in it. check_leaks says if a folder has any of the vault's.\n\
-         - If the user wants the keys out of a .env file, clean_env_file moves them to the vault and leaves links.\n\
+         - If the user wants the keys out of a .env file, or out of the settings of their MCP servers, clean_file moves them to the vault and leaves links.\n\
          - If you learn something about an entry that would help next time, save it with update_entry.\n\
          - If the user wants their entries tidied up, start with review_entries and list_entries, and then send every new name, move and deletion in one call to organize_entries. They decide about the whole plan at once.\n\
          - If a tool gives you a number, tell it to the user at once, in your reply, and then call wait_for_user. It's how they know it's you who is asking.\n\
@@ -239,11 +240,11 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
         },
         {
-            "name": "clean_env_file",
-            "description": "Move the keys of a .env file to the vault and leave akv:// links in their place. Only if the user wants it, because programs then need akv run --env-file. The user can undo it in the app.",
+            "name": "clean_file",
+            "description": "Move the keys of a .env file to the vault and leave akv:// links in their place. Also the ones an agent has in its settings for its MCP servers (.mcp.json, .cursor/mcp.json, ~/.claude.json, ~/.codex/config.toml), which akv starts from then on. Only if the user wants it, because programs then need akv run --env-file. The user can undo it in the app.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "path": text("Absolute path of the .env file"), "vault": text("The vault to save new keys in") },
+                "properties": { "path": text("Absolute path of the file"), "vault": text("The vault to save new keys in") },
                 "required": ["path"]
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }
@@ -402,7 +403,7 @@ fn use_tool(name: &str, arguments: &Value) -> Result<String> {
         "get_code" => code_op(text("entry"), text("field"), WAIT)?,
         "test_credentials" => Op::Test { entries: list("entries"), all },
         "check_leaks" => leaks_op(list("paths"))?,
-        "clean_env_file" => clean_op(&text("path"), Some(text("vault")).filter(|v| !v.is_empty()))?,
+        "clean_file" => clean_op(&text("path"), Some(text("vault")).filter(|v| !v.is_empty()))?,
         "review_entries" => Op::Review { all },
         "renew_token" => Op::Renew { entry: text("entry") },
         "update_entry" => Op::Edit { entry: text("entry"), changes: Box::new(changes(arguments)?) },

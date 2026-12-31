@@ -137,7 +137,7 @@ pub enum Op {
         #[serde(default)]
         is_commit: bool,
     },
-    /// Moves the keys of a `.env` file to the vault and leaves links in their place.
+    /// Moves the keys of a file to the vault and leaves links in their place. It's a `.env`, or the settings of an agent.
     Clean {
         path: PathBuf,
         vault: Option<String>,

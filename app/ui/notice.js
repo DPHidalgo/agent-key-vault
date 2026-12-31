@@ -371,7 +371,7 @@ function listCard() {
   ];
 }
 
-/** Something to read. A key in a `.env` file can move to the vault from here. */
+/** Something to read. A key in a file can move to the vault from here. */
 function newsCard() {
   const [{ title, text, page, link }] = news;
   const next = async () => {

@@ -204,7 +204,7 @@ function codeRow(view, vault, entry, field) {
 function usage(vault, entry) {
   const encoded = (text) => text.replace(/[%\s"'#]/g, encodeURIComponent);
   return fold(`usage-${entry.id}`, 'Use it from a script or a .env file', [
-    h('p', { class: 'hint' }, 'These links are safe to commit, and they go on working if you change the key or the name. Run your command with ', h('code', {}, 'akv run --env-file .env -- npm start'), '.'),
+    h('p', { class: 'hint' }, 'These links are safe to commit, and they go on working if you change the key or the name. Run your command with ', h('code', {}, 'akv run --env-file .env -- npm start'), '. An MCP server can have them in its “env”, if ', h('code', {}, 'akv run --'), ' starts its command.'),
     h('div', { class: 'card' }, entry.fields.map(({ name }) => {
       const line = `${name}=akv://${encoded(vault.name)}/${encoded(entry.name)}/${name}`;
       return h('div', { class: 'field' }, h('code', { class: 'long' }, line), iconButton('copy', `Copy the link to ${name}`, () => call('copy_text', { text: line })));

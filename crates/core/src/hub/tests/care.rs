@@ -346,6 +346,63 @@ fn moves_a_env_file_to_the_vault_and_back() {
 }
 
 #[test]
+fn moves_the_keys_of_mcp_servers_and_back() {
+    let app = app();
+    app.add("Api", |e| e.set("KEY", KEY, FieldKind::Secret, 0));
+    app.hub.refresh();
+    let before = format!(
+        r#"{{
+  "numStartups": 7,
+  "claudeCodeFirstTokenDate": "2026-01-01T00:00:00Z",
+  "mcpServers": {{
+    "seo": {{
+      "command": "npx",
+      "args": ["-y", "seo-mcp"],
+      "env": {{ "DATAFORSEO_USERNAME": "me@shop.dev", "DATAFORSEO_PASSWORD": "0a1b2c3d4e5f6071" }}
+    }},
+    "api": {{ "command": "api-mcp", "env": {{ "TOKEN": "{KEY}" }} }},
+    "web": {{ "type": "http", "url": "https://x.dev", "headers": {{ "Authorization": "Bearer c71b2d3e4f5a6b7c" }} }}
+  }}
+}}
+"#
+    );
+    // Someone with a second account has this file in another folder, too.
+    let settings = app.write(".claude-work/.claude.json", &before);
+    app.events.try_iter().count();
+    app.hub.watch();
+    let Some(Event::Notice(notice)) = app.events.try_iter().find(|e| matches!(e, Event::Notice(_))) else { panic!() };
+    assert_eq!((notice.title.as_str(), &notice.link), ("2 keys are in plain text", &Some(settings.clone())));
+    let loose = app.hub.view().guard.loose;
+    assert_eq!(loose[0].names.iter().collect::<Vec<_>>(), ["DATAFORSEO_PASSWORD of seo", "TOKEN of api"]);
+
+    let id = app.call(Op::Clean { path: settings.clone(), vault: None }, 0).pending.unwrap();
+    let RequestKind::Access { action, .. } = app.asked().kind else { panic!() };
+    assert!(action.contains("start those servers with akv") && action.contains("TOKEN of api") && !action.contains(KEY), "{action}");
+    app.hub.answer(&id, answer(true, Lasts::Once, false)).unwrap();
+    let message = app.call(Op::Clean { path: settings.clone(), vault: None }, 0).message.unwrap();
+    for part in ["Main/Api, Main/DataForSEO", "akv starts those servers", "Still in plain text", "Authorization of web"] {
+        assert!(message.contains(part), "{message}");
+    }
+    let linked = before
+        .replace(r#""command": "npx""#, r#""command": "akv""#)
+        .replace(r#"["-y", "#, r#"["run", "--", "npx", "-y", "#)
+        .replace(r#""command": "api-mcp""#, r#""command": "akv", "args": ["run", "--", "api-mcp"]"#)
+        .replace("0a1b2c3d4e5f6071", "akv://Main/DataForSEO/DATAFORSEO_PASSWORD")
+        .replace(KEY, "akv://Main/Api/KEY");
+    assert_eq!(fs::read_to_string(&settings).unwrap(), linked);
+    assert_eq!(app.entry("DataForSEO").field("DATAFORSEO_USERNAME").unwrap().value, "me@shop.dev");
+    app.hub.watch();
+    assert_eq!(app.hub.view().guard.loose, []);
+    let error = app.call(Op::Clean { path: settings.clone(), vault: None }, 0).error.unwrap();
+    assert!(error.contains("have to stay: Authorization of web"), "{error}");
+    assert_eq!(app.hub.users_of_old(&app.entry("Api").id).unwrap().linked, ["~/.claude-work/.claude.json"]);
+
+    app.hub.undo_clean(&settings).unwrap();
+    // It had no list of arguments, and now it has an empty one.
+    assert_eq!(fs::read_to_string(&settings).unwrap(), before.replace(r#""api-mcp", "#, r#""api-mcp", "args": [], "#));
+}
+
+#[test]
 fn agents_cant_guess_passwords_with_it() {
     let app = app();
     app.add("Bank", |e| {

@@ -28,11 +28,13 @@ rustls-native-certs = "0.8"
 rustls-platform-verifier = "0.7"
 ruzstd = "0.9.1"
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha1 = "0.11"
 sha2 = "0.11"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
+# Only to read the settings of agents, with where each thing is.
+toml = { version = "1", default-features = false, features = ["std", "parse"] }
 unicode-normalization = "0.1"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
 url = "2"
