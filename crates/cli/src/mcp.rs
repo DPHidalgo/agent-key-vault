@@ -67,7 +67,7 @@ fn instructions() -> String {
         "Agent Key Vault holds the user's credentials: API keys, logins, tokens and one-time codes. You use them without seeing them.\n\
          - Before asking the user for a credential, look for it with list_entries. If it's missing, use request_credentials, never the chat.\n\
          - describe_entry has the user's instructions, the documentation links and what each key can access. Read it before you use an entry for the first time.\n\
-         - For web APIs use http_request with {{{{FIELD}}}} placeholders.\n\
+         - For web APIs use http_request. The app adds the key where the service wants it, or you write {{{{FIELD}}}} there: describe_entry says which.\n\
          - To send or save files, or for answers that take more than a minute, run in your shell: '{tool}' http ENTRY METHOD URL -F file=@PATH -o FILE\n\
          - For command line tools that need a key, run in your shell: '{tool}' run -e ENTRY -- COMMAND\n\
          - Git and SSH can take their keys from the app by themselves. Run them as always, without options or settings about keys. If one fails, '{tool}' why says what happened and what to do.\n\
@@ -109,7 +109,7 @@ fn tools() -> Value {
         },
         {
             "name": "http_request",
-            "description": "Make a web request with a stored key you never see. Write {{FIELD}} where a value goes, in the URL or a header, for example Authorization: Bearer {{API_KEY}}. For basic auth use Basic {{basic USER_FIELD:PASSWORD_FIELD}}. If describe_entry says it signs tokens, {{jwt}} is a new one, and {{jwt NAME=VALUE}} adds a claim. Redirects aren't followed. The user may be asked for permission.",
+            "description": "Make a web request with a stored key you never see. If describe_entry says the app adds the key, leave it out. If not, write {{FIELD}} where it goes, in the URL or a header, for example Authorization: Bearer {{API_KEY}}. For basic auth use Basic {{basic USER_FIELD:PASSWORD_FIELD}}. If describe_entry says it signs tokens, {{jwt}} is a new one, and {{jwt NAME=VALUE}} adds a claim. Redirects aren't followed. The user may be asked for permission.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -224,7 +224,7 @@ fn tools() -> Value {
                     "scopes": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } }, "description": "What the key can access: {\"Customers\": [\"Read\"], \"Refunds\": [\"Read\", \"Write\"]}" },
                     "expires": expires,
                     "careful": { "type": "boolean", "description": "true for keys that move money or can do real damage, so anything but reading asks the user. Only they can undo it" },
-                    "test": { "description": "A harmless request that shows it still works", "allOf": [request] },
+                    "test": { "description": "A harmless request that shows it still works. The app also learns from it where the key goes in other requests to that host", "allOf": [request] },
                     "renew": {
                         "type": "object",
                         "description": "How to get a new temporary token, such as an OAuth refresh",

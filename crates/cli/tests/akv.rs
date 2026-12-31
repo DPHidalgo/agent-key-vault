@@ -235,6 +235,30 @@ fn describes_checks_and_gives_codes() {
 }
 
 #[test]
+fn shows_where_each_key_goes() {
+    let app = app(tool());
+    let add = |name: &str, host: &str, keys: &[&str]| {
+        let mut entry = Entry::new(name);
+        entry.hosts = vec![host.into()];
+        keys.iter().for_each(|key| entry.set(key, SECRET, FieldKind::Secret, 0));
+        app.hub.save_entry(&app.vault, entry).unwrap();
+    };
+    add("Shop", "api.stripe.com", &["API_KEY"]);
+    add("Shops", "api.stripe.com", &["LIVE_KEY", "TEST_KEY"]);
+    add("My bot", "api.telegram.org", &["TOKEN"]);
+    add("Other", "*.example.com", &["TOKEN"]);
+    for (name, lines) in [
+        ("Shop", ["akv http Shop GET https://api.stripe.com/...", "The app adds Authorization: Bearer {{API_KEY}}"]),
+        ("Shops", ["akv http Shops GET https://api.stripe.com/... -H 'Authorization: Bearer {{LIVE_KEY}}'", "say which: LIVE_KEY, TEST_KEY"]),
+        ("My bot", ["akv http \"My bot\" GET 'https://api.telegram.org/bot{{TOKEN}}/getMe'", "akv run"]),
+        ("Other", ["akv http Other GET https://NAME.example.com/... -H 'Authorization: Bearer {{TOKEN}}'", "The app doesn't know"]),
+    ] {
+        let text = app.akv(&["show", name]).1;
+        assert!(lines.iter().all(|line| text.contains(line)), "{text}");
+    }
+}
+
+#[test]
 fn saves_what_it_finds_in_plain_text() {
     let app = app(tool());
     let shop = app.folder.path().join("shop");

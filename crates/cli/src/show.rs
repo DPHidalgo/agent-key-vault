@@ -160,20 +160,38 @@ pub fn entry(entry: &Summary) -> String {
         part("Public key, for Git and SSH", vec![entry.ssh.clone()]);
     }
     let name = if entry.name.contains(' ') { format!("\"{}\"", entry.name) } else { entry.name.clone() };
-    let mut examples = Vec::new();
-    if let (Some(host), Some(secret)) =
-        (entry.hosts.first(), entry.fields.iter().filter(|f| f.kind == FieldKind::Secret).max_by_key(|f| f.name.contains("ACCESS_TOKEN")))
-    {
-        let scheme = if host.starts_with("localhost") { "http" } else { "https" };
-        let placeholder = if entry.signs && !entry.renews { "jwt" } else { &secret.name };
-        examples.push(format!("akv http {name} GET {scheme}://{}/... -H 'Authorization: Bearer {{{{{placeholder}}}}}'", host.trim_start_matches("*.")));
-    }
+    let mut examples = web(entry, &name);
     examples.push(format!("akv run -e {name} -- COMMAND"));
     if entry.fields.iter().any(|f| f.kind == FieldKind::Otp) {
         examples.push(format!("akv code {name}"));
     }
     part("Examples", examples);
     text
+}
+
+/// A web request with its key, and what the app knows about it.
+fn web(entry: &Summary, name: &str) -> Vec<String> {
+    let address = |host: &str| format!("{}://{}/...", if host.starts_with("localhost") { "http" } else { "https" }, host.replace('*', "NAME"));
+    let header = |header: &str| format!("-H '{header}'");
+    let Some(auth) = &entry.auth else {
+        let secret = entry.fields.iter().find(|f| f.kind == FieldKind::Secret);
+        let (Some(host), Some(secret)) = (entry.hosts.first(), secret) else { return vec![] };
+        let guess = header(&format!("Authorization: Bearer {{{{{}}}}}", secret.name));
+        return vec![
+            format!("akv http {name} GET {} {guess}", address(host)),
+            "  The app doesn't know how this service takes its key. Its documentation says if it's like that.".into(),
+        ];
+    };
+    if !auth.url.is_empty() {
+        return vec![format!("akv http {name} GET '{}'", auth.url)];
+    }
+    let request = format!("akv http {name} GET {}", address(&auth.host));
+    if auth.automatic {
+        return vec![request, format!("  The app adds {}", auth.parts().join(" and "))];
+    }
+    let headers: Vec<_> = auth.headers.iter().map(|(name, value)| header(&format!("{name}: {value}"))).collect();
+    let query = if auth.query.is_empty() { String::new() } else { format!("?{}", auth.query) };
+    vec![format!("{request}{query} {}", headers.join(" ")).trim_end().into(), format!("  It has more than one key, so say which: {}", auth.keys.join(", "))]
 }
 
 pub fn outcomes(outcomes: &[Outcome]) -> String {

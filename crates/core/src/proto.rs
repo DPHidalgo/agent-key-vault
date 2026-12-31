@@ -434,6 +434,9 @@ pub struct Summary {
     /// It signs tokens with `{{jwt}}`.
     #[serde(default)]
     pub signs: bool,
+    /// Where web requests carry its key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<Auth>,
     /// The public half of its SSH key.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ssh: String,
@@ -451,6 +454,33 @@ pub struct Summary {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub careful: bool,
     pub access: BTreeMap<Capability, Decision>,
+}
+
+/// How a service takes its key, as far as the app knows.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Auth {
+    pub host: String,
+    /// The app adds it to the requests that say nothing about it.
+    pub automatic: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// For the services that want it at the end of the address: `apikey={{KEY}}`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub query: String,
+    /// For the ones that want it in the middle of the address, where nobody else can put it: what one looks like.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    /// The lines that could be the key, if there's more than one. Whoever writes the request has to say which.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
+}
+
+impl Auth {
+    /// What it adds, to read it: `Authorization: Bearer {{API_KEY}}`.
+    pub fn parts(&self) -> Vec<String> {
+        let headers = self.headers.iter().map(|(name, value)| format!("{name}: {value}"));
+        headers.chain(Some(self.query.clone()).filter(|q| !q.is_empty())).collect()
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
