@@ -266,9 +266,9 @@ impl Service {
 
     /// The field that holds the key, or the ones that look most like it.
     fn keys<'a>(&self, fields: &'a [Field]) -> Vec<&'a str> {
-        // A private key isn't for sending, and its password even less. What checks a webhook's signature or gets new tokens
-        // isn't a key to the service either.
-        let has_private = fields.iter().any(Field::is_private_key);
+        // A private key isn't for sending, and the password of one or of a certificate even less. What checks a webhook's
+        // signature or gets new tokens isn't a key to the service either.
+        let has_private = fields.iter().any(|f| f.is_private_key() || f.kind == FieldKind::File);
         let is_other = |f: &Field| {
             let name = f.name.to_uppercase();
             f.is_private_key() || has_private && name.contains("PASS") || name.contains("WEBHOOK") || name.contains("REFRESH")
@@ -408,11 +408,24 @@ pub fn auth_of(entry: &Entry, host: &str) -> Option<Auth> {
     Some(Auth { host: host.into(), automatic: true, headers, ..Default::default() })
 }
 
-/// What to tell an agent about an entry: the first of its hosts where the app does it, or where it knows how.
+/// What to tell an agent about an entry: the first of its hosts where the app does it, or where it knows how. If there's
+/// none, what most services want.
 pub fn auth_for(entry: &Entry) -> Option<Auth> {
     let mut all: Vec<_> = entry.hosts.iter().filter_map(|host| auth_of(entry, host)).collect();
     let at = all.iter().position(|auth| auth.automatic).unwrap_or(0);
-    (!all.is_empty()).then(|| all.swap_remove(at))
+    if all.is_empty() { guess(entry) } else { Some(all.swap_remove(at)) }
+}
+
+/// Nothing if the entry has nothing to send.
+pub fn guess(entry: &Entry) -> Option<Auth> {
+    let key = key_of(entry)?;
+    let is_user = |f: &&Field| f.kind == FieldKind::Text && ["USER", "LOGIN", "EMAIL"].iter().any(|word| f.name.contains(word));
+    let value = match entry.fields.iter().find(is_user).filter(|_| key.contains("PASS")) {
+        Some(user) => format!("Basic {{{{basic {}:{key}}}}}", user.name),
+        None => format!("Bearer {{{{{key}}}}}"),
+    };
+    let host = entry.hosts.first().cloned().unwrap_or_default();
+    Some(Auth { host, guess: true, headers: [("Authorization".to_string(), value)].into(), ..Default::default() })
 }
 
 /// What a request that's right says about how its service takes the key.
@@ -428,7 +441,7 @@ fn auth_in(request: &WebRequest, entry: &Entry, host: &str) -> Option<Auth> {
     let others = ["content-", "accept", "if-", "range", "x-http-method", "x-method-override", "idempotency-"];
     let is_other = |name: &str| others.iter().any(|start| name.to_lowercase().starts_with(start));
     let headers = request.headers.iter().filter(|(name, _)| !is_other(name)).map(|(name, value)| (name.clone(), value.clone())).collect();
-    Some(Auth { host: host.into(), automatic: url.is_empty(), headers, query, url, keys: vec![] })
+    Some(Auth { host: host.into(), automatic: url.is_empty(), headers, query, url, ..Default::default() })
 }
 
 /// The token an entry gets by itself, which is what its service wants.
@@ -797,6 +810,17 @@ mod tests {
         assert_eq!(added(&own, "api.example.com"), "X-Account: {{ACCOUNT}}, X-Key: {{OTHER}}");
         assert_eq!(added(&own, "cdn.example.com"), "");
         assert_eq!(auth_for(&own).unwrap().host, "api.example.com");
+
+        // What the app says when it doesn't know.
+        let guess = |hosts: &[&str], texts: &[&str], fields: &[(&str, &str)]| {
+            let mut entry = made(hosts, fields);
+            entry.fields.extend(texts.iter().map(|name| Field::new(name, "me", FieldKind::Text)));
+            auth_for(&entry).map(|auth| (auth.guess, auth.automatic, auth.host.clone(), auth.parts().join(", ")))
+        };
+        let guessed = |host: &str, header: &str| Some((true, false, host.to_string(), format!("Authorization: {header}")));
+        assert_eq!(guess(&["x.com"], &["USER"], &[("API_KEY", "0123")]), guessed("x.com", "Bearer {{API_KEY}}"));
+        assert_eq!(guess(&[], &["USER"], &[("PASSWORD", "0123")]), guessed("", "Basic {{basic USER:PASSWORD}}"));
+        assert_eq!(guess(&["x.com"], &["USER"], &[("SSH_KEY", &crate::sign::new_ssh_key("me")), ("PASSPHRASE", "0123")]), None);
         own.test = Some(WebRequest { url: "https://api.stripe.com/open".into(), ..Default::default() });
         assert_eq!(added(&own, "api.stripe.com"), "Authorization: Bearer {{KEY}}");
     }

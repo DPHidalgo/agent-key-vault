@@ -29,6 +29,11 @@ const PATIENCE: Duration = Duration::from_secs(25);
 /// Nobody has this much to say to someone who has just arrived.
 const LONGEST_ANSWER: u64 = 64 * 1024;
 
+/// Whether a server only speaks Git.
+pub fn is_git(host: &str) -> bool {
+    host.starts_with("git") || GIT_SERVERS.contains(&host)
+}
+
 /// Where a key opens the door, and as whom.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Login {
@@ -43,7 +48,6 @@ impl Login {
     /// How the SSH key of an entry is used, if the entry says enough.
     pub fn of(entry: &Entry) -> Option<Self> {
         entry.ssh_key()?;
-        let is_git = |host: &str| host.starts_with("git") || GIT_SERVERS.contains(&host);
         let mut hosts = entry.hosts.iter().filter(|host| !host.starts_with('*')).map(|host| {
             let (host, port) = host.rsplit_once(':').filter(|(host, _)| !host.contains(':') || host.ends_with(']')).unwrap_or((host, "22"));
             (if host == "api.github.com" { "github.com" } else { host }.trim_matches(['[', ']']), port)

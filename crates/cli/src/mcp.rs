@@ -65,21 +65,22 @@ fn instructions() -> String {
     let tool = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "akv".into());
     format!(
         "Agent Key Vault holds the user's credentials: API keys, logins, tokens and one-time codes. You use them without seeing them.\n\
+         In your shell, `akv` is '{tool}'.\n\
          - Before asking the user for a credential, look for it with list_entries. If it's missing, use request_credentials, never the chat.\n\
          - describe_entry has the user's instructions, the documentation links and what each key can access. Read it before you use an entry for the first time.\n\
          - For web APIs use http_request. The app adds the key where the service wants it, or you write {{{{FIELD}}}} there: describe_entry says which.\n\
-         - To send or save files, or for answers that take more than a minute, run in your shell: '{tool}' http ENTRY METHOD URL -F file=@PATH -o FILE\n\
-         - For command line tools that need a key, run in your shell: '{tool}' run -e ENTRY -- COMMAND\n\
-         - Git and SSH can take their keys from the app by themselves. Run them as always, without options or settings about keys. If one fails, '{tool}' why says what happened and what to do.\n\
+         - To send or save files, or for answers that take more than a minute, run in your shell `akv http ENTRY METHOD URL -F file=@PATH -o FILE`\n\
+         - For command line tools that need a key, run in your shell `akv run -e ENTRY -- COMMAND`\n\
+         - Git and SSH can take their keys from the app by themselves. Run them as always, without options or settings about keys. If one fails, `akv why` says what happened and what to do.\n\
          - If you don't trust what a command does with a key, add --fake after run: it gets a made-up one, and the app puts the real one in its https requests.\n\
-         - In .env files, write links instead of values: API_KEY=akv://Entry/FIELD, and run with '{tool}' run --env-file .env -- COMMAND\n\
+         - In .env files, write links instead of values: API_KEY=akv://Entry/FIELD, and run `akv run --env-file .env -- COMMAND`\n\
          - If the user asks you to save the keys on this computer, call scan_credentials with save \"working\". It finds them, checks which still work and saves those, without showing them to you. Don't read the files yourself. Don't change or delete the originals unless the user asks.\n\
          - Never commit or publish a file with a key in it. check_leaks says if a folder has any of the vault's.\n\
          - If the user wants the keys out of a .env file, clean_env_file moves them to the vault and leaves links.\n\
          - If you learn something about an entry that would help next time, save it with update_entry.\n\
          - If the user wants their entries tidied up, start with review_entries and list_entries, and then send every new name, move and deletion in one call to organize_entries. They decide about the whole plan at once.\n\
          - If a tool gives you a number, tell it to the user at once, in your reply, and then call wait_for_user. It's how they know it's you who is asking.\n\
-         - If a tool says the user hasn't answered yet, call wait_for_user with the ID, or run '{tool}' wait ID in the background and go on with other work.\n\
+         - If a tool says the user hasn't answered yet, call wait_for_user with the ID, or run `akv wait ID` in the background and go on with other work.\n\
          - Never try to print, copy or work around a value."
     )
 }
@@ -97,13 +98,13 @@ fn tools() -> Value {
     json!([
         {
             "name": "list_entries",
-            "description": "List the user's credentials you can use: what they're for, fields, hosts, expiry and what you may do. Never returns values.",
+            "description": "List the user's credentials you can use, one line each: what they're for, where they go and their fields. If only one has the words you look for, it says everything about it. Never returns values.",
             "inputSchema": { "type": "object", "properties": { "search": text("Words to look for, like: stripe test") } },
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
         },
         {
             "name": "describe_entry",
-            "description": "Everything about one entry except its values: the user's instructions, documentation links, scopes and examples.",
+            "description": "Everything about one entry except its values: the user's instructions, what you may do, documentation links, scopes and examples.",
             "inputSchema": { "type": "object", "properties": { "entry": entry }, "required": ["entry"] },
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
         },
@@ -378,7 +379,7 @@ fn answer(reply: Reply, note: &str) -> String {
         return format!("Not answered yet. {message} Call wait_for_user with id \"{id}\", or go on with something else and check later.");
     }
     if reply.entries.is_some() {
-        return show::entries(&reply, note);
+        return show::entries(&reply, note, "call describe_entry");
     }
     if reply.findings.is_some() {
         return show::findings(&reply);

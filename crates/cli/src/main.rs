@@ -27,10 +27,11 @@ akv: use the credentials in Agent Key Vault without seeing them.
 
 FIND
   akv list [WORDS]... [--json]
-      Entries you can use, with what they're for, their fields and what you may do. Never shows values.
+      Entries you can use, one line each: what they're for, where they go and their fields. If only one
+      has those words, it shows everything about it. Never shows values.
 
   akv show ENTRY
-      Everything about one entry: instructions, documentation, scopes and examples.
+      Everything about one entry: instructions, what you may do, documentation, scopes and examples.
 
 USE
   akv http ENTRY METHOD URL [-H 'Name: value']... [-d DATA|@FILE|@-] [-F NAME=VALUE|NAME=@FILE]...
@@ -342,7 +343,7 @@ fn list(mut arguments: Arguments, wait: u64) -> Result<u8> {
     if json {
         println!("{}", serde_json::json!({ "entries": reply.entries, "lockedVaults": reply.locked }));
     } else {
-        print!("{}", show::entries(&reply, &search));
+        print!("{}", show::entries(&reply, &search, "read `akv show ENTRY`"));
     }
     Ok(0)
 }

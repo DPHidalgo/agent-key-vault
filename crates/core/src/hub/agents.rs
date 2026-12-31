@@ -603,10 +603,11 @@ impl Hub {
             });
         }
         if [401, 403].contains(&answer.status) && !http::is_signed_in(&request, &entry) {
-            reply.message = services::key_of(&entry).map(|key| {
+            reply.message = services::guess(&entry).map(|auth| {
                 format!(
-                    "None of the values of “{}” were in the request, and the app doesn't know where this service wants them. Its documentation does. In many it's Authorization: Bearer {{{{{key}}}}}.",
-                    entry.name
+                    "None of the values of “{}” were in the request, and the app doesn't know where this service wants them. Its documentation does. In many it's {}.",
+                    entry.name,
+                    auth.parts().join(", ")
                 )
             });
         }
