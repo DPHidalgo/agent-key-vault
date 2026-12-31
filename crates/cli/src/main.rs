@@ -18,7 +18,7 @@ use akv_core::{
     model::{Field, FieldKind, LARGEST_FILE, Scopes, Verdict},
     otp::Otp,
     paths,
-    proto::{Call, Changes, CredentialRequest, Op, Outcome, Reply, Save, Summary, WantedField},
+    proto::{Action, Call, Changes, CredentialRequest, Op, Outcome, Reply, Save, Step, Summary, WantedField},
     scan, when,
 };
 
@@ -77,6 +77,12 @@ SAVE
        \"renew\": {\"request\": {\"method\": \"POST\", \"url\": ..., \"body\": \"refresh_token={{REFRESH_TOKEN}}\"},
                  \"save\": {\"ACCESS_TOKEN\": \"access_token\"}, \"lasts\": \"expires_in\"},
        \"sign\": {\"key\": \"PRIVATE_KEY\", \"header\": {\"kid\": \"{{KEY_ID}}\"}, \"claims\": {\"iss\": \"{{TEAM_ID}}\"}}}
+
+  akv organize [--rename ENTRY NAME]... [--move ENTRY VAULT]... [--delete ENTRY]... [--json TEXT|@FILE|@-]
+      Gives entries other names, moves them to another vault or deletes them. The user decides about the
+      whole plan at once, so put everything in it, with the names they have now. Links and names from
+      before go on working. --json takes the plan as a list:
+      [{\"action\": \"rename\", \"entry\": \"key1\", \"to\": \"Stripe test\"}, {\"action\": \"move\", \"entry\": \"Supabase\", \"to\": \"Work\"}]
 
   akv scan [PATH]... [--save|--save-all] [--only NAME]... [--vault VAULT] [--json]
       Looks for credentials in plain text on this computer (.env files, shell profiles, ~/.config, ~/.ssh, tools)
@@ -143,6 +149,7 @@ fn main() -> ExitCode {
         "wait" => rest.exactly("akv wait ID").and_then(|[id]| message(&ask(Op::Wait { id }, wait)?)),
         "set" => set(rest, wait),
         "edit" => edit(rest, wait),
+        "organize" => organize(rest, wait),
         "scan" => scan(rest, wait),
         "test" => test(rest, wait),
         "renew" => rest.exactly("akv renew ENTRY").and_then(|[entry]| message(&ask(Op::Renew { entry }, wait)?)),
@@ -540,16 +547,7 @@ fn edit(mut arguments: Arguments, wait: u64) -> Result<u8> {
     let mut changes = Changes::default();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
-            "--json" => {
-                let text = arguments.value("--json")?;
-                let text = match text.strip_prefix('@') {
-                    Some("-") => String::from_utf8_lossy(&read_input()?).into_owned(),
-                    Some(path) => std::fs::read_to_string(path).map_err(|e| Error(format!("Couldn't read {path}: {e}")))?,
-                    None => text,
-                };
-                let json: Changes = serde_json::from_str(&text).map_err(|e| Error(format!("That JSON isn't valid: {e}")))?;
-                changes = changes.or(json);
-            }
+            "--json" => changes = changes.or(serde_json::from_str(&json_text(&mut arguments)?).map_err(not_valid)?),
             "--description" => changes.description = Some(arguments.value("--description")?),
             "--instructions" => changes.instructions = Some(arguments.value("--instructions")?),
             "--docs" => docs.push(arguments.value("--docs")?),
@@ -572,6 +570,46 @@ fn edit(mut arguments: Arguments, wait: u64) -> Result<u8> {
     }
     let entry = entry.ok_or_else(|| Error("Usage: akv edit ENTRY [--description TEXT]...".into()))?;
     message(&ask(Op::Edit { entry, changes: Box::new(changes) }, wait)?)
+}
+
+/// The person decides about all of it at once, so nothing is sent until the whole plan is known.
+fn organize(mut arguments: Arguments, wait: u64) -> Result<u8> {
+    let mut steps = Vec::new();
+    while let Some(argument) = arguments.next() {
+        let action = match argument.as_str() {
+            "--json" => {
+                steps.extend(serde_json::from_str::<Vec<Step>>(&json_text(&mut arguments)?).map_err(not_valid)?);
+                continue;
+            }
+            "--rename" => Action::Rename,
+            "--move" => Action::Move,
+            "--delete" => Action::Delete,
+            option if option.starts_with('-') => bail!("Unknown option {option}."),
+            other => bail!("What should happen to “{other}”? Put --rename, --move or --delete before it."),
+        };
+        let entry = arguments.value(&argument)?;
+        let to = match action {
+            Action::Delete => String::new(),
+            // Without it, the next option would be its name.
+            _ => arguments.next().filter(|to| !to.starts_with("--")).ok_or_else(|| Error(format!("{argument} “{entry}” to what? Put it after the entry.")))?,
+        };
+        steps.push(Step { action, entry, to });
+    }
+    message(&ask(Op::Organize { steps }, wait)?)
+}
+
+/// What comes after `--json`: the text itself, `@FILE`, or `@-` for standard input.
+fn json_text(arguments: &mut Arguments) -> Result<String> {
+    let text = arguments.value("--json")?;
+    match text.strip_prefix('@') {
+        Some("-") => Ok(String::from_utf8_lossy(&read_input()?).into_owned()),
+        Some(path) => std::fs::read_to_string(path).map_err(|e| Error(format!("Couldn't read {path}: {e}"))),
+        None => Ok(text),
+    }
+}
+
+fn not_valid(error: serde_json::Error) -> Error {
+    Error(format!("That JSON isn't valid: {error}"))
 }
 
 fn read_input() -> Result<Vec<u8>> {

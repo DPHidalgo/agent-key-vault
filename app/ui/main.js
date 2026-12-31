@@ -103,6 +103,9 @@ function draw() {
 /** Moves somewhere sensible if what was open is gone. */
 function settlePage() {
   if (['requests', 'suggestions'].includes(page.name) && !view[page.name].length) page = { name: 'all' };
+  // An entry that goes to another vault stays open.
+  const home = page.name === 'vault' && page.entry && everything().find(({ entry }) => entry.id === page.entry)?.vault;
+  if (home) page = { ...page, vault: home.id };
   if (page.name === 'vault' && !view.vaults.some(({ id }) => id === page.vault)) page = { name: 'all' };
   if (page.name === 'attention' && !everything().some(({ entry }) => LISTS.attention[2](entry))) page = { name: 'all', entry: page.entry };
   if (page.entry && !everything().some(({ entry }) => entry.id === page.entry)) page = { ...page, entry: null };

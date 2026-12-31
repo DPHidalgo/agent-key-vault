@@ -102,6 +102,11 @@ pub fn claimed(agent: &str) -> Option<&str> {
     agent.strip_suffix(UNVERIFIED)
 }
 
+/// What it's called when it can't be confirmed.
+pub fn unverified(agent: &str) -> String {
+    if agent.ends_with(UNVERIFIED) { agent.into() } else { format!("{agent}{UNVERIFIED}") }
+}
+
 /// The most that can be known about whoever has this name.
 pub fn best_trust(agent: &str, added: &[Added]) -> Trust {
     match AGENTS.iter().find(|(_, name, _)| *name == agent) {

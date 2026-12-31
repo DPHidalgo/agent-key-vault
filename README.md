@@ -54,6 +54,7 @@ You don't have to learn any commands. That's what the agent is for.
 - *"What did last week's downloads look like? Sign in to App Store Connect with my key."*
 - *"Run that script, but give it fake keys. I don't like its face."*
 - *"Write down what each key is for, because I won't remember."*
+- *"My vault is a mess. Come up with better names, move work to its own vault, and show me the plan."*
 
 ## What an entry can hold
 
@@ -110,6 +111,7 @@ It looks once a day without getting in the way, and nothing it reads leaves your
 | **Ask you for credentials** | `akv request RevenueCat --field SECRET_KEY --reason 'For the weekly report'`<br>You get a form. The agent waits and hears when you've filled it in. |
 | **Save a new one** | `akv set Webhook SECRET --generate`<br>A random value nobody sees. Earlier values are kept. |
 | **Describe it** | `akv edit Stripe --description 'Live account' --scope 'Customers=read' --expires 90d` |
+| **Tidy up the vault** | `akv organize --rename key1 'Stripe test' --move Supabase Work --delete 'Old token'`<br>You get the whole plan and say yes or no once. Agents can do the same as before with what moves, and links go on working. |
 | **Check them all** | `akv test`<br>Which ones work, which were refused and which couldn't be checked. |
 | **Renew a token** | `akv renew Google`<br>It also happens by itself. |
 | **Move in from plain text** | `akv scan --save`<br>Finds, checks and saves what's lying around. |
@@ -174,6 +176,12 @@ SAVE
        "renew": {"request": {"method": "POST", "url": ..., "body": "refresh_token={{REFRESH_TOKEN}}"},
                  "save": {"ACCESS_TOKEN": "access_token"}, "lasts": "expires_in"},
        "sign": {"key": "PRIVATE_KEY", "header": {"kid": "{{KEY_ID}}"}, "claims": {"iss": "{{TEAM_ID}}"}}}
+
+  akv organize [--rename ENTRY NAME]... [--move ENTRY VAULT]... [--delete ENTRY]... [--json TEXT|@FILE|@-]
+      Gives entries other names, moves them to another vault or deletes them. The user decides about the
+      whole plan at once, so put everything in it, with the names they have now. Links and names from
+      before go on working. --json takes the plan as a list:
+      [{"action": "rename", "entry": "key1", "to": "Stripe test"}, {"action": "move", "entry": "Supabase", "to": "Work"}]
 
   akv scan [PATH]... [--save|--save-all] [--only NAME]... [--vault VAULT] [--json]
       Looks for credentials in plain text on this computer (.env files, shell profiles, ~/.config, ~/.ssh, tools)
@@ -296,6 +304,8 @@ Deleting is on its own because "clean up the test data" has ended careers. Allow
 A vault is one encrypted `.akv` file, in any folder you like: iCloud Drive, Dropbox, OneDrive, Syncthing or a USB stick. Have as many as you want, each with its own name, icon and password.
 
 The main password opens the app and every vault linked to it. A vault that isn't linked asks for its own.
+
+You can move entries from one to another, one by one or several at once. What agents may do with them stays the same. What you delete waits for 30 days on the page of its vault, for when you find out what it was for.
 
 On another computer, install the app, choose **Open…**, pick the folder, and type that vault's password once. If two computers change a vault at the same time, the changes are merged entry by entry and the older values are kept as earlier versions. Keep the app up to date on all of them: an old one can't open a vault with something it doesn't know. There are ten days of encrypted backups as well.
 

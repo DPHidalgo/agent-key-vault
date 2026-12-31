@@ -15,7 +15,7 @@ use akv_core::{
     model::{Access, Entry, Field, FieldKind, Icon, Tested},
     otp::Otp,
     programs::{self, Candidate, Proof},
-    proto::Outcome,
+    proto::{Outcome, Step},
     scan::{self, Found},
     services::{SERVICES, Service},
     sign, updates,
@@ -68,6 +68,9 @@ commands! {
     remove_folder(folder: PathBuf) { hub => hub.remove_folder(&folder) }
     save_entry(vault: String, entry: Entry) -> String { hub => hub.save_entry(&vault, entry) }
     delete_entry(vault: String, entry: String) { hub => hub.delete_entry(&vault, &entry) }
+    organize(steps: Vec<Step>) { hub => hub.organize(&steps) }
+    restore_entry(vault: String, entry: String) -> String { hub => hub.restore_entry(&vault, &entry) }
+    forget_entry(vault: String, entry: String) { hub => hub.forget_entry(&vault, &entry) }
     reveal(vault: String, entry: String) -> Entry { hub => hub.reveal(&vault, &entry) }
     test_entries(entries: Vec<(String, String)>) -> Vec<Tested> { hub => hub.test_all(&entries).into_iter().collect() }
     renew_entry(vault: String, entry: String) { hub => hub.renew(&vault, &entry) }
@@ -411,6 +414,9 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         remove_folder,
         save_entry,
         delete_entry,
+        organize,
+        restore_entry,
+        forget_entry,
         reveal,
         test_entries,
         renew_entry,

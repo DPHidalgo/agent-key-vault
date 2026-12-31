@@ -4,6 +4,7 @@ import { CAPABILITIES } from './access.js';
 import { ask, button, call, clock, fromNow, h, plural, say } from './dom.js';
 import { glyph } from './glyphs.js';
 import { makeSheet } from './sheet.js';
+import { COMES_BACK } from './vault.js';
 
 export function suggestionsPage(view, go) {
   return [
@@ -68,7 +69,7 @@ const cards = {
   unused: ({ vault, entry, name, since, ...suggestion }, view, go) => ({
     drawing: 'trash', title: `Do you still need ${name}?`, text: `Nobody has used it since ${new Date(since).toLocaleDateString('en', { day: 'numeric', month: 'long' })}.`,
     controls: [dismiss('Keep it', suggestion), button('See it', () => go({ name: 'all', entry })), button('Delete…', () =>
-      ask(`Delete “${name}”?`, 'If the service still accepts it, revoke it there too. Daily backups of the vault keep it for a while.', 'Delete', () => call('delete_entry', { vault, entry })), { class: 'danger' })],
+      ask(`Delete “${name}”?`, `If the service still accepts it, revoke it there too. ${COMES_BACK}`, 'Delete', () => call('delete_entry', { vault, entry })), { class: 'danger' })],
   }),
 
   update: ({ version, url, ...suggestion }, view) => ({

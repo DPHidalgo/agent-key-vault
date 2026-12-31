@@ -10,6 +10,7 @@ mod fake;
 mod found;
 mod guard;
 mod night;
+mod organize;
 mod rescue;
 mod ssh;
 mod who;
@@ -50,6 +51,7 @@ pub use agents::Line;
 pub use change::{Changed, Users};
 pub use guard::{Exposed, Linked, Loose};
 pub use night::{NightChoice, NightReport};
+pub use organize::Planned;
 pub use rescue::Sheet;
 pub(crate) use ssh::{Offer, Story};
 pub use who::{Connected, Known};
@@ -283,6 +285,10 @@ pub enum RequestKind {
         vault: Option<String>,
         entry: Option<String>,
     },
+    /// Other names, other vaults and what can go. All of it or nothing.
+    Organize {
+        steps: Vec<Planned>,
+    },
     /// Several SSH keys could be the one for some code, and only the person knows which.
     Key {
         /// `github.com/owner/code`
@@ -469,35 +475,52 @@ impl State {
         self.keyring.as_ref().map(|k| k.contents.settings.clone()).unwrap_or_default()
     }
 
+    /// Where an entry is now. It may have moved while something was on its way.
+    fn home_of(&self, vault: &str, entry: &str) -> String {
+        self.entry(entry).map_or(vault, |(vault, _)| &vault.file.id).into()
+    }
+
+    /// The vaults with this name. If there's none, the ones that had it.
+    fn vaults_named(&self, name: &str) -> Vec<&Vault> {
+        let mut found: Vec<_> = self.vaults.iter().filter(|v| v.name().eq_ignore_ascii_case(name)).collect();
+        if found.is_empty() {
+            let was = |v: &&Vault| v.open.as_ref().is_some_and(|o| o.contents.former.iter().any(|f| f.eq_ignore_ascii_case(name)));
+            found.extend(self.vaults.iter().filter(was));
+        }
+        found
+    }
+
+    fn no_vault(&self, name: &str) -> Error {
+        let names: Vec<_> = self.vaults.iter().map(|v| v.name()).collect();
+        Error(format!("There's no vault named “{name}”. Vaults: {}.", names.join(", ")))
+    }
+
     /// `name` is `Entry` or `Vault/Entry`.
     fn find(&self, name: &str, agent: &str) -> Result<Found> {
         let (vault_name, entry_name) = name.rsplit_once('/').map_or((None, name), |(v, e)| (Some(v.trim()), e));
         let entry_name = entry_name.trim();
-        let mut vaults: Vec<_> = self.vaults.iter().filter(|v| vault_name.is_none_or(|n| v.name().eq_ignore_ascii_case(n))).collect();
-        if let (Some(name), true) = (vault_name, vaults.is_empty()) {
-            let was = |v: &&Vault| v.open.as_ref().is_some_and(|o| o.contents.former.iter().any(|f| f.eq_ignore_ascii_case(name)));
-            vaults.extend(self.vaults.iter().filter(was));
-        }
-        if let (Some(name), true) = (vault_name, vaults.is_empty()) {
-            let names: Vec<_> = self.vaults.iter().map(|v| v.name()).collect();
-            bail!("There's no vault named “{name}”. Vaults: {}.", names.join(", "));
-        }
-        let named = |is_it: &dyn Fn(&Entry) -> bool| {
-            let mut found = Vec::new();
-            for vault in &vaults {
-                if let Some(open) = &vault.open {
-                    found.extend(open.contents.entries.iter().filter(|e| is_it(e)).map(|e| (*vault, &open.contents, e)));
-                }
-            }
-            found.retain(|(_, contents, entry)| self.is_visible(contents, entry, agent));
-            found
+        let vaults = vault_name.map_or_else(|| self.vaults.iter().collect(), |name| self.vaults_named(name));
+        let named = |vaults: &[&'_ Vault], is_it: &dyn Fn(&Entry) -> bool| {
+            let is_now = |e: &Entry| e.name.eq_ignore_ascii_case(entry_name);
+            let was = |e: &Entry| e.former.iter().any(|f| f.eq_ignore_ascii_case(entry_name));
+            let ids: BTreeSet<_> = vaults.iter().map(|v| &v.file.id).collect();
+            let all = || {
+                let entries = self.entries().filter(|(v, e)| ids.contains(&v.file.id) && is_it(e));
+                entries.filter(|(v, e)| v.open.as_ref().is_some_and(|o| self.is_visible(&o.contents, e, agent)))
+            };
+            let found: Vec<_> = all().filter(|(_, e)| is_now(e)).collect();
+            if found.is_empty() { all().filter(|(_, e)| was(e)).collect() } else { found }
         };
-        let mut found = named(&|e| e.name.eq_ignore_ascii_case(entry_name));
-        if found.is_empty() {
-            found = named(&|e| e.former.iter().any(|f| f.eq_ignore_ascii_case(entry_name)));
+        let mut found = named(&vaults, &|_| true);
+        if let (Some(vault), true) = (vault_name, found.is_empty()) {
+            // It may have moved to another one.
+            found = named(&self.vaults.iter().collect::<Vec<_>>(), &|e| e.was_in(vault));
+            if vaults.is_empty() && found.is_empty() {
+                return Err(self.no_vault(vault));
+            }
         }
         match found[..] {
-            [(vault, _, entry)] => Ok(Found::Entry { vault: vault.file.id.clone(), entry: Box::new(completed(entry)) }),
+            [(vault, entry)] => Ok(Found::Entry { vault: vault.file.id.clone(), entry: Box::new(completed(entry)) }),
             [] => {
                 let locked = vaults.iter().find(|v| v.open.is_none());
                 if let (Some(locked), Some(_)) = (locked, vault_name) {
@@ -507,7 +530,7 @@ impl State {
                 Ok(Found::Missing { vault: if let [one] = open[..] { Some(one.file.id.clone()) } else { None } })
             }
             _ => {
-                let names: Vec<_> = found.iter().map(|(v, _, e)| format!("{}/{}", v.name(), e.name)).collect();
+                let names: Vec<_> = found.iter().map(|(v, e)| format!("{}/{}", v.name(), e.name)).collect();
                 bail!("More than one entry is named “{entry_name}”. Say which: {}.", names.join(", "))
             }
         }
@@ -681,7 +704,11 @@ impl Hub {
     /// Looks for changes in the vault folders and lets old requests expire. Call this every couple of seconds.
     pub fn refresh(&self) {
         let mut state = self.lock_state();
-        let is_different = self.rescan(&mut state);
+        let mut is_different = self.rescan(&mut state);
+        is_different |= self.join_moved(&mut state);
+        if is_different {
+            state.follow_moves();
+        }
         if let Err(error) = self.connect_ssh(&mut state) {
             self.tell(&mut state, Notice::new("SSH can’t use the vault", error.0, "settings"));
         }
@@ -698,14 +725,16 @@ impl Hub {
             }
         }
         for request in &expired {
-            if let RequestKind::Access { vault, entry_name, action, .. } = &request.kind {
-                state.record(&request.agent, vault, entry_name, action, "No answer");
+            match &request.kind {
+                RequestKind::Access { vault, entry_name, action, .. } => state.record(&request.agent, vault, entry_name, action, "No answer"),
+                RequestKind::Organize { steps } => state.record(&request.agent, "", "", &organize::described(steps), "No answer"),
+                _ => {}
             }
         }
         state.requests.retain(|r| r.state == RequestState::Waiting || r.expires + 60 * MINUTE > time);
         state.grants.retain(|g| g.until > time);
         state.refusals.retain(|(_, until, _)| *until > time);
-        let is_different = state.end_sessions() || is_different;
+        is_different |= state.end_sessions();
         let notices = self.check_expiry(&mut state);
         let has_news = !notices.is_empty() || self.end_night_in_time(&mut state);
         for (title, text) in notices {
@@ -799,6 +828,12 @@ impl Hub {
                 deleted.push(name);
             }
         }
+        for vault in state.vaults.iter_mut().filter(|v| v.open.as_ref().is_some_and(|o| o.contents.has_old_trash())) {
+            let _ = vault.change(&self.backups(), |contents| {
+                contents.empty_old_trash();
+                Ok(())
+            });
+        }
         let notice = |names: Vec<String>, one: &str, many: &str, text: &str| {
             (!names.is_empty()).then(|| {
                 (
@@ -810,7 +845,7 @@ impl Hub {
         [
             notice(expiring, "expires soon", "expire soon", " will stop working soon."),
             notice(expired, "has expired", "have expired", " needs a new value."),
-            notice(deleted, "expired and was deleted", "expired and were deleted", ". Backups keep a copy for a while."),
+            notice(deleted, "expired and was deleted", "expired and were deleted", ". You can still put back what was deleted, from the page of its vault."),
         ]
         .into_iter()
         .flatten()
@@ -1208,7 +1243,10 @@ impl Hub {
     }
 
     fn keep(&self, vault: &str, id: &str, fields: &[Field]) -> Result<()> {
-        self.lock_state().vault(vault)?.change(&self.backups(), |contents| contents.refresh(id, fields))?;
+        let mut state = self.lock_state();
+        let vault = state.home_of(vault, id);
+        state.vault(&vault)?.change(&self.backups(), |contents| contents.refresh(id, fields))?;
+        drop(state);
         self.announce();
         Ok(())
     }
@@ -1450,6 +1488,9 @@ impl Hub {
             if let RequestKind::Key { code, .. } = &request.kind {
                 state.record(&request.agent, "", "", &format!("Asked which key is for {code}"), "Refused");
             }
+            if let RequestKind::Organize { steps } = &request.kind {
+                state.record(&request.agent, "", "", &organize::described(steps), "Refused");
+            }
             self.settle(state, id, RequestState::Refused, message);
             return Ok(());
         }
@@ -1457,6 +1498,13 @@ impl Hub {
             state.needs_confirmation()?;
             state.let_go_on(&request.agent);
             self.settle(state, id, RequestState::Approved, format!("The user says to go on.{note}"));
+            return Ok(());
+        }
+        if let RequestKind::Organize { .. } = &request.kind {
+            state.needs_confirmation()?;
+            let (agent, digest) = (request.agent.clone(), Some(request.digest.clone()));
+            state.grants.push(Grant { agent, vault: String::new(), entry: None, capabilities: vec![], digest, until: now() + ONCE_LASTS });
+            self.settle(state, id, RequestState::Approved, format!("The user said yes to the whole plan. Repeat the same request now.{note}"));
             return Ok(());
         }
         let RequestKind::Access { vault, entry, entry_name, capabilities, new_host, is_once, same, is_careful, .. } = &request.kind else {
@@ -1567,6 +1615,7 @@ impl Hub {
                 access: contents.map(|c| c.access.clone()).unwrap_or_default(),
                 agents: contents.map(|c| c.agents.clone()).unwrap_or_default(),
                 entries: contents.map(|c| c.entries.iter().map(EntryView::new).collect()).unwrap_or_default(),
+                trash: contents.map(Deleted::all).unwrap_or_default(),
             }
         });
         View {
@@ -1632,6 +1681,24 @@ pub struct VaultView {
     pub access: Access,
     pub agents: BTreeMap<String, Access>,
     pub entries: Vec<EntryView>,
+    /// What can still be put back, from the last one deleted.
+    pub trash: Vec<Deleted>,
+}
+
+#[derive(Serialize)]
+pub struct Deleted {
+    pub id: String,
+    pub name: String,
+    pub icon: Icon,
+    pub time: u64,
+}
+
+impl Deleted {
+    fn all(contents: &Contents) -> Vec<Self> {
+        let mut all: Vec<_> = contents.in_trash().map(|(e, time)| Deleted { id: e.id.clone(), name: e.name.clone(), icon: e.icon.clone(), time }).collect();
+        all.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| a.name.cmp(&b.name)));
+        all
+    }
 }
 
 #[derive(Serialize)]

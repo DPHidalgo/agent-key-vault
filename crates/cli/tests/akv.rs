@@ -280,7 +280,7 @@ fn speaks_mcp() {
     let replies: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let reply = |id: u64| replies.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no reply {id}: {text}"));
     assert_eq!(replies.len(), 9);
-    assert_eq!(reply(2)["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(reply(2)["result"]["tools"].as_array().unwrap().len(), 14);
     assert!(reply(3)["result"]["content"][0]["text"].as_str().unwrap().contains("Careful"));
     assert!(reply(4)["result"]["content"][0]["text"].as_str().unwrap().contains("Saved NEW"));
     assert_eq!(reply(5)["result"]["isError"], true);
@@ -289,6 +289,40 @@ fn speaks_mcp() {
     assert_eq!(reply(8)["result"]["isError"], true);
     assert_eq!(reply(9)["result"]["isError"], true);
     assert!(!text.contains(SECRET));
+}
+
+#[test]
+fn tidies_up_with_one_yes() {
+    let app = app(tool());
+    app.hub.create_vault("Work", Icon::default(), PASSWORD, &app.folder.path().join("vaults"), true).unwrap();
+    // It may change this one without asking, and a name is easy to change back.
+    let done = "Done: renamed 1. Links and names from before go on working.\n";
+    assert_eq!(app.akv(&["organize", "--rename", "Open", "Shop"]), (0, done.into()));
+    let plan = r#"[{"action": "move", "entry": "Careful", "to": "work"}, {"action": "rename", "entry": "careful", "to": "Bank"}]"#;
+    let arguments = ["organize", "--json", "@-", "--delete", "Main/Open", "--wait", "0"];
+    let (code, text) = app.akv_with_input(&arguments, plan);
+    assert!(code == 3 && text.contains("akv wait"), "{text}");
+    let request = app.hub.view().requests.pop().unwrap();
+    let RequestKind::Organize { steps } = &request.kind else { panic!("{request:?}") };
+    let names: Vec<_> = steps.iter().map(|s| (s.entry_name.as_str(), s.to_name.as_str())).collect();
+    assert_eq!(names, [("Careful", "Work"), ("Careful", "Bank"), ("Shop", "")]);
+    app.hub.answer(&request.id, serde_json::from_value(serde_json::json!({ "allow": true })).unwrap()).unwrap();
+    let (code, text) = app.akv_with_input(&arguments, plan);
+    assert!(code == 0 && text.starts_with("Done: renamed 1, moved 1 and deleted 1.") && text.contains("30 days"), "{text}");
+    let vaults = app.hub.view().vaults;
+    let [main, work] = &vaults[..] else { panic!() };
+    assert_eq!((main.entries.len(), work.entries[0].entry.name.as_str(), main.trash[0].name.as_str()), (0, "Bank", "Shop"));
+
+    for (arguments, wanted) in [
+        (&["organize"][..], "Say what to rename"),
+        (&["organize", "Bank"], "Put --rename, --move or --delete before it"),
+        (&["organize", "--rename", "Bank", "--delete", "Bank"], "--rename “Bank” to what?"),
+        (&["organize", "--json", r#"[{"action": "burn", "entry": "Bank"}]"#], "That JSON isn't valid"),
+        (&["organize", "--move", "Bank", "Nowhere"], "Nowhere"),
+    ] {
+        let (code, text) = app.akv(arguments);
+        assert!(code == 1 && text.contains(wanted), "{arguments:?}: {text}");
+    }
 }
 
 #[test]

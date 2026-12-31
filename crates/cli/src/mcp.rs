@@ -70,13 +70,14 @@ fn instructions() -> String {
          - For web APIs use http_request with {{{{FIELD}}}} placeholders.\n\
          - To send or save files, or for answers that take more than a minute, run in your shell: '{tool}' http ENTRY METHOD URL -F file=@PATH -o FILE\n\
          - For command line tools that need a key, run in your shell: '{tool}' run -e ENTRY -- COMMAND\n\
-         - Git and SSH can take their keys from the app by themselves. Run them as always, without options or settings about keys. If one fails, '{tool}' why says what happened and what to do.
+         - Git and SSH can take their keys from the app by themselves. Run them as always, without options or settings about keys. If one fails, '{tool}' why says what happened and what to do.\n\
          - If you don't trust what a command does with a key, add --fake after run: it gets a made-up one, and the app puts the real one in its https requests.\n\
          - In .env files, write links instead of values: API_KEY=akv://Entry/FIELD, and run with '{tool}' run --env-file .env -- COMMAND\n\
          - If the user asks you to save the keys on this computer, call scan_credentials with save \"working\". It finds them, checks which still work and saves those, without showing them to you. Don't read the files yourself. Don't change or delete the originals unless the user asks.\n\
          - Never commit or publish a file with a key in it. check_leaks says if a folder has any of the vault's.\n\
          - If the user wants the keys out of a .env file, clean_env_file moves them to the vault and leaves links.\n\
          - If you learn something about an entry that would help next time, save it with update_entry.\n\
+         - If the user wants their entries tidied up, look at all of them first, and then send every new name, move and deletion in one call to organize_entries. They decide about the whole plan at once.\n\
          - If a tool gives you a number, tell it to the user at once, in your reply, and then call wait_for_user. It's how they know it's you who is asking.\n\
          - If a tool says the user hasn't answered yet, call wait_for_user with the ID, or run '{tool}' wait ID in the background and go on with other work.\n\
          - Never try to print, copy or work around a value."
@@ -252,6 +253,29 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }
         },
         {
+            "name": "organize_entries",
+            "description": "Give entries other names, move them to another vault or delete them. The user sees the whole plan and decides about it once, so put everything in one call. Links and names from before go on working, and the user can put back what was deleted for 30 days.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "action": { "type": "string", "enum": ["rename", "move", "delete"] },
+                                "entry": text("Entry or Vault/Entry, with the name it has now"),
+                                "to": text("Its new name, or the vault it goes to")
+                            },
+                            "required": ["action", "entry"]
+                        }
+                    }
+                },
+                "required": ["steps"]
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": false }
+        },
+        {
             "name": "renew_token",
             "description": "Get a new temporary token now. It also happens by itself when the old one is about to expire.",
             "inputSchema": { "type": "object", "properties": { "entry": entry }, "required": ["entry"] },
@@ -316,6 +340,7 @@ fn use_tool(name: &str, arguments: &Value) -> Result<String> {
         "clean_env_file" => clean_op(&text("path"), Some(text("vault")).filter(|v| !v.is_empty()))?,
         "renew_token" => Op::Renew { entry: text("entry") },
         "update_entry" => Op::Edit { entry: text("entry"), changes: Box::new(changes(arguments)?) },
+        "organize_entries" => Op::Organize { steps: serde_json::from_value(arguments["steps"].clone()).map_err(|e| Error(format!("steps isn't valid: {e}")))? },
         _ => return Err(Error("There's no such tool.".into())),
     };
     if name == "list_entries" {

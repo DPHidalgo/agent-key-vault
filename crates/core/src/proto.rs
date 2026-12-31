@@ -77,6 +77,10 @@ pub enum Op {
         entry: String,
         changes: Box<Changes>,
     },
+    /// Renames, moves and deletes entries. The person decides about the whole plan at once.
+    Organize {
+        steps: Vec<Step>,
+    },
     /// Checks that entries still work. All of them, if none are named.
     Test {
         #[serde(default)]
@@ -115,6 +119,25 @@ pub enum Op {
     },
     /// What happened the last times that Git and SSH wanted a key.
     Why,
+}
+
+/// One thing to tidy up. Every name is the one it has before any of it happens.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    pub action: Action,
+    pub entry: String,
+    /// The new name, or the vault it goes to.
+    #[serde(default)]
+    pub to: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Action {
+    Rename,
+    Move,
+    Delete,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]

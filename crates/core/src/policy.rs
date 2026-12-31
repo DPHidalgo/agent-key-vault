@@ -13,13 +13,13 @@
 //! In an entry that's handled with care, whatever could do harm asks where this says “always”. What the person allowed by
 //! its address or exactly as it is still goes through.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     model::{Access, Capability, Contents, Decision, Entry},
-    peer::{Trust, claimed},
+    peer::{Trust, claimed, unverified},
 };
 
 /// What applies to every vault that doesn't say otherwise.
@@ -98,6 +98,39 @@ pub fn is_visible(rules: &Rules, vault: &Contents, entry: &Entry, agent: &str) -
     Capability::ALL.iter().filter(|c| **c != Capability::Elsewhere).any(|c| decide(rules, vault, entry, agent, Trust::Verified, *c) != Decision::Never)
 }
 
+/// An entry as it has to be in another vault so that nobody can do more with it there, or less.
+pub fn moved(rules: &Rules, from: &Contents, to: &Contents, entry: &Entry) -> Entry {
+    use Capability::*;
+    // The person may stop handling it with care later, and nobody should be able to do more then either.
+    let before = [None, entry.careful].map(|careful| Entry { access: entry.access.clone(), agents: entry.agents.clone(), careful, ..Default::default() });
+    let mut moved = before.clone();
+    let named = [&entry.agents, &from.agents, &to.agents, &rules.agents].into_iter().flat_map(|agents| agents.keys());
+    let agents: BTreeSet<_> = named.flat_map(|name| [name.clone(), unverified(name)]).collect();
+    // First everyone, who is whoever has no rules of its own. And in this order, because some permissions follow others.
+    for agent in std::iter::once("").chain(agents.iter().map(String::as_str)) {
+        for capability in [See, Fetch, Send, Run, Delete, Elsewhere, Pull, Push, Login, Sign, Code, Change] {
+            let decisions = |vault, entries: &[Entry; 2]| {
+                let trusts = [Trust::Verified, Trust::Confirmed, Trust::Guess];
+                entries.each_ref().map(|entry| trusts.map(|trust| decide(rules, vault, entry, agent, trust, capability)))
+            };
+            let wanted = decisions(from, &before);
+            let usual = wanted[0][0];
+            // Some can only do it because they can read the key. That isn't for everyone, so if it has to be said, it asks.
+            for decision in [usual, wanted.as_flattened().iter().fold(usual, |a, b| stricter(a, *b))] {
+                if decisions(to, &moved) == wanted {
+                    break;
+                }
+                for entry in &mut moved {
+                    let access = if agent.is_empty() { &mut entry.access } else { entry.agents.entry(agent.into()).or_default() };
+                    access.insert(capability, decision);
+                }
+            }
+        }
+    }
+    let [Entry { access, agents, .. }, _] = moved;
+    Entry { access, agents, ..entry.clone() }
+}
+
 fn stricter(a: Decision, b: Decision) -> Decision {
     use Decision::*;
     match (a, b) {
@@ -169,6 +202,47 @@ mod tests {
         entry.access = [Fetch, Send, Run, Change, Code].map(|c| (c, Never)).into();
         assert_eq!([Delete, Push, Login, Sign].map(|c| now(&entry, c)), [Never; 4]);
         assert!(!is_visible(&Rules::default(), &vault, &entry, "Codex"));
+    }
+
+    #[test]
+    fn moving_changes_nothing() {
+        // Always the same numbers, so it fails every time or never.
+        let mut seed = 7u64;
+        let mut roll = |sides: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % sides
+        };
+        let names = ["Codex", "Codex (unverified)", "Gemini", "node"];
+        let (mut same, mut stricter_now) = (0, 0);
+        for round in 0..3000 {
+            let mut access =
+                |most: u64| -> Access { (0..roll(most)).map(|_| (Capability::ALL[roll(12) as usize], [Ask, Always, Never][roll(3) as usize])).collect() };
+            let agents = |access: &mut dyn FnMut(u64) -> Access| -> BTreeMap<String, Access> { names.map(|n| (n.to_string(), access(3))).into() };
+            let rules = Rules { access: access(5), agents: agents(&mut access) };
+            let mut vault = |name: &str| Contents { access: access(5), agents: agents(&mut access), ..Contents::new(name) };
+            let (from, to) = (vault("From"), vault("To"));
+            let entry = Entry { access: access(4), agents: agents(&mut access), careful: [None, Some(true)][round % 2], ..Entry::new("E") };
+            let after = moved(&rules, &from, &to, &entry);
+            assert_eq!(after.careful, entry.careful);
+            let without_care = |entry: &Entry| Entry { careful: None, ..entry.clone() };
+            for (entry, after) in [(without_care(&entry), without_care(&after)), (entry, after)] {
+                for agent in names.iter().chain(&["", "Gemini (unverified)", "Someone else"]) {
+                    for capability in Capability::ALL {
+                        let trusts = [Trust::Verified, Trust::Confirmed, Trust::Unknown, Trust::Guess, Trust::Doubtful];
+                        let [was, is] =
+                            [(&from, &entry), (&to, &after)].map(|(vault, entry)| trusts.map(|trust| decide(&rules, vault, entry, agent, trust, capability)));
+                        assert!(was.iter().zip(&is).all(|(was, is)| stricter(*was, *is) == *is), "{round} {agent} {capability:?}: {was:?} {is:?}");
+                        (same, stricter_now) = (same + u32::from(was == is), stricter_now + u32::from(was != is));
+                    }
+                }
+            }
+        }
+        assert!(stricter_now * 100 < same, "{stricter_now} of {same}");
+        // It says nothing that the new vault already says.
+        let (mut from, to, entry) = (Contents::new("From"), Contents::new("To"), Entry::new("E"));
+        assert_eq!(moved(&Rules::default(), &from, &to, &entry), entry);
+        from.access = [(Run, Never)].into();
+        assert_eq!(moved(&Rules::default(), &from, &to, &entry).access, [(Run, Never)].into(), "the rest follows");
     }
 
     #[test]
