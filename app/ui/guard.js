@@ -81,6 +81,9 @@ const ignore = (list) => ['close', 'I don’t mind these', async () => {
 /** `title` is what it has, and `about` where. */
 const fileRow = (title, about, ...controls) => h('div', { class: 'setting file' }, h('span', {}, title, h('small', {}, about)), controls);
 
+/** What a file calls its keys. A server of one project says its whole folder: `KEY of notion in /Users/sam/code/shop`. */
+const keysOf = ({ path, short, names }) => names.map((name) => (short.startsWith('~') ? name.replace(` in ${path.slice(0, 1 - short.length)}`, ' in ~') : name)).join(', ');
+
 /** Files where links can take the place of the keys. Some of those are in the vault already and others would be new. */
 function linkable({ guard, vaults }) {
   const leaks = guard.leaks.filter(({ place }) => place === 'env');
@@ -96,7 +99,7 @@ function linkable({ guard, vaults }) {
     const entries = await call('clean_env', { path: file.path, vault: target });
     say(`Done. The keys are in ${entries.join(', ')}, and the file has links.${isSettings(file) ? ' Open your agent again to start its servers with them.' : ''}`);
   };
-  const row = (file) => fileRow(file.short, file.names.join(', '),
+  const row = (file) => fileRow(file.short, keysOf(file),
     button('Move to the vault', () => move(file)),
     menuButton('More', [showFile(file.path), ['close', 'Leave them there', async () => {
       await call('leave_env', { path: file.path });
@@ -145,7 +148,7 @@ function otherFiles(guard, view, go) {
 
 function linkedFiles({ linked }) {
   if (!linked.length) return null;
-  return h('section', {}, fold('linked', plural(linked.length, 'file has links', 'files have links'), h('div', { class: 'card' }, linked.map(({ path, short, names, time }) => fileRow(short, `${names.join(', ')} · ${fromNow(time)}`,
+  return h('section', {}, fold('linked', plural(linked.length, 'file has links', 'files have links'), h('div', { class: 'card' }, linked.map(({ path, short, names, time }) => fileRow(short, `${keysOf({ path, short, names })} · ${fromNow(time)}`,
     button('Put the keys back…', () => ask('Put the keys back?', `${short} gets the values in plain text again.`, 'Put them back', () => call('undo_clean', { path })), { class: 'quiet' }))))));
 }
 
