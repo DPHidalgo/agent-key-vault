@@ -63,14 +63,25 @@ pub fn run() -> Result {
 
     until(&lines, "READY")?;
     let url = format!("http://localhost:{port}/first");
-    let http = ["http", "Echo", "GET", &url, "-H", "Authorization: Bearer {{API_KEY}}"];
-    let (code, text) = akv(&http)?;
+    let get = |url| ["--wait", "20", "http", "Echo", "GET", url, "-H", "Authorization: Bearer {{API_KEY}}"];
+    let http = get(&url);
+    // If the window stopped, what it said is worth more than what the agent got.
+    let answered = |arguments: &[&str]| match akv(arguments)? {
+        (0, text) => Ok((0, text)),
+        (code, text) => lines.try_iter().find(|line| line.starts_with("FAIL")).map_or(Ok((code, text)), Err),
+    };
+    let (code, text) = answered(&http)?;
     check(code == 0 && text.contains("hidden"), "The approved request goes through", &text)?;
     check(!text.contains(SECRET), "The agent doesn't see the value, even if the server repeats it", &text)?;
     let sent = received.recv_timeout(PATIENCE).map_err(|e| e.to_string())?;
     check(sent.contains(&format!("Bearer {SECRET}")), "The server gets the real value", &sent)?;
     let (code, text) = akv(&http)?;
-    check(code == 0, "“Always” doesn't ask again", &text)?;
+    check(code == 0, "“Always, but only this” doesn't ask again", &text)?;
+    let other = format!("http://localhost:{port}/second");
+    for _ in 0..2 {
+        let (code, text) = answered(&get(&other))?;
+        check(code == 0, "“Always” asks once for everything else", &text)?;
+    }
     until(&lines, "approved from its card")?;
 
     let (code, text) =
@@ -125,7 +136,7 @@ pub fn run() -> Result {
 
     until(&lines, "TOO MUCH")?;
     // Without waiting, because the window lets it go on as soon as it can.
-    let again = || akv(&[&["--wait", "0"], &http[..]].concat()).is_ok_and(|(_, text)| text.contains("stopped you"));
+    let again = || akv(&[&["--wait", "0"], &http[2..]].concat()).is_ok_and(|(_, text)| text.contains("stopped you"));
     check((0..12).any(|_| again()), "An agent in a loop is stopped", "It never was.")?;
     until(&lines, "can go on")?;
     let (code, text) = akv(&http)?;

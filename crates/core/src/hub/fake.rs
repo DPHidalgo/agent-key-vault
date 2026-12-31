@@ -98,7 +98,7 @@ impl Hub {
                 let action = format!("{action}\n\nThe values are fake, except for {}", plain.join(", "));
                 let check = |_: &Entry| Ok(Look::default());
                 let (capabilities, directory) = (vec![capability], Some(directory));
-                let need = Need { entry: &place, capabilities, action: &action, directory, may_create: false, digest: &digest, check: &check };
+                let need = Need { entry: &place, capabilities, action: &action, directory, may_create: false, digest: &digest, same: None, check: &check };
                 let permit = self.authorize(caller, &need)?;
                 if !permits.iter().any(|p| p.entry.id == permit.entry.id) {
                     permits.push(permit);

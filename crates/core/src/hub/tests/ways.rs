@@ -152,7 +152,7 @@ fn what_was_allowed_counts_when_it_happens() {
     let caller = Caller { who: &who, agent: &who.name, deadline: std::time::Instant::now(), line: &|| true, is_mute: false };
     let allow = || {
         let (capabilities, check) = (vec![Capability::Send], |_: &Entry| Ok(Look::default()));
-        let need = Need { entry: "Api", capabilities, action: "Send", directory: None, may_create: false, digest: "one", check: &check };
+        let need = Need { entry: "Api", capabilities, action: "Send", directory: None, may_create: false, digest: "one", same: None, check: &check };
         app.hub.authorize(&caller, &need)
     };
     let approve = || {
@@ -603,8 +603,14 @@ fn signs_for_git_with_permission() {
     assert_eq!(keys.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(), ["GitHub"]);
     assert_eq!(app.hub.ssh_keys(&codex, Some(&to("example.com")), "/code", &connected).keys.len(), 2, "maybe it's for one of them");
     let public = keys[0].0.clone();
-    let purpose =
-        |capability, host: &str| Purpose { capability, host: host.into(), action: format!("{capability:?}"), path: "/me/code.git/x".into(), is_fake: false };
+    let purpose = |capability, host: &str| Purpose {
+        capability,
+        host: host.into(),
+        action: format!("{capability:?}"),
+        path: "/me/code.git/x".into(),
+        is_fake: false,
+        same: None,
+    };
     let ask = |purpose: Purpose| {
         let (hub, public) = (app.hub.clone(), public.clone());
         thread::spawn(move || hub.sign_for_ssh(&public, b"data", 0, &purpose, "/code", &signed("Codex"), &|| true))
@@ -715,7 +721,8 @@ fn code_that_anyone_can_get_needs_no_permission() {
         app.hub.lock_state().public_code.insert(format!("github.com/me/{code}"), (is_public, now()));
     }
     let sign = |code: &str, capability, is_fake, line: bool| {
-        let purpose = Purpose { capability, host: "github.com".into(), action: code.into(), path: format!("/me/{code}.git/git-upload-pack"), is_fake };
+        let purpose =
+            Purpose { capability, host: "github.com".into(), action: code.into(), path: format!("/me/{code}.git/git-upload-pack"), is_fake, same: None };
         app.hub.sign_for_ssh(&public, b"data", 0, &purpose, "/code", &signed("Codex"), &move || line).is_ok()
     };
     assert!(sign("open", Capability::Pull, false, true));
@@ -753,6 +760,7 @@ fn asks_once_which_key_is_for_some_code() {
         action: format!("Get code from {owner}/app.git\nat code.example.com"),
         path: format!("/{owner}/app.git/git-upload-pack"),
         is_fake: false,
+        same: None,
     };
     let search = |owner: &str| Search {
         host: "code.example.com".into(),
@@ -828,6 +836,7 @@ fn says_what_happened_with_git_and_ssh() {
         action: format!("{capability:?} acme/app.git\nat code.example.com:2222"),
         path: "/acme/app.git/x".into(),
         is_fake: false,
+        same: None,
     };
     let tell = |capability| {
         let mut story = app.hub.new_story(&signed("Codex"));

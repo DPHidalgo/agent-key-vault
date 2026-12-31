@@ -82,8 +82,18 @@
     expect(card.innerText.includes('GET http://localhost:PORT/first'), 'The card shows the exact request');
     expect(getComputedStyle(await button('Allow', card)).pointerEvents === 'none', 'Clicks are ignored at first');
     await until('the buttons', () => getComputedStyle(buttons(card).find((item) => item.textContent === 'Allow')).pointerEvents !== 'none');
-    type(labeled('', card) ?? card.querySelector('select'), 'always');
-    card.querySelector('select').value = 'always';
+    expect(!card.innerText.includes('It won’t ask again'), 'It only says so when it’s true');
+    type(card.querySelector('select'), 'same');
+    expect(card.innerText.includes('It won’t ask again to do this: GET http://localhost:PORT/first'), 'It says what won’t ask again');
+    expect(card.querySelectorAll('select')[1].hidden, 'There’s no way to do it for the whole vault');
+    await press('Allow', card);
+    await until('the card to go', () => !document.querySelector('article'));
+    // That one goes through from then on, and anything else needs another yes.
+    (await until('another request', () => document.querySelector('#go-requests'))).click();
+    card = await until('its card', () => [...document.querySelectorAll('article')].find((item) => item.innerText.includes('/second')));
+    await until('the buttons', () => getComputedStyle(buttons(card).find((item) => item.textContent === 'Allow')).pointerEvents !== 'none');
+    type(card.querySelector('select'), 'always');
+    expect(!card.querySelectorAll('select')[1].hidden, 'It can be for the whole vault');
     await press('Allow', card);
     await until('the card to go', () => !document.querySelector('article'));
     await log('ok   A request is approved from its card');
@@ -144,6 +154,8 @@
     await chosen('No access');
     await press('Same as vault', document.querySelector('main .choices'));
     await chosen('Same as vault');
+    await press('Ask again: GET http://localhost:PORT/first', document.querySelector('.rules.only'));
+    await until('it to go', () => !document.querySelector('.rules.only'));
     await log('ok   Access changes with one click');
 
     // Everything else about an entry
@@ -179,6 +191,10 @@
     type(form.querySelector('input.big'), 'Shop key');
     await press('New SSH key', form);
     await until('the key', () => form.querySelector('.line textarea')?.value.includes('PRIVATE KEY'));
+    const kind = form.querySelector('.line select');
+    type(kind, 'file');
+    expect(!form.querySelector('.line .file-box').hidden && form.querySelector('.line textarea').hidden, 'A line changes with its kind');
+    type(kind, 'secret');
     const certificate = new DataTransfer();
     certificate.items.add(new File([CERTIFICATE], 'shop.pem'));
     form.dispatchEvent(new DragEvent('drop', { dataTransfer: certificate, bubbles: true, cancelable: true }));
@@ -343,7 +359,7 @@
     // On Windows, each of the requests before that can take more than a second.
     (await until('the brake', () => document.querySelector('#go-requests'), 60)).click();
     card = await until('its card', () => document.querySelector('article'));
-    expect(card.innerText.includes('is stopped') && card.innerText.includes('Echo'), 'It says why');
+    expect(card.innerText.includes('is stopped') && card.innerText.includes('times in a minute'), 'It says why');
     await until('the buttons', () => getComputedStyle(buttons(card).find((item) => item.textContent === 'Let it go on')).pointerEvents !== 'none');
     await press('Let it go on', card);
     await until('the card to go', () => !document.querySelector('article'));

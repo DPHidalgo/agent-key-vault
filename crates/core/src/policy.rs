@@ -30,14 +30,7 @@ pub struct Rules {
 
 pub fn decide(rules: &Rules, vault: &Contents, entry: &Entry, agent: &str, trust: Trust, capability: Capability) -> Decision {
     let all = |access: &Access| access.get(&capability).copied();
-    let is_sure = match trust {
-        Trust::Verified => true,
-        // Someone could still get into a program that lets others in, so it has to ask for the values themselves.
-        Trust::Confirmed => capability != Capability::See,
-        Trust::Doubtful | Trust::Guess => false,
-        // Any program with that name, and the person was told.
-        Trust::Unknown => true,
-    };
+    let is_sure = is_sure(trust, capability);
     let one = |agents: &BTreeMap<String, Access>| {
         // Whoever says it's an agent and can't prove it gets its limits, but not its freedom.
         let limits = || agents.get(claimed(agent)?).and_then(all).filter(|limit| *limit != Decision::Always);
@@ -65,6 +58,23 @@ pub fn decide(rules: &Rules, vault: &Contents, entry: &Entry, agent: &str, trust
                 Decision::Ask
             }
         })
+}
+
+/// Whether what's always allowed to one agent is for whoever this is.
+pub fn is_sure(trust: Trust, capability: Capability) -> bool {
+    match trust {
+        Trust::Verified => true,
+        // Someone could still get into a program that lets others in, so it has to ask for the values themselves.
+        Trust::Confirmed => capability != Capability::See,
+        Trust::Doubtful | Trust::Guess => false,
+        // Any program with that name, and the person was told.
+        Trust::Unknown => true,
+    }
+}
+
+/// Whether the person said that an agent can always do exactly this, where it would have to ask.
+pub fn allows_only(entry: &Entry, agent: &str, trust: Trust, capability: Capability, what: &str) -> bool {
+    is_sure(trust, capability) && entry.only.iter().any(|only| only.agent == agent && only.capability == capability && only.what == what)
 }
 
 /// Someone turned this off for this agent in particular, so what the entry says about some requests isn't for it.

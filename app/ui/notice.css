@@ -43,8 +43,8 @@ header .bare .glyph { width: 13px; height: 13px; stroke-width: 1.5; }
 .tag.risky { background: light-dark(rgb(244 178 48 / 0.26), rgb(245 190 80 / 0.17)); color: light-dark(#754b00, #ffd886); }
 .notice .hint { margin-top: -2px; }
 
-.lasts { position: relative; display: grid; grid-template-columns: repeat(3, 1fr); padding: 3px; border-radius: 12px; background: var(--fill); }
-.lasts::before { content: ''; position: absolute; inset: 3px auto 3px 3px; width: calc((100% - 6px) / 3); border-radius: 9px; background: light-dark(rgb(255 255 255 / 0.92), rgb(255 255 255 / 0.17)); box-shadow: 0 1px 4px rgb(0 0 0 / 0.16); transform: translateX(calc(var(--at, 0) * 100%)); }
+.lasts { position: relative; display: grid; grid-template-columns: repeat(var(--count, 3), 1fr); padding: 3px; border-radius: 12px; background: var(--fill); }
+.lasts::before { content: ''; position: absolute; inset: 3px auto 3px 3px; width: calc((100% - 6px) / var(--count, 3)); border-radius: 9px; background: light-dark(rgb(255 255 255 / 0.92), rgb(255 255 255 / 0.17)); box-shadow: 0 1px 4px rgb(0 0 0 / 0.16); transform: translateX(calc(var(--at, 0) * 100%)); }
 .lasts button, .lasts button:hover:not(:disabled), .lasts button:active:not(:disabled) { position: relative; min-height: 28px; padding: 0; border: 0; background: none; box-shadow: none; color: var(--soft); font-weight: 550; }
 .lasts button[aria-pressed='true'] { color: var(--text); font-weight: 600; }
 

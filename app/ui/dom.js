@@ -154,8 +154,12 @@ export function menuButton(label, items) {
 export const choices = (id, options, value, action) => h('div', { class: 'choices', role: 'group' }, options.map(([key, label]) =>
   button(label, () => key !== value && action(key), { id: `${id}-${key}`, 'aria-pressed': String(key === value) })));
 
-export const select = (options, value, action, props = {}) =>
-  h('select', { ...props, value, onchange: (event) => action && perform(event.target, () => action(event.target.value)) },
+/** `action` can fail or take a while. What only changes the page goes in `onchange`. */
+export const select = (options, value, action, { onchange, ...props } = {}) =>
+  h('select', { ...props, value, onchange: (event) => {
+    onchange?.(event);
+    if (action) perform(event.target, () => action(event.target.value));
+  } },
     options.map(([key, label]) => h('option', { value: key }, label)));
 
 export function toggle(label, checked, action, hint) {
