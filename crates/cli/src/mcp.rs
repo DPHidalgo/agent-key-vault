@@ -77,7 +77,7 @@ fn instructions() -> String {
          - Never commit or publish a file with a key in it. check_leaks says if a folder has any of the vault's.\n\
          - If the user wants the keys out of a .env file, clean_env_file moves them to the vault and leaves links.\n\
          - If you learn something about an entry that would help next time, save it with update_entry.\n\
-         - If the user wants their entries tidied up, look at all of them first, and then send every new name, move and deletion in one call to organize_entries. They decide about the whole plan at once.\n\
+         - If the user wants their entries tidied up, start with review_entries and list_entries, and then send every new name, move and deletion in one call to organize_entries. They decide about the whole plan at once.\n\
          - If a tool gives you a number, tell it to the user at once, in your reply, and then call wait_for_user. It's how they know it's you who is asking.\n\
          - If a tool says the user hasn't answered yet, call wait_for_user with the ID, or run '{tool}' wait ID in the background and go on with other work.\n\
          - Never try to print, copy or work around a value."
@@ -253,6 +253,12 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }
         },
         {
+            "name": "review_entries",
+            "description": "Say what could be better in the user's entries: the ones that were refused, have expired, are repeated or unused, don't say what they're for or where they go, or let you do more than you need. It only covers the ones you can use, and changes nothing. Then organize_entries and update_entry can fix them.",
+            "inputSchema": { "type": "object", "properties": {} },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        },
+        {
             "name": "organize_entries",
             "description": "Give entries other names, move them to another vault or delete them. The user sees the whole plan and decides about it once, so put everything in one call. Links and names from before go on working, and the user can put back what was deleted for 30 days.",
             "inputSchema": {
@@ -338,6 +344,7 @@ fn use_tool(name: &str, arguments: &Value) -> Result<String> {
         "test_credentials" => Op::Test { entries: list("entries") },
         "check_leaks" => leaks_op(list("paths"))?,
         "clean_env_file" => clean_op(&text("path"), Some(text("vault")).filter(|v| !v.is_empty()))?,
+        "review_entries" => Op::Review,
         "renew_token" => Op::Renew { entry: text("entry") },
         "update_entry" => Op::Edit { entry: text("entry"), changes: Box::new(changes(arguments)?) },
         "organize_entries" => Op::Organize { steps: serde_json::from_value(arguments["steps"].clone()).map_err(|e| Error(format!("steps isn't valid: {e}")))? },
@@ -372,6 +379,9 @@ fn answer(reply: Reply, note: &str) -> String {
     }
     if reply.entries.is_some() {
         return show::entries(&reply, note);
+    }
+    if reply.findings.is_some() {
+        return show::findings(&reply);
     }
     if let Some(outcomes) = &reply.outcomes {
         return show::outcomes(outcomes) + note;

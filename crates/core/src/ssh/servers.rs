@@ -71,6 +71,12 @@ pub(crate) fn is_known(host: &str) -> bool {
     SERVERS.iter().any(|server| server.names.iter().any(is_it))
 }
 
+/// The one that a name such as “SSH GitHub” is about.
+pub(crate) fn named(text: &str) -> Option<&'static str> {
+    let text = text.to_lowercase();
+    SERVERS.iter().map(|server| server.names[0]).find(|name| name.split('.').next().is_some_and(|word| text.contains(word)))
+}
+
 /// Whether a server is the one it says, by its key. Nothing if the app doesn't know that one.
 pub(super) fn is_real(host: &str, key: &[u8]) -> Option<bool> {
     let key = BASE64.encode(key);

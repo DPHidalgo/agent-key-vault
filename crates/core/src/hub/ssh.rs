@@ -88,7 +88,7 @@ pub(super) fn public_line(entry: &Entry) -> Option<String> {
     sign::public_line(&field.text(), password, &entry.name)
 }
 
-fn public(entry: &Entry) -> Option<Vec<u8>> {
+pub(super) fn public(entry: &Entry) -> Option<Vec<u8>> {
     let (field, password) = entry.ssh_key()?;
     sign::public_of(&field.text(), password)
 }

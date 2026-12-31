@@ -196,7 +196,7 @@ impl Finder {
 }
 
 /// Random enough that finding it somewhere else can't be a coincidence.
-fn is_distinctive(value: &str) -> bool {
+pub fn is_distinctive(value: &str) -> bool {
     let value = value.trim();
     let kinds = value.chars().collect::<BTreeSet<_>>().len();
     let is_a_word = value.len() < 16 && value.chars().all(char::is_alphabetic);

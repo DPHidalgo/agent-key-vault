@@ -93,6 +93,10 @@ SAVE
       Moves the keys of a .env file to the vault and leaves links in their place. The user can undo it.
 
 CHECK
+  akv review [--json]
+      What could be better in the entries you can use: refused by their service, expired, repeated, unused, without
+      a host or a description, or with more permissions than you need. Changes nothing.
+
   akv test [ENTRY]... [--json]
       Checks that entries still work. All of them, if you name none.
 
@@ -151,6 +155,7 @@ fn main() -> ExitCode {
         "edit" => edit(rest, wait),
         "organize" => organize(rest, wait),
         "scan" => scan(rest, wait),
+        "review" => review(rest, wait),
         "test" => test(rest, wait),
         "renew" => rest.exactly("akv renew ENTRY").and_then(|[entry]| message(&ask(Op::Renew { entry }, wait)?)),
         "code" => code(rest, wait),
@@ -309,6 +314,18 @@ fn start_app() -> Option<()> {
         app
     };
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok().map(|_| ())
+}
+
+fn review(mut arguments: Arguments, wait: u64) -> Result<u8> {
+    let json = arguments.take("--json");
+    let [] = arguments.exactly("akv review [--json]")?;
+    let reply = ask(Op::Review, wait)?;
+    if json {
+        println!("{}", serde_json::json!({ "findings": reply.findings, "lockedVaults": reply.locked }));
+    } else {
+        print!("{}", show::findings(&reply));
+    }
+    Ok(0)
 }
 
 fn message(reply: &Reply) -> Result<u8> {

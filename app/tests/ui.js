@@ -420,6 +420,33 @@
     card.remove();
     await log('ok   Entries move to another vault, and what’s deleted can come back');
 
+    // Going over the vaults
+    for (const name of ['Resend', 'Resend again']) {
+      await invoke('save_entry', { vault: personal, entry: { name, access: { run: 'always' }, fields: [{ name: 'API_KEY', value: 're_4f9a8b7c6d5e4f3a2b1c', kind: 'secret' }] } });
+    }
+    document.querySelector('#go-review').click();
+    await title('Review');
+    const part = (start) => [...document.querySelectorAll('main section')].find((item) => item.textContent.startsWith(start));
+    const about = (start, name) => [...(part(start)?.querySelectorAll('.setting') ?? [])].find((item) => item.querySelector('.link')?.textContent === name);
+    const [SAME, NOWHERE, LOOSE] = ['The same key more than once', 'Nobody has said where they go', 'Agents can do harm without asking'];
+    await until('both of them', () => about(SAME, 'Resend') && about(SAME, 'Resend again')?.textContent.includes('API_KEY · not used yet'));
+    expect(!text().includes('re_4f9a'), 'It says nothing about the values');
+    await press('Add api.resend.com', about(NOWHERE, 'Resend'));
+    await until('it to be right', () => !about(NOWHERE, 'Resend') && about(NOWHERE, 'Resend again'));
+    expect(part(LOOSE).textContent.includes('Any agentRun commands'), `It says what they can do: ${part(LOOSE).textContent}`);
+    await press('Handle with care', about(LOOSE, 'Resend'));
+    await until('it to ask again', () => !about(LOOSE, 'Resend') && about(LOOSE, 'Resend again'));
+    await press('Delete…', about(SAME, 'Resend again'));
+    await press('Delete', await box());
+    await closed();
+    await until('only one of them', () => !part(SAME) && !text().includes('Resend again'));
+    await press('Resend', part('They don’t say what they’re for'));
+    await title('Resend');
+    const [kept] = (await vaultNamed('Personal')).entries.filter(({ name }) => name === 'Resend');
+    expect(kept.careful === true && kept.hosts.join() === 'api.resend.com', `Both changes are there: ${JSON.stringify(kept)}`);
+    await invoke('delete_entry', { vault: personal, entry: kept.id });
+    await log('ok   A review says what could be better, and each thing has its button');
+
     // Activity
     document.querySelector('#go-activity').click();
     await until('the records', () => text().includes('/first'));

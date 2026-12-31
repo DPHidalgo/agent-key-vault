@@ -8,6 +8,7 @@ import { emblem, glyph } from './glyphs.js';
 import { exposed, guardPage } from './guard.js';
 import { nightDialog } from './night.js';
 import { mainUnlockForm, requestList } from './requests.js';
+import { reviewPage } from './review.js';
 import { openTab, settingsPage } from './settings.js';
 import { rescue } from './sheet.js';
 import { suggestionsPage } from './suggestions.js';
@@ -92,7 +93,7 @@ function draw() {
   place(sidebar, ['sidebar', rest, night, [requests.length, suggestions.length, exposed(guard)], where], drawSidebar);
   if (hasList) place(list, [`list-${page.name}-${page.vault}`, rest, page, search], drawList);
   const parts = { all: overview, codes: overview, attention: overview, vault: overview,
-    find: () => findPage(view, redraw), settings: () => settingsPage(view, redraw, go), activity: () => activityPage(redraw),
+    find: () => findPage(view, redraw), review: () => reviewPage(view, redraw, go), settings: () => settingsPage(view, redraw, go), activity: () => activityPage(redraw),
     guard: () => guardPage(view, redraw, go), suggestions: () => suggestionsPage(view, go),
     requests: () => [h('header', { class: 'title' }, h('div', {}, h('h1', {}, 'Requests'))), requestList(view)] };
   const key = { activity: [version], requests: [requests.map(({ id }) => id)], suggestions: [suggestions],
@@ -155,6 +156,7 @@ function drawSidebar() {
     h('div', { class: 'vaults' }, view.vaults.map((vault) => item({ name: 'vault', vault: vault.id }, icon(vault.icon, vault.name), h('span', {}, vault.name),
       vault.isOpen ? h('span', { class: 'count' }, vault.entries.length) : h('span', { class: 'count', title: 'Locked' }, glyph('lock'))))),
     item({ name: 'find' }, glyph('scan'), h('span', {}, 'Find credentials')),
+    item({ name: 'review' }, glyph('review'), h('span', {}, 'Review')),
     item({ name: 'guard' }, glyph('guard'), h('span', {}, 'Leak guard'), leaks > 0 && h('span', { class: 'count warn', title: 'Files with keys in plain text' }, leaks.toLocaleString())),
     item({ name: 'activity' }, glyph('pulse'), h('span', {}, 'Activity')),
     item({ name: 'settings' }, glyph('sliders'), h('span', {}, 'Settings')),

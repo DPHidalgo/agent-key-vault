@@ -268,6 +268,7 @@ fn speaks_mcp() {
         r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"describe_entry","arguments":{"entry":"Careful"}}}"#,
         r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"get_code","arguments":{"entry":"Open","field":"API_KEY"}}}"#,
         r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"check_leaks","arguments":{"paths":[]}}}"#,
+        r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"review_entries","arguments":{}}}"#,
     ];
     let mut child = app.command(&["mcp"]).stdin(Stdio::piped()).spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
@@ -279,8 +280,8 @@ fn speaks_mcp() {
     let (_, text) = finish(child.wait_with_output().unwrap());
     let replies: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let reply = |id: u64| replies.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no reply {id}: {text}"));
-    assert_eq!(replies.len(), 9);
-    assert_eq!(reply(2)["result"]["tools"].as_array().unwrap().len(), 14);
+    assert_eq!(replies.len(), 10);
+    assert_eq!(reply(2)["result"]["tools"].as_array().unwrap().len(), 15);
     assert!(reply(3)["result"]["content"][0]["text"].as_str().unwrap().contains("Careful"));
     assert!(reply(4)["result"]["content"][0]["text"].as_str().unwrap().contains("Saved NEW"));
     assert_eq!(reply(5)["result"]["isError"], true);
@@ -288,6 +289,7 @@ fn speaks_mcp() {
     assert!(reply(7)["result"]["content"][0]["text"].as_str().unwrap().contains("Main/Careful"));
     assert_eq!(reply(8)["result"]["isError"], true);
     assert_eq!(reply(9)["result"]["isError"], true);
+    assert!(reply(10)["result"]["content"][0]["text"].as_str().unwrap().contains("The same key in more than one entry"), "{text}");
     assert!(!text.contains(SECRET));
 }
 
@@ -323,6 +325,21 @@ fn tidies_up_with_one_yes() {
         let (code, text) = app.akv(arguments);
         assert!(code == 1 && text.contains(wanted), "{arguments:?}: {text}");
     }
+}
+
+#[test]
+fn reviews_the_vault() {
+    let app = app(tool());
+    let (code, text) = app.akv(&["review"]);
+    assert_eq!(code, 0, "{text}");
+    for wanted in ["The same key in more than one entry\n  Main/", " = Main/", "You can do this without asking\n  ", "`akv organize`", "Nothing has changed."] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+    let (_, json) = app.akv(&["review", "--json"]);
+    let findings = serde_json::from_str::<serde_json::Value>(&json).unwrap()["findings"].as_array().unwrap().clone();
+    assert!(findings.iter().any(|f| f["problem"] == "same" && f["entries"].as_array().unwrap().len() > 1), "{json}");
+    assert!(!text.contains(SECRET) && !json.contains(SECRET) && !json.contains("\"id\""));
+    assert!(app.akv(&["review", "Open"]).1.contains("Usage: akv review"));
 }
 
 #[test]

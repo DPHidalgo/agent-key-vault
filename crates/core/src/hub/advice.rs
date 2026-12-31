@@ -93,13 +93,17 @@ impl State {
         allowed.capabilities.iter().copied().filter(|c| !(entry.is_careful() && c.needs_care()) && still_asks(c)).collect()
     }
 
-    /// Whether some agent can do harm with it without asking.
-    fn is_loose(&self, vault: &Vault, entry: &Entry) -> bool {
-        let contents = &vault.open.as_ref().expect("it has entries").contents;
-        let rules = self.settings().rules;
-        let mut agents = [&entry.agents, &contents.agents, &rules.agents].into_iter().flat_map(|a| a.keys().map(String::as_str)).chain([""]);
-        let is_free = |agent: &str, c: Capability| crate::policy::decide(&rules, contents, entry, agent, Trust::Verified, c) == Decision::Always;
-        agents.any(|agent| Capability::ALL.iter().any(|c| c.needs_care() && is_free(agent, *c)))
+    /// When someone used it for the last time.
+    pub(super) fn last_use(&self, entry: &str) -> Option<u64> {
+        self.notes()?.uses.get(entry)?.values().max().copied()
+    }
+
+    /// Since when nobody uses it, if that's too long. Once the person says to keep it, it starts again.
+    pub(super) fn unused_since(&self, entry: &str) -> Option<u64> {
+        let notes = self.notes()?;
+        let kept = notes.dismissed.get(&format!("unused:{entry}")).copied().unwrap_or_default();
+        let since = self.last_use(entry).unwrap_or_default().max(notes.since.get(entry).copied().unwrap_or(u64::MAX - UNUSED));
+        (since.max(kept) + UNUSED < now()).then_some(since)
     }
 
     pub(super) fn allowed(&self, agent: &str, entry: &str) -> u32 {
@@ -191,11 +195,9 @@ impl Hub {
                 let (id, vault, name) = (format!("careful:{}", entry.id), vault.file.id.clone(), entry.name.clone());
                 found.push(Suggestion::Careful { id, vault, entry: entry.id.clone(), name });
             }
-            let id = format!("unused:{}", entry.id);
-            let last = notes.uses.get(&entry.id).and_then(|agents| agents.values().max()).copied().unwrap_or_default();
-            let since = last.max(notes.since.get(&entry.id).copied().unwrap_or(u64::MAX - UNUSED));
-            if since.max(was_dismissed(&id)) + UNUSED < now() {
-                found.push(Suggestion::Unused { id, vault: vault.file.id.clone(), entry: entry.id.clone(), name: entry.name.clone(), since });
+            if let Some(since) = state.unused_since(&entry.id) {
+                let (id, vault, name) = (format!("unused:{}", entry.id), vault.file.id.clone(), entry.name.clone());
+                found.push(Suggestion::Unused { id, vault, entry: entry.id.clone(), name, since });
             }
         }
         let has_sheet = state.keyring.as_ref().is_some_and(|k| k.contents.rescue.made > 0);

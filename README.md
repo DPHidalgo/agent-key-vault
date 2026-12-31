@@ -49,6 +49,7 @@ You don't have to learn any commands. That's what the agent is for.
 - *"Deploy this with my Cloudflare key."*
 - *"Did I leave any keys lying around in this project? Be honest."*
 - *"Which of my keys are dead?"*
+- *"Go over my vault and tell me what I'd be ashamed of."*
 - *"I need a RevenueCat key in the vault. Send me the form."*
 - *"Make a new webhook secret, and don't show it to anyone. Not even me."*
 - *"What did last week's downloads look like? Sign in to App Store Connect with my key."*
@@ -111,6 +112,7 @@ It looks once a day without getting in the way, and nothing it reads leaves your
 | **Ask you for credentials** | `akv request RevenueCat --field SECRET_KEY --reason 'For the weekly report'`<br>You get a form. The agent waits and hears when you've filled it in. |
 | **Save a new one** | `akv set Webhook SECRET --generate`<br>A random value nobody sees. Earlier values are kept. |
 | **Describe it** | `akv edit Stripe --description 'Live account' --scope 'Customers=read' --expires 90d` |
+| **Review the vault** | `akv review`<br>What's repeated, expired, unused, refused or too free, and what to do about it. It only says so. |
 | **Tidy up the vault** | `akv organize --rename key1 'Stripe test' --move Supabase Work --delete 'Old token'`<br>You get the whole plan and say yes or no once. Agents can do the same as before with what moves, and links go on working. |
 | **Check them all** | `akv test`<br>Which ones work, which were refused and which couldn't be checked. |
 | **Renew a token** | `akv renew Google`<br>It also happens by itself. |
@@ -192,6 +194,10 @@ SAVE
       Moves the keys of a .env file to the vault and leaves links in their place. The user can undo it.
 
 CHECK
+  akv review [--json]
+      What could be better in the entries you can use: refused by their service, expired, repeated, unused, without
+      a host or a description, or with more permissions than you need. Changes nothing.
+
   akv test [ENTRY]... [--json]
       Checks that entries still work. All of them, if you name none.
 
@@ -304,6 +310,8 @@ Deleting is on its own because "clean up the test data" has ended careers. Allow
 A vault is one encrypted `.akv` file, in any folder you like: iCloud Drive, Dropbox, OneDrive, Syncthing or a USB stick. Have as many as you want, each with its own name, icon and password.
 
 The main password opens the app and every vault linked to it. A vault that isn't linked asks for its own.
+
+Lost track of what's in there? **Review** goes over everything: the same key twice, the ones that expired or were refused, the ones nobody uses, and the ones that let agents do more than you'd like. There's a button next to each one.
 
 You can move entries from one to another, one by one or several at once. What agents may do with them stays the same. What you delete waits for 30 days on the page of its vault, for when you find out what it was for.
 
