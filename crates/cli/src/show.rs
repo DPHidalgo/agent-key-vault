@@ -48,6 +48,9 @@ fn summary(entry: &Summary) -> Vec<String> {
     if !entry.hosts.is_empty() {
         lines.push(format!("hosts: {}", entry.hosts.join(", ")));
     }
+    if !entry.repos.is_empty() {
+        lines.push(format!("its SSH key is for: {}", entry.repos.join(", ")));
+    }
     match &entry.tested {
         Some(tested) if tested.verdict != Verdict::Unsure => lines.push(format!("checked {}: {}", when::date(tested.time), tested.detail)),
         _ => {}

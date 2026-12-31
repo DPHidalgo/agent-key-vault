@@ -163,8 +163,10 @@ SAVE
       --otp-image reads the QR code of a one-time code from a picture.
 
   akv edit ENTRY [--description TEXT] [--instructions TEXT] [--docs LINK]... [--host HOST]...
-           [--scope 'NAME=read,write']... [--expires WHEN] [--delete-expired] [--json TEXT|@FILE|@-]
-      Describes an entry, or creates one. --json also takes how to check it, renew it and sign with it:
+           [--repo REPO]... [--scope 'NAME=read,write']... [--expires WHEN] [--delete-expired]
+           [--json TEXT|@FILE|@-]
+      Describes an entry, or creates one. --repo says which code its SSH key is for: github.com/OWNER,
+      or github.com/OWNER/CODE. --json also takes how to check it, renew it and sign with it:
       {"test": {"url": "https://api.example.com/me", "headers": {"Authorization": "Bearer {{TOKEN}}"}},
        "renew": {"request": {"method": "POST", "url": ..., "body": "refresh_token={{REFRESH_TOKEN}}"},
                  "save": {"ACCESS_TOKEN": "access_token"}, "lasts": "expires_in"},
@@ -213,6 +215,8 @@ Turn on *Git and SSH use the keys in the vault* in Settings. From then on they a
 It adds a few lines to `~/.ssh/config`, only for the servers of those entries and the other names you've given them there, and takes them away if you turn it off. The other keys you use keep working.
 
 The app brings the keys that GitHub, GitLab, Bitbucket and Codeberg publish for their servers. Nobody has to trust one of them the first time, and no other can pass as it.
+
+Having several keys for the same place is fine. Git gets the one for that repository: the one of its owner, or the one you said. If the app can't tell, it asks you once and remembers.
 
 To sign your commits too, open the entry and copy the commands in **Sign your commits with it**. Your agent can write the commit, but it only gets your name on it if you say so.
 

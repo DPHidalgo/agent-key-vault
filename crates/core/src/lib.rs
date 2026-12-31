@@ -20,6 +20,7 @@ mod proof;
 pub mod proto;
 pub mod proxy;
 pub mod redact;
+pub mod repos;
 pub mod scan;
 pub mod services;
 pub mod sign;

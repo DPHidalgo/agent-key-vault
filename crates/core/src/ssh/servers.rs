@@ -57,7 +57,7 @@ pub(super) fn main_name(host: &str, port: &str) -> Option<&'static str> {
 }
 
 /// Whether the app knows the keys of a server, whatever the door.
-pub(super) fn is_known(host: &str) -> bool {
+pub(crate) fn is_known(host: &str) -> bool {
     let is_it = |name: &&str| *name == host || name.strip_prefix('[').is_some_and(|name| name.split(']').next() == Some(host));
     SERVERS.iter().any(|server| server.names.iter().any(is_it))
 }

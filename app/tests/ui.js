@@ -203,6 +203,22 @@
     await invoke('set_settings', { settings: { ...(await invoke('view')).settings, ssh: false } });
     await log('ok   A key for Git, a certificate and rules are saved');
 
+    // Which key is for some code. Only SSH can make the app ask, so this one is made up.
+    const { requestList } = await import('./requests.js');
+    const possible = (name, account) => ({ vault: 'v', vaultName: 'Personal', entry: name, name, icon: {}, account });
+    card = requestList({ requests: [{
+      id: 'made-up', kind: 'key', agent: 'Codex', trust: 'verified', file: '', code: 'github.com/acme/app', owner: 'github.com/acme',
+      action: 'Get code from acme/app.git\nat github.com', directory: null, keys: [possible('Me', 'me'), possible('Work', '')],
+    }] });
+    document.body.append(card);
+    expect(['Which key is for acme/app?', 'Works as me', 'Get code from', 'Otherwise, for everything of acme.'].every((part) => card.innerText.includes(part)), 'It says what it’s for');
+    await until('the keys', () => getComputedStyle(card.querySelector('.keys button')).pointerEvents !== 'none');
+    card.querySelectorAll('.keys button')[1].click();
+    await until('the app to miss that request', () => document.querySelector('.toast')?.textContent.includes('already'));
+    requestList({ requests: [] });
+    card.remove();
+    await log('ok   The person chooses which key is for some code');
+
     // Credentials in plain text
     document.querySelector('#go-find').click();
     await button('Search this computer');

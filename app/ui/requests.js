@@ -78,7 +78,33 @@ export function whyOnce({ isOnce, used, trust, agent }) {
   return 'A rule of this entry asks about each one of these.';
 }
 
+/** `github.com/owner/code` without the server, which the rest of the card already says. */
+export const codeName = (address) => address.slice(address.indexOf('/') + 1);
+
+/** The SSH keys that could be the one for some code. Choosing one is all there is to do, and it's remembered. */
+export function keyButtons({ keys, code, owner }, choose) {
+  const only = toggle(`Only for ${codeName(code)}`, false, null, `Otherwise, for everything of ${codeName(owner)}.`);
+  return [
+    h('div', { class: 'keys', role: 'group', 'aria-label': 'Which key' }, keys.map(({ entry, name, vaultName, account, icon: image }) =>
+      button([icon(image, name, 'medium'), h('span', {}, h('strong', {}, name), h('small', {}, [account && `Works as ${account}`, vaultName].filter(Boolean).join(' · ')))], () => choose(entry, !only.input.checked)))),
+    only.row,
+  ];
+}
+
 const cards = {
+  key(request) {
+    return [
+      h('h2', {}, h('span', {}, 'Which key is for ', h('strong', {}, codeName(request.code)), '?')),
+      h('p', {}, agentName(request), ' wants to use it, and more than one of your keys could be the one.'),
+      doubt(request),
+      h('pre', {}, request.action),
+      request.directory && h('p', { class: 'path' }, request.directory),
+      keyButtons(request, (entry, everything) => call('choose_key', { request: request.id, entry, everything })),
+      h('p', { class: 'hint' }, 'It’s used now, and the app won’t ask you again. You can change it in the entry.'),
+      h('menu', {}, refuse(request)),
+    ];
+  },
+
   unlock(request, view) {
     const vault = view.vaults.find(({ id }) => id === request.vault);
     const isFirst = view.requests[0].id === request.id;

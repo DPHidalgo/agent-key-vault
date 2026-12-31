@@ -67,8 +67,10 @@ SAVE
       --otp-image reads the QR code of a one-time code from a picture.
 
   akv edit ENTRY [--description TEXT] [--instructions TEXT] [--docs LINK]... [--host HOST]...
-           [--scope 'NAME=read,write']... [--expires WHEN] [--delete-expired] [--json TEXT|@FILE|@-]
-      Describes an entry, or creates one. --json also takes how to check it, renew it and sign with it:
+           [--repo REPO]... [--scope 'NAME=read,write']... [--expires WHEN] [--delete-expired]
+           [--json TEXT|@FILE|@-]
+      Describes an entry, or creates one. --repo says which code its SSH key is for: github.com/OWNER,
+      or github.com/OWNER/CODE. --json also takes how to check it, renew it and sign with it:
       {\"test\": {\"url\": \"https://api.example.com/me\", \"headers\": {\"Authorization\": \"Bearer {{TOKEN}}\"}},
        \"renew\": {\"request\": {\"method\": \"POST\", \"url\": ..., \"body\": \"refresh_token={{REFRESH_TOKEN}}\"},
                  \"save\": {\"ACCESS_TOKEN\": \"access_token\"}, \"lasts\": \"expires_in\"},
@@ -546,6 +548,7 @@ fn edit(mut arguments: Arguments, wait: u64) -> Result<u8> {
             "--instructions" => changes.instructions = Some(arguments.value("--instructions")?),
             "--docs" => docs.push(arguments.value("--docs")?),
             "--host" => changes.hosts.push(arguments.value("--host")?),
+            "--repo" => changes.repos.push(arguments.value("--repo")?),
             "--scope" => scopes.push(scope(&arguments.value("--scope")?)),
             "--expires" => changes.expires = Some(when::parse(&arguments.value("--expires")?)?),
             "--delete-expired" => changes.delete_expired = Some(true),

@@ -218,6 +218,7 @@ fn tools() -> Value {
                     "instructions": text("How agents should use it"),
                     "docs": texts("Links to its documentation"),
                     "hosts": texts("API hosts to add, like api.example.com"),
+                    "repos": texts("Code its SSH key is for, to add: github.com/owner or github.com/owner/code"),
                     "scopes": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } }, "description": "What the key can access: {\"Customers\": [\"Read\"], \"Refunds\": [\"Read\", \"Write\"]}" },
                     "expires": expires,
                     "test": { "description": "A harmless request that shows it still works", "allOf": [request] },
