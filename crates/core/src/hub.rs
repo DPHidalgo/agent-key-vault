@@ -19,7 +19,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, atomic::Ordering, mpsc::Sender},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use serde::{Deserialize, Serialize};
@@ -359,8 +359,8 @@ struct State {
     /// The search for copies that's going on, if there is one.
     looking: Option<Arc<leaks::Progress>>,
     env_files: HashMap<PathBuf, guard::Seen>,
-    /// The ones SSH was told to ask the app about, once that's known.
-    ssh_hosts: Option<Vec<String>>,
+    /// The servers SSH was told to ask the app about, and when its settings had changed then.
+    ssh: Option<(Vec<String>, Option<SystemTime>)>,
     /// A newer version, and when the app last looked for one.
     update: Option<Update>,
     looked_for_update: u64,
@@ -577,7 +577,7 @@ impl Hub {
             stopped: BTreeMap::new(),
             looking: None,
             env_files: HashMap::new(),
-            ssh_hosts: None,
+            ssh: None,
             update: None,
             looked_for_update: 0,
             has_new_notes: false,

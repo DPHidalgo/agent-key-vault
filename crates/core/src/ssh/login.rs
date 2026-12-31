@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{FAILURE, LIST, LISTED, PROGRAMS, SIGN, SIGNED, login_user, quoted, read_message, read_request, write_message};
+use super::{FAILURE, LIST, LISTED, PROGRAMS, SIGN, SIGNED, config::escaped, read_login, read_message, read_request, servers, write_message};
 use crate::{
     Error, Result, bail,
     ipc::{self, Stream},
@@ -74,6 +74,7 @@ impl Login {
         let folder = Folder::new()?;
         let file = |name: &str| folder.0.join(name);
         std::fs::write(file("key.pub"), public)?;
+        std::fs::write(file("known"), servers::list())?;
         let endpoint = if cfg!(windows) { PathBuf::from(format!(r"\\.\pipe\akv-login-{}", new_id())) } else { file("s") };
         let mut command = Command::new(program);
         // Without anyone's settings, which could take it somewhere else or run something.
@@ -87,9 +88,9 @@ impl Login {
             // One it already knew has to be the same one. The ones it learns now are forgotten with the folder.
             "StrictHostKeyChecking=accept-new",
             "UpdateHostKeys=no",
-            &format!("IdentityAgent={}", quoted(&endpoint)),
-            &format!("IdentityFile={}", quoted(&file("key.pub"))),
-            &format!("UserKnownHostsFile={} {}", quoted(&file("known")), quoted(&user.join(".ssh/known_hosts"))),
+            &format!("IdentityAgent={}", escaped(&endpoint)),
+            &format!("IdentityFile={}", escaped(&file("key.pub"))),
+            &format!("UserKnownHostsFile={} {}", escaped(&file("known")), escaped(&user.join(".ssh/known_hosts"))),
         ] {
             command.args(["-o", option]);
         }
@@ -265,7 +266,7 @@ impl Agent {
     }
 
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
-        let request = read_request(message).filter(|(key, data, _)| *key == self.public && login_user(data).as_deref() == Some(&self.user));
+        let request = read_request(message).filter(|(key, data, _)| *key == self.public && read_login(data).is_some_and(|(_, user)| user == self.user));
         let Some((_, data, flags)) = request else { bail!("That isn't something the app signs.") };
         let mut reply = vec![SIGNED];
         put(&mut reply, &self.key.sign_for_ssh(data, flags)?);
