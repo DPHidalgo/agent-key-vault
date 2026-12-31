@@ -54,6 +54,12 @@ pub fn endpoint(home: &Path) -> PathBuf {
     }
 }
 
+/// Where a server has the way to the vaults that others share with it. The same wherever the app would keep its things,
+/// because it's a script that writes there.
+pub fn shared() -> PathBuf {
+    user().join(".agent-key-vault")
+}
+
 /// The one Git and SSH connect to.
 pub fn ssh_endpoint(home: &Path) -> PathBuf {
     if cfg!(windows) { PathBuf::from(format!("{}-ssh", endpoint(home).display())) } else { home.join("ssh.sock") }

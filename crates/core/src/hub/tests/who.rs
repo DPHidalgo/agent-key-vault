@@ -6,7 +6,7 @@ use super::*;
 use crate::{peer::Added, proof::Program};
 
 /// A program that's really running.
-fn program(pid: u32) -> Program {
+pub(super) fn program(pid: u32) -> Program {
     let mut system = System::new().unwrap();
     system.refresh_processes(ProcessesToUpdate::All, false);
     Program::of(system.process(Pid::from_u32(pid)).unwrap()).unwrap()
@@ -17,7 +17,7 @@ fn gemini(program: Program) -> Peer {
     Peer::fake("/usr/local/bin/gemini", Some(program), false)
 }
 
-fn sleeping() -> std::process::Child {
+pub(super) fn sleeping() -> std::process::Child {
     let mut command = if cfg!(windows) { std::process::Command::new("ping") } else { std::process::Command::new("sleep") };
     command.args(if cfg!(windows) { vec!["-n", "60", "127.0.0.1"] } else { vec!["60"] }).stdout(std::process::Stdio::null()).spawn().unwrap()
 }

@@ -1,5 +1,5 @@
 import { above, accessEditor, filled, PRESETS } from './access.js';
-import { yourAgents } from './agents.js';
+import { otherComputers, yourAgents } from './agents.js';
 import { button, call, choices, day, dialog, h, iconButton, menuButton, newPassword, passwordInput, say, select, setting, toggle } from './dom.js';
 import { glyph } from './glyphs.js';
 import { discardSheet, makeSheet, newSheet, showSheet } from './sheet.js';
@@ -112,6 +112,7 @@ const tabs = {
           toggle('Git and SSH use the keys in the vault', settings.ssh, (ssh) => save({ ssh }), 'Only for the servers of the entries with an SSH key. It adds a few lines to your SSH settings, and turning it off takes them away.').row,
           settings.ssh && toggle('Set Git up for each account', settings.git, (git) => save({ git }), 'The https:// addresses of your accounts go through SSH too, and commits there use the GIT_NAME and GIT_EMAIL of the entry. It adds one line to your Git settings.').row,
           setting('Is something not working?', 'Review looks at your agents, the terminal, Git and SSH, and says what’s missing.', button('Look at it', () => go({ name: 'review' }))))),
+      otherComputers(view),
     ];
   },
 

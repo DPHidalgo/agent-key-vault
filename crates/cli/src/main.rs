@@ -5,6 +5,8 @@ mod http;
 mod mcp;
 mod project;
 mod run;
+#[cfg(unix)]
+mod share;
 mod show;
 
 use std::{
@@ -84,6 +86,12 @@ USE
 
   akv get ENTRY FIELD
       Prints a value. Off unless the user allowed it for this entry.
+
+  akv share SERVER [--install]
+      Lets the agents of a server ask for what's in the vault, with the akv that's there, for as long as this
+      runs: leave it in the background. SERVER is what you'd say to `ssh`. The user says yes to the server
+      first, and then to each thing, except what they always allow to it. The values stay in this computer
+      with `akv http` and `akv run --fake`. --install puts akv there, if it's Linux.
 
 SAVE
   akv request ENTRY --field NAME[:text|:otp|:file][=HINT]... [--host HOST]... [--reason TEXT] [--url LINK]
@@ -209,6 +217,10 @@ fn main() -> ExitCode {
             std::io::stdout().write_all(&ask(Op::Get { entry, field }, wait)?.values.unwrap_or_default()[0].bytes())?;
             Ok(0)
         }),
+        #[cfg(unix)]
+        "share" => share::share(rest, wait),
+        #[cfg(windows)]
+        "share" => Err(Error("The vault can only be shared from macOS and Linux for now.".into())),
         "leaks" => leaks(rest, wait),
         "clean" => clean(rest, wait),
         "hook" => rest.exactly("akv hook on|off").and_then(|[state]| hook(&state)),
@@ -286,7 +298,14 @@ fn connect() -> Result<ipc::Stream> {
     if let Ok(stream) = ipc::connect(&endpoint) {
         return Ok(stream);
     }
-    let missing = || Error("Agent Key Vault isn't running. Ask the user to open it.".into());
+    #[cfg(unix)]
+    if let Some(stream) = share::connect() {
+        return Ok(stream);
+    }
+    let missing = || {
+        let here = "Agent Key Vault isn't running. Ask the user to open it.";
+        Error(format!("{here} If it's in another computer, they can share it with this one from there: `akv share SERVER`."))
+    };
     start_app().ok_or_else(missing)?;
     let mut tries = (0..100).map(|_| std::thread::sleep(Duration::from_millis(100)));
     tries.find_map(|_| ipc::connect(&endpoint).ok()).ok_or_else(missing)

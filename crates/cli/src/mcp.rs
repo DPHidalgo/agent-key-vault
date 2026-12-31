@@ -76,6 +76,7 @@ fn instructions() -> String {
          - Git and SSH can take their keys from the app by themselves. Run them as always, without options or settings about keys. If one fails, `akv why` says what happened and what to do, and `akv doctor` what this computer lacks.\n\
          - To log in to a website in your browser, open its login page and call log_in, or run `akv login ENTRY`. Don't type passwords yourself.\n\
          - If you don't trust what a command does with a key, add --fake after run: it gets a made-up one, and the app puts the real one in its https requests.\n\
+         - If a command in a server needs a key, run `akv share SERVER` here in the background, and then `akv http` or `akv run` there, through ssh. The user decides about each use, as always.\n\
          - In .env files, write links instead of values: API_KEY=akv://Entry/FIELD, and run `akv run --env-file .env -- COMMAND`\n\
          - An MCP server that needs a key gets it like that, too: links in its env, and `akv run -- COMMAND` to start it.\n\
          - If the user asks you to save the keys on this computer, call scan_credentials with save \"working\". It finds them, checks which still work and saves those, without showing them to you. Don't read the files yourself. Don't change or delete the originals unless the user asks.\n\

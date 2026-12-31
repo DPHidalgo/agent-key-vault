@@ -8,7 +8,8 @@
 //!    the ones there were: deleting is off if sending is, and Git and SSH are off if commands can't have the key. Whoever
 //!    may read the key can do anything with it, so it isn't asked, and neither is bringing code if it may read.
 //!
-//! What's always allowed to one agent is only for whoever is known to be that agent.
+//! What's always allowed to one agent is only for whoever is known to be that agent. What's always allowed to everyone is
+//! only for this computer: an agent in a server asks, unless the person allowed it to that server.
 //!
 //! In an entry that's handled with care, whatever could do harm asks where this says “always”. What the person allowed by
 //! its address or exactly as it is still goes through.
@@ -38,6 +39,7 @@ pub fn decide(rules: &Rules, vault: &Contents, entry: &Entry, agent: &str, trust
 
 fn choice(rules: &Rules, vault: &Contents, entry: &Entry, agent: &str, trust: Trust, capability: Capability) -> Decision {
     let all = |access: &Access| access.get(&capability).copied();
+    let everyone = |access: &Access| all(access).map(|decision| if trust == Trust::Remote { stricter(decision, Decision::Ask) } else { decision });
     let is_sure = is_sure(trust, capability);
     let one = |agents: &BTreeMap<String, Access>| {
         // Whoever says it's an agent and can't prove it gets its limits, but not its freedom.
@@ -47,9 +49,9 @@ fn choice(rules: &Rules, vault: &Contents, entry: &Entry, agent: &str, trust: Tr
     };
     let either = |a: Option<Decision>, b: Option<Decision>| a.zip(b).map(|(a, b)| stricter(a, b)).or(a).or(b);
     one(&entry.agents)
-        .or_else(|| either(all(&entry.access), one(&vault.agents)))
-        .or_else(|| either(all(&vault.access), one(&rules.agents)))
-        .or_else(|| all(&rules.access))
+        .or_else(|| either(everyone(&entry.access), one(&vault.agents)))
+        .or_else(|| either(everyone(&vault.access), one(&rules.agents)))
+        .or_else(|| everyone(&rules.access))
         .unwrap_or_else(|| {
             let now = |other: Capability| decide(rules, vault, entry, agent, trust, other);
             let wider = match capability {
@@ -72,8 +74,8 @@ fn choice(rules: &Rules, vault: &Contents, entry: &Entry, agent: &str, trust: Tr
 pub fn is_sure(trust: Trust, capability: Capability) -> bool {
     match trust {
         Trust::Verified => true,
-        // Someone could still get into a program that lets others in, so it has to ask for the values themselves.
-        Trust::Confirmed => capability != Capability::See,
+        // Someone could still get into a program that lets others in, or into a server, so it has to ask for the values themselves.
+        Trust::Confirmed | Trust::Remote => capability != Capability::See,
         Trust::Doubtful | Trust::Guess => false,
         // Any program with that name, and the person was told.
         Trust::Unknown => true,
@@ -110,7 +112,7 @@ pub fn moved(rules: &Rules, from: &Contents, to: &Contents, entry: &Entry) -> En
     for agent in std::iter::once("").chain(agents.iter().map(String::as_str)) {
         for capability in [See, Fetch, Send, Run, Delete, Elsewhere, Pull, Push, Login, Sign, Code, Change] {
             let decisions = |vault, entries: &[Entry; 2]| {
-                let trusts = [Trust::Verified, Trust::Confirmed, Trust::Guess];
+                let trusts = [Trust::Verified, Trust::Confirmed, Trust::Guess, Trust::Remote];
                 entries.each_ref().map(|entry| trusts.map(|trust| decide(rules, vault, entry, agent, trust, capability)))
             };
             let wanted = decisions(from, &before);
@@ -188,7 +190,18 @@ mod tests {
         ] {
             assert_eq!([Run, See, Send].map(|c| decide(&Rules::default(), &vault, &entry, agent, trust, c)), expected, "{agent} {trust:?}");
         }
+        // What everyone can do in this computer isn't for those in another one, and what they can't do is.
         let (vault, mut entry) = (Contents::new("V"), Entry::new("E"));
+        let rules = Rules { access: [(See, Always), (Sign, Always)].into(), ..Default::default() };
+        let mut far = Contents { access: [(Fetch, Always), (Send, Never)].into(), ..Contents::new("V") };
+        entry.access = access(Some(Always));
+        let now = |vault: &Contents, entry: &Entry, c| decide(&rules, vault, entry, "my-server", Trust::Remote, c);
+        assert_eq!([Run, Fetch, Send, See, Sign, Pull].map(|c| now(&far, &entry, c)), [Ask, Ask, Never, Ask, Ask, Ask]);
+        entry.agents.insert("my-server".into(), [(Run, Always), (See, Always)].into());
+        far.agents.insert("my-server".into(), [(Sign, Always)].into());
+        assert_eq!([Run, See, Fetch, Sign].map(|c| now(&far, &entry, c)), [Always, Ask, Ask, Always]);
+
+        entry = Entry::new("E");
         assert_eq!(decide(&Rules::default(), &vault, &entry, "Codex", Trust::Verified, See), Never);
         assert!(is_visible(&Rules::default(), &vault, &entry, "Codex"));
         // Deleting always asks until someone says something about it, but not if it can't even send.

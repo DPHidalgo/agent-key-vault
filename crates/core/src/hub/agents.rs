@@ -8,7 +8,6 @@ use crate::{
     peer::Peer,
     policy,
     proto::{Call, Changes, FieldSummary, HttpRequest, Op, Outcome, Piece, Project, Reference, Reply, Save, Sighting, SignIn, Summary},
-    proxy::Running,
     repos, scan, when,
 };
 
@@ -127,8 +126,16 @@ pub trait Line {
     }
 
     /// Keeps the connection, and this with it, until the other end closes it.
-    fn stay(&self, _: Running) -> Result<()> {
-        bail!("Fake values only go through `akv run`.")
+    fn stay(&self, _: Box<dyn Stays>) -> Result<()> {
+        bail!("That only works through `akv`.")
+    }
+}
+
+/// Something that's only there for as long as whoever asked for it.
+pub trait Stays: Send {
+    /// It ended by itself, so the other end has nothing to wait for.
+    fn is_over(&self) -> bool {
+        false
     }
 }
 
@@ -179,14 +186,18 @@ impl Hub {
     }
 
     fn result(self: &Arc<Self>, call: Call, peer: &Peer, deadline: Instant, line: &dyn Line) -> Result<Reply, Stop> {
-        let op = call.op;
+        let (op, from) = (call.op, call.from);
         let mut state = self.lock_state();
-        let mut who = peer.agent(&state.settings().programs);
+        let who_is = |state: &State| from.as_ref().map_or_else(|| Ok(peer.agent(&state.settings().programs)), |share| state.guest(share));
+        let mut who = who_is(&state)?;
+        if let Some(reason) = share::only_here(&op).filter(|_| from.is_some()) {
+            return stop(reason);
+        }
         // A commit can't wait for anyone, and the doctor says that it's locked.
         if state.keyring.is_none() && !matches!(op, Op::Wait { .. } | Op::Why | Op::Doctor { .. } | Op::Leaks { is_commit: true, .. }) {
             state = self.wait_for_unlock(state, &Caller { who: &who, agent: &who.name, deadline, line, is_mute: false, project: None }, None)?;
             // The names the person gives to programs are locked away too.
-            who = peer.agent(&state.settings().programs);
+            who = who_is(&state)?;
         }
         state.note_stranger(&who);
         drop(state);
@@ -217,6 +228,7 @@ impl Hub {
             Op::Clean { path, vault } => self.clean_for(&caller, &path, vault.as_deref()),
             Op::Request(request) => self.request(&caller, request),
             Op::Wait { id } => self.wait(&caller, &id),
+            Op::Share { host } => self.share(&caller, peer, &host),
             Op::Why => Ok(self.why(&caller)),
             Op::Doctor { code } => Ok(self.doctor_for(&caller, &code)),
         }
@@ -434,9 +446,11 @@ impl Hub {
             let mut to_ask = Vec::new();
             let used = (entry.per_day != 0).then(|| state.uses_today(&entry.id)).filter(|used| *used >= entry.per_day);
             for capability in &need.capabilities {
+                // What's fine for everyone is only for this computer.
+                let is_free_for = |capability| trust != Trust::Remote && !state.is_barred(contents, &entry, agent, capability);
                 let decision = match exception {
                     Some(Decision::Ask) if capability.has_address() => Some(Decision::Ask),
-                    Some(Decision::Always) if capability.has_address() && !state.is_barred(contents, &entry, agent, *capability) => Some(Decision::Always),
+                    Some(Decision::Always) if capability.has_address() && is_free_for(*capability) => Some(Decision::Always),
                     _ => None,
                 };
                 match decision.unwrap_or_else(|| state.decide(contents, &entry, agent, trust, *capability)) {
@@ -473,7 +487,8 @@ impl Hub {
                 }
                 _ => !state.grants.iter().filter(exact).any(|g| g.capabilities.contains(c)),
             });
-            let by_night = !to_ask.is_empty() && new_host.is_none() && !is_once && !is_outside && to_ask.iter().all(|c| state.night_covers(&entry, *c));
+            let can_be_night = new_host.is_none() && !is_once && !is_outside && trust != Trust::Remote;
+            let by_night = !to_ask.is_empty() && can_be_night && to_ask.iter().all(|c| state.night_covers(&entry, *c));
             if to_ask.is_empty() || by_night {
                 if !caller.line.is_connected() {
                     return stop("The agent stopped waiting.");
@@ -759,7 +774,8 @@ impl Hub {
         }
         let action = command.iter().map(|a| quoted(a)).collect::<Vec<_>>().join(" ");
         let digest = digest(&(caller.agent, "run", entries, references, command, directory));
-        let same = format!("{action}\nin {directory}");
+        // In another computer, nobody can tell if that's really the command.
+        let same = (caller.who.trust != Trust::Remote).then(|| format!("{action}\nin {directory}"));
         let mut permits: Vec<Permit> = Vec::new();
         let mut values: Vec<Field> = Vec::new();
         let mut add = |field: Field| {
@@ -781,7 +797,7 @@ impl Hub {
                 directory: Some(directory),
                 may_create: false,
                 digest: &digest,
-                same: Some(&same),
+                same: same.as_deref(),
                 check: &check,
             };
             let mut permit = self.authorize(caller, &need)?;
@@ -1067,6 +1083,7 @@ impl Hub {
         }
         let digest = digest(&(caller.agent, "import", vault, save, &found));
         drop(self.begin_freely(self.wait_for_unlock(self.lock_state(), caller, None)?, caller, &digest)?);
+        let computer = if caller.who.trust == Trust::Remote { "that computer" } else { "this computer" };
         let mut outcomes = self.check_found_for(caller.agent, &mut found);
         let wanted: Vec<usize> = (0..found.len())
             .filter(|i| outcomes[*i].saved.is_none())
@@ -1077,7 +1094,7 @@ impl Hub {
             })
             .collect();
         if wanted.is_empty() {
-            self.lock_state().record(caller.agent, "", "", &format!("Checked {} credentials it found on this computer", found.len()), "Allowed");
+            self.lock_state().record(caller.agent, "", "", &format!("Checked {} credentials it found on {computer}", found.len()), "Allowed");
             return Ok(Reply { outcomes: Some(outcomes), ..Default::default() });
         }
 
@@ -1091,7 +1108,7 @@ impl Hub {
                 format!("{} ({fields}){hosts} from {}", item.name, item.sources.join(", "))
             })
             .collect();
-        let action = format!("Save what it found on this computer:\n{}", lines.join("\n"));
+        let action = format!("Save what it found on {computer}:\n{}", lines.join("\n"));
         let need = Need {
             entry: &name,
             capabilities: vec![Capability::Change],

@@ -186,6 +186,23 @@ pub fn run() -> Result {
     let result = said(&folder.join("gemini.txt"), "git version")?;
     check(!result.contains(SECRET), "An agent with the right number gets what it's allowed", &result)?;
 
+    #[cfg(unix)]
+    {
+        until(&lines, "SHARE")?;
+        // In the place of `ssh`, something that says what a server would, and stays there.
+        let (ssh, (_, version)) = (folder.join("ssh"), akv(&["version"])?);
+        fs::write(&ssh, format!("#!/bin/sh\necho 'akv-share ready {}'\ncat > /dev/null\n", version.trim())).map_err(|e| e.to_string())?;
+        fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(|e| e.to_string())?;
+        let path = format!("{}:{}", folder.display(), env::var("PATH").unwrap_or_default());
+        let mut akv = Command::new(binary("akv"));
+        akv.args(["--wait", "20", "share", "me@build.example.com"]).env("AKV_HOME", &app.home).env("PATH", path).stdin(Stdio::null());
+        let output = akv.output().map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+        let is_right = output.status.success() && text.contains("can ask for what's in your vault now") && text.contains("isn't sharing the vault");
+        check(is_right, "The vault is shared until the person stops it", &text)?;
+        until(&lines, "can be stopped")?;
+    }
+
     until(&lines, "NIGHT")?;
     let (code, text) = akv(&["--wait", "1", "edit", "Weekly", "--description", "Every Monday"])?;
     check(code == 0 && text.contains("Changed"), "Nobody has to approve it at night", &text)?;

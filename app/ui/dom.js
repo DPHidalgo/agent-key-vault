@@ -20,7 +20,9 @@ export function h(tag, props = {}, ...children) {
   return node;
 }
 
-export const nameOf = (agent) => agent.replace(/ \(unverified\)$/, '');
+export const nameOf = (agent) => agent.replace(/ \((unverified|another computer)\)$/, '');
+/** Whoever asks from a server. The app decides the same in `peer.rs`. */
+export const isAway = (agent) => agent.endsWith(' (another computer)');
 
 const tick = (name, label, title) => h('span', { class: `proven ${name}`, role: 'img', title, 'aria-label': label }, glyph('check'));
 /** How sure the app is that an agent is who it says. */
@@ -30,6 +32,7 @@ export const trustMark = (name, trust) => ({
   guess: () => h('span', { class: 'doubtful maybe', title: `${name} can’t prove who it is` }, 'unverified'),
   doubtful: () => h('span', { class: 'doubtful', title: `The real ${name} has a signature, and this one doesn’t` }, 'unverified'),
   unknown: () => h('span', { class: 'doubtful maybe', title: 'The app doesn’t know this program' }, 'unknown'),
+  remote: () => h('span', { class: 'doubtful maybe', title: `It asks from ${name}, through SSH` }, 'another computer'),
 })[trust]();
 /** Who a request is from, and if it's known to be really them. */
 export const agentName = ({ agent, trust }) => h('strong', { class: 'agent' }, nameOf(agent), trustMark(nameOf(agent), trust));
@@ -41,6 +44,7 @@ export function doubt({ agent, trust, file }) {
     guess: `The app can’t check that it’s really ${name}.`,
     doubtful: `It says it’s ${name}, but it doesn’t have its signature.`,
     unknown: `The app doesn’t know ${name}, and other programs can have that name.`,
+    remote: 'The app can’t tell which program is asking there.',
   }[trust];
   return text && [h('p', { class: 'hint' }, `${text} Refuse if you weren’t expecting it. `, trust === 'unknown' && file && button('It’s one of my agents…', () => call('go', { page: 'agents' }), { class: 'link' })),
     file && h('p', { class: 'path' }, file)];

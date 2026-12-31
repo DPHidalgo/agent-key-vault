@@ -16,6 +16,7 @@ mod organize;
 mod plan;
 mod rescue;
 mod review;
+mod share;
 mod sign_in;
 mod ssh;
 mod who;
@@ -52,13 +53,14 @@ use crate::{
 };
 
 pub use advice::Suggestion;
-pub use agents::Line;
+pub use agents::{Line, Stays};
 pub use change::{Changed, Users};
 pub use guard::{Exposed, Linked, Loose};
 pub use night::{NightChoice, NightReport};
 pub use organize::Planned;
 pub use plan::{Needed, Plan};
 pub use rescue::Sheet;
+pub use share::Share;
 pub use sign_in::SignInPage;
 pub(crate) use ssh::{Offer, Story};
 pub use who::{Connected, Known};
@@ -276,6 +278,9 @@ pub enum RequestKind {
         /// The website it logs in to, in its browser.
         site: Option<String>,
     },
+    /// Lets the agents of a server ask too. `address` is where that name really goes: empty if it's the same, and nothing if
+    /// SSH can't tell.
+    Share { host: String, address: Option<String> },
     /// The person says which number the agent shows, so the app knows it's the one they're looking at.
     Number {
         numbers: [u8; 3],
@@ -410,6 +415,7 @@ struct State {
     grants: Vec<Grant>,
     plans: Vec<Plan>,
     sessions: Vec<who::Session>,
+    shares: Vec<share::Open>,
     /// Programs that aren't agents and have asked for something, from the last one.
     strangers: Vec<String>,
     refusals: Vec<(String, u64, String)>,
@@ -680,6 +686,7 @@ impl Hub {
             grants: vec![],
             plans: vec![],
             sessions: vec![],
+            shares: vec![],
             strangers: vec![],
             refusals: vec![],
             confirmed_until: 0,
@@ -772,6 +779,7 @@ impl Hub {
                 RequestKind::Access { vault, entry_name, action, .. } => state.record(&request.agent, vault, entry_name, action, "No answer"),
                 RequestKind::Organize { steps } => state.record(&request.agent, "", "", &organize::described(steps), "No answer"),
                 RequestKind::Plan { reason, needs, .. } => state.record(&request.agent, "", "", &plan::text(reason, needs), "No answer"),
+                RequestKind::Share { host, .. } => state.record(&request.agent, "", "", &format!("Share the vault with {host}"), "No answer"),
                 _ => {}
             }
         }
@@ -1537,6 +1545,9 @@ impl Hub {
             if let RequestKind::Plan { reason, needs, .. } = &request.kind {
                 state.record(&request.agent, "", "", &plan::text(reason, needs), "Refused");
             }
+            if let RequestKind::Share { host, .. } = &request.kind {
+                state.record(&request.agent, "", "", &format!("Share the vault with {host}"), "Refused");
+            }
             self.settle(state, id, RequestState::Refused, message);
             return Ok(());
         }
@@ -1546,11 +1557,12 @@ impl Hub {
             self.settle(state, id, RequestState::Approved, format!("The user says to go on.{note}"));
             return Ok(());
         }
-        if let RequestKind::Organize { .. } = &request.kind {
+        if let RequestKind::Organize { .. } | RequestKind::Share { .. } = &request.kind {
             state.needs_confirmation()?;
             let (agent, digest) = (request.agent.clone(), Some(request.digest.clone()));
             state.grants.push(Grant { agent, vault: String::new(), entry: None, capabilities: vec![], digest, until: now() + ONCE_LASTS, plan: None });
-            self.settle(state, id, RequestState::Approved, format!("The user said yes to the whole plan. Repeat the same request now.{note}"));
+            let what = if matches!(request.kind, RequestKind::Organize { .. }) { " to the whole plan" } else { "" };
+            self.settle(state, id, RequestState::Approved, format!("The user said yes{what}. Repeat the same request now.{note}"));
             return Ok(());
         }
         let RequestKind::Access { vault, entry, entry_name, capabilities, new_host, is_once, same, is_careful, outside, .. } = &request.kind else {
@@ -1696,6 +1708,7 @@ impl Hub {
             suggested_folders: suggested_folders(&self.home),
             agents: state.known_agents(),
             connected: state.connected(),
+            shares: state.shares(),
             home: self.home.clone(),
             night: state.night().cloned(),
             plans: state.plans(),
@@ -1720,6 +1733,8 @@ pub struct View {
     pub agents: Vec<Known>,
     /// The programs whose number was right.
     pub connected: Vec<Connected>,
+    /// The servers whose agents can ask.
+    pub shares: Vec<Share>,
     pub home: PathBuf,
     pub night: Option<night::Night>,
     /// What agents are doing now with a yes for all of it.

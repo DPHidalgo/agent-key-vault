@@ -5,6 +5,8 @@ mod organize;
 mod plan;
 mod projects;
 mod review;
+#[cfg(unix)]
+mod share;
 mod sign_in;
 mod ways;
 mod who;

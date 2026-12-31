@@ -63,6 +63,8 @@ pub fn run(mut arguments: Arguments, wait: u64) -> Result<u8> {
     let op = if is_fake { Op::Fake { entries, references, command, directory } } else { Op::Run { entries, references, command, directory } };
     // With fake values, the app stops listening when this connection ends.
     let (reply, _connection) = ask_with(op, wait, None)?;
+    #[cfg(unix)]
+    let (reply, _passing) = crate::share::bring_proxy(reply, &_connection)?;
     let command = called;
     let mut values = reply.values.unwrap_or_default();
     if let Some(message) = reply.message {

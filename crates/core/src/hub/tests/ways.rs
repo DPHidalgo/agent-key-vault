@@ -9,7 +9,6 @@ use crate::{
     hub::agents::{Caller, Line, Look, Need, Permit, Stop},
     model::Exception,
     proto::{Proxy, Reference, Upload},
-    proxy::Running,
     sign,
     ssh::{Purpose, Search},
 };
@@ -277,7 +276,7 @@ fn a_day_can_have_a_limit() {
 struct Files {
     upload: Vec<u8>,
     received: RefCell<Vec<u8>>,
-    running: RefCell<Option<Running>>,
+    kept: RefCell<Option<Box<dyn Stays>>>,
 }
 
 impl Line for Files {
@@ -298,8 +297,8 @@ impl Line for Files {
         Ok(())
     }
 
-    fn stay(&self, running: Running) -> Result<()> {
-        self.running.replace(Some(running));
+    fn stay(&self, what: Box<dyn Stays>) -> Result<()> {
+        self.kept.replace(Some(what));
         Ok(())
     }
 }
@@ -431,7 +430,7 @@ fn tokens_the_app_can_get_are_only_got_when_needed() {
 
 // MARK: Fake values
 
-fn fake_op() -> Op {
+pub(super) fn fake_op() -> Op {
     Op::Fake { entries: vec!["Api".into()], references: vec![], command: vec!["npm".into(), "start".into()], directory: "/code".into() }
 }
 
@@ -443,7 +442,7 @@ fn start(app: &App, peer: &Peer) -> (Files, Reply) {
 }
 
 /// What a program does with `HTTPS_PROXY`. Returns everything the service says.
-fn through(proxy: &Proxy, host: &str, request: &str) -> std::io::Result<String> {
+pub(super) fn through(proxy: &Proxy, host: &str, request: &str) -> std::io::Result<String> {
     let url = url::Url::parse(&proxy.url).unwrap();
     let mut stream = TcpStream::connect(("127.0.0.1", url.port().unwrap()))?;
     let password = BASE64.encode(format!("{}:{}", url.username(), url.password().unwrap()));

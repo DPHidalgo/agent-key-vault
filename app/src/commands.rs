@@ -118,6 +118,7 @@ commands! {
     add_agent(name: String, file: String) { hub => hub.add_agent(&name, &file) }
     remove_agent(name: String) { hub => hub.remove_agent(&name) }
     disconnect(agent: String) { hub => { hub.disconnect(&agent); Ok(()) } }
+    stop_share(id: String) { hub => { hub.stop_share(&id); Ok(()) } }
     sign_in_services() -> Vec<oauth::About> { _hub => Ok(oauth::services()) }
     find_sign_in(place: String) -> OAuth { _hub => oauth::discover(&place) }
     start_sign_in(vault: String, entry: String, request: Option<String>) -> SignInPage { hub => hub.start_sign_in(&vault, &entry, request.as_deref()) }
@@ -529,6 +530,7 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         add_agent,
         remove_agent,
         disconnect,
+        stop_share,
         sign_in_services,
         find_sign_in,
         start_sign_in,

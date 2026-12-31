@@ -1037,3 +1037,241 @@ fn signs_commits_with_a_key_of_the_vault() {
     let (code, said) = app.akv(&["why"]);
     assert!(code == 0 && said.starts_with("Sign a Git commit or tag, just now:\n  It used Main/Commits."), "{said}");
 }
+
+/// A real SSH server in this computer, and what someone needs to go there as `server`. Whoever arrives has a folder of their
+/// own, with `akv` in it.
+#[cfg(unix)]
+struct Server {
+    process: std::process::Child,
+    folder: tempfile::TempDir,
+    port: u16,
+}
+
+#[cfg(unix)]
+impl Server {
+    /// Lets in whoever has one of the `allowed` keys, or the one that's there for everyone. Returns nothing if there's no
+    /// server in this computer.
+    fn start(settings: &str, allowed: Option<&str>) -> Option<Self> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let program = Path::new("/usr/sbin/sshd");
+        if !program.exists() {
+            eprintln!("There's no SSH server here.");
+            return None;
+        }
+        // Sockets need a short path.
+        let folder = tempfile::Builder::new().prefix("akv").tempdir_in("/tmp").unwrap();
+        let path = |name: &str| folder.path().join(name).to_string_lossy().into_owned();
+        for name in ["host", "key"] {
+            assert!(Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f", &path(name)]).status().unwrap().success());
+        }
+        std::fs::create_dir_all(path("there/.local/bin")).unwrap();
+        symlink(tool(), path("there/.local/bin/akv")).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let allowed = allowed.map_or_else(|| std::fs::read_to_string(path("key.pub")).unwrap(), String::from);
+        std::fs::write(path("allowed"), allowed).unwrap();
+        let about = format!("Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\n", path("host"), path("allowed"));
+        let about = format!("{about}SetEnv HOME={}\n", path("there"));
+        std::fs::write(path("sshd"), format!("{about}StrictModes no\nUsePAM no\nPidFile none\n{settings}\n")).unwrap();
+        let known = format!("StrictHostKeyChecking no\nUserKnownHostsFile /dev/null\nLogLevel ERROR\nIdentityAgent none\nIdentityFile {}\n", path("key"));
+        std::fs::write(path("config"), format!("Host server\nHostName 127.0.0.1\nPort {port}\nIdentitiesOnly yes\n{known}")).unwrap();
+        std::fs::write(path("ssh"), "").unwrap();
+        std::fs::set_permissions(path("ssh"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let process = Command::new(program).args(["-D", "-e", "-f", &path("sshd")]).stderr(Stdio::null()).spawn().unwrap();
+        for _ in 0..100 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // The real one never looks at `HOME`, and nobody's own settings belong here.
+        let options = format!("-F {}", path("config"));
+        let server = Server { process, folder, port };
+        server.with_ssh(&options);
+        Some(server)
+    }
+
+    /// How `akv` finds `ssh`. It writes down what it's told.
+    fn with_ssh(&self, options: &str) {
+        let path = |name: &str| self.folder.path().join(name).to_string_lossy().into_owned();
+        let ssh = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\nexec /usr/bin/ssh {options} \"$@\"\n", path("arguments"));
+        std::fs::write(path("ssh"), ssh).unwrap();
+    }
+
+    fn there(&self) -> PathBuf {
+        self.folder.path().join("there")
+    }
+
+    /// What an agent in the server says.
+    fn akv(&self, arguments: &[&str]) -> (i32, String) {
+        let mut command = Command::new(tool());
+        finish(command.args(arguments).env_remove("AKV_HOME").env("HOME", self.there()).current_dir(self.there()).output().unwrap())
+    }
+
+    /// The ways to a vault that there are now.
+    fn ways(&self) -> Vec<PathBuf> {
+        std::fs::read_dir(self.there().join(".agent-key-vault")).into_iter().flatten().flatten().map(|file| file.path()).collect()
+    }
+
+    fn until_there_are(&self, count: usize) {
+        for _ in 0..100 {
+            if self.ways().len() == count {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("{:?}", self.ways());
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.process.kill().and_then(|_| self.process.wait());
+    }
+}
+
+/// `akv share` while it runs.
+#[cfg(unix)]
+struct Sharing {
+    process: std::process::Child,
+    says: std::io::Lines<std::io::BufReader<std::process::ChildStdout>>,
+}
+
+#[cfg(unix)]
+impl App {
+    fn next_request(&self) -> Request {
+        loop {
+            if let Event::Asked(request) = self.events.recv_timeout(Duration::from_secs(10)).unwrap() {
+                return *request;
+            }
+        }
+    }
+
+    fn say_yes(&self, request: &Request, lasts: Lasts) {
+        self.hub.answer(&request.id, Answer { allow: true, lasts, whole_vault: false, message: String::new(), number: None }).unwrap();
+    }
+
+    /// Shares the vault with a server, and says yes.
+    fn share(&self, server: &Server, name: &str) -> Sharing {
+        let path = format!("{}:{}", server.folder.path().display(), std::env::var("PATH").unwrap());
+        let agent = paths::ssh_endpoint(self.folder.path());
+        let mut process = self.command(&["share", name]).env("PATH", path).env("SSH_AUTH_SOCK", agent).spawn().unwrap();
+        let request = self.next_request();
+        assert!(matches!(&request.kind, RequestKind::Share { host, .. } if host == name), "{request:?}");
+        self.say_yes(&request, Lasts::Once);
+        let says = std::io::BufRead::lines(std::io::BufReader::new(process.stdout.take().unwrap()));
+        Sharing { process, says }
+    }
+}
+
+#[cfg(unix)]
+impl Sharing {
+    fn until(&mut self, what: &str) {
+        let found = self.says.by_ref().any(|line| line.unwrap().contains(what));
+        assert!(found, "it never said “{what}”");
+    }
+
+    /// How it ended, and the errors it showed.
+    fn end(self) -> (i32, String) {
+        finish(self.process.wait_with_output().unwrap())
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn shares_the_vault_with_a_server() {
+    let app = app(tool());
+    let Some(server) = Server::start("", None) else { return };
+    let mut sharing = app.share(&server, "server");
+    sharing.until("Agents in server can ask for what's in your vault now");
+    let (code, text) = server.akv(&["list"]);
+    assert!(code == 0 && text.contains("  Open [API_KEY, ACCOUNT]"), "{text}");
+    // Everyone in this computer can run commands with that one.
+    let secret = print_variable("API_KEY");
+    assert_eq!(app.akv(&run(&["-e", "Open"], &secret)).0, 0);
+    assert_eq!(server.akv(&run(&["-e", "Open", "--wait", "0"], &secret)).0, 3);
+    let request = app.next_request();
+    assert_eq!((request.agent.as_str(), request.trust), ("server (another computer)", Trust::Remote));
+    app.say_yes(&request, Lasts::Always);
+    assert_eq!(server.akv(&run(&["-e", "Open"], &secret)), (0, "[API_KEY hidden]\n".into()));
+    assert!(server.akv(&["why"]).1.contains("Run it there"));
+
+    // Only the server gets in from here, and only the app is on this side.
+    let arguments = std::fs::read_to_string(server.folder.path().join("arguments")).unwrap();
+    let (there, here) = arguments.lines().skip_while(|line| *line != "-R").nth(1).unwrap().split_once(':').unwrap();
+    let says_nothing = |way: &str, call: serde_json::Value| {
+        let mut stream = ipc::connect(Path::new(way)).unwrap();
+        let _ = ipc::write(&stream, &call);
+        std::io::Read::read(&mut stream, &mut [0]).is_ok_and(|count| count == 0)
+    };
+    let list = serde_json::json!({ "op": "list" });
+    assert!(says_nothing(here, list.clone()) && !says_nothing(there, list));
+    assert!(says_nothing(there, serde_json::json!({ "op": "through", "port": mirror() })));
+
+    // Web requests with made-up values go from there to the app, which is the one that knows the real ones.
+    let mut entry = app.hub.reveal(&app.vault, &app.hub.view().vaults[0].entries[1].entry.id).unwrap();
+    entry.hosts = vec!["api.example.com".into()];
+    entry.access.insert(Fetch, Decision::Never);
+    app.hub.save_entry(&app.vault, entry).unwrap();
+    let curl = ["sh", "-c", "curl -sS https://api.example.com/me -H \"X-Key: $API_KEY\""].map(String::from);
+    let (_, text) = server.akv(&run(&["--fake", "-e", "Open"], &curl));
+    assert!(text.contains("Agent Key Vault: The user's settings say “Open”"), "{text}");
+
+    // It comes back when the connection is lost, and leaves nothing there at the end.
+    assert!(Command::new("pkill").args(["-P", &sharing.process.id().to_string(), "ssh"]).status().unwrap().success());
+    sharing.until("Back in server.");
+    assert_eq!(server.akv(&run(&["-e", "Open"], &secret)).0, 0);
+    app.hub.stop_share(&app.hub.view().shares[0].id);
+    sharing.until("isn't sharing the vault");
+    assert_eq!(sharing.end().0, 0);
+    server.until_there_are(0);
+
+    let mut sharing = app.share(&server, "server");
+    sharing.until("can ask");
+    assert_eq!((server.ways().len(), app.hub.view().shares.len()), (1, 1));
+    // SAFETY: signals a child we own.
+    unsafe { libc::kill(sharing.process.id() as i32, libc::SIGTERM) };
+    assert_eq!(sharing.end().0, 0);
+    server.until_there_are(0);
+    assert!(app.hub.view().shares.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn says_why_a_server_cannot_have_the_vault() {
+    let app = app(tool());
+    for (settings, allowed, expected) in [("AllowStreamLocalForwarding no", None, "AllowStreamLocalForwarding"), ("", Some(""), "Permission denied (")] {
+        let Some(server) = Server::start(settings, allowed) else { return };
+        let (code, text) = app.share(&server, "server").end();
+        assert!(code == 1 && text.contains(expected) && text.contains("Couldn't share the vault with server."), "{text}");
+        assert!(server.ways().is_empty());
+    }
+    let (code, text) = app.akv(&["share", "-oProxyCommand=x"]);
+    assert!(code == 1 && text.contains("Name one server"), "{text}");
+}
+
+/// The real `ssh` asks the app for a key, as it does after the app has written in its settings.
+#[cfg(unix)]
+#[test]
+fn a_key_of_the_vault_opens_the_way_with_the_same_yes() {
+    let app = app(tool());
+    let key = akv_core::sign::new_ssh_key("me");
+    let Some(server) = Server::start("", Some(&akv_core::sign::public_line(&key, None, "me").unwrap())) else { return };
+    let mut entry = Entry::new("My server");
+    entry.set("SSH_KEY", &key, FieldKind::Secret, 0);
+    entry.hosts = vec!["127.0.0.1".into()];
+    app.hub.save_entry(&app.vault, entry).unwrap();
+    akv_core::ssh::serve(&paths::ssh_endpoint(app.folder.path()), app.hub.clone()).unwrap();
+    app.hub.set_settings(akv_core::hub::Settings { ssh: true, ..app.hub.settings() }).unwrap();
+    server.with_ssh("-oStrictHostKeyChecking=no -oUserKnownHostsFile=/dev/null -oIdentityFile=none -oBatchMode=yes");
+    let user = finish(Command::new("id").arg("-un").output().unwrap()).1;
+    let place = format!("{}@127.0.0.1:{}", user.trim(), server.port);
+    let mut sharing = app.share(&server, &format!("ssh://{place}"));
+    sharing.until("can ask");
+    assert!(app.hub.view().requests.iter().all(|request| matches!(request.kind, RequestKind::Share { .. })));
+    let (records, _) = app.hub.activity("My server", 10).unwrap();
+    assert!(records.len() == 1 && records[0].action.starts_with(&format!("Log in to {place} with SSH\n\nand run: exec sh -c")), "{records:?}");
+    sharing.process.kill().unwrap();
+    sharing.end();
+    server.until_there_are(0);
+}

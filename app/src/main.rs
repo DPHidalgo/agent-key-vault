@@ -147,6 +147,9 @@ fn react(app: &AppHandle, event: Event) {
                     (format!("{} {what} {}", request.agent, wanted.entry), wanted.reason.clone())
                 }
                 RequestKind::Key { code, .. } => (format!("Which key is for {code}?"), format!("{} wants to use it.", request.agent)),
+                RequestKind::Share { host, .. } => {
+                    (format!("{} wants to share your vault with {host}", request.agent), "Agents there could ask you for what they need.".into())
+                }
                 RequestKind::Organize { steps } => {
                     (format!("{} wants to tidy up", request.agent), format!("{} to rename, move or delete. You decide about all of it at once.", steps.len()))
                 }

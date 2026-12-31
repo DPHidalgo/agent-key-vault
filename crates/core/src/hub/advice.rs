@@ -1,6 +1,6 @@
 //! Suggestions: what would save the person clicks, or keys nobody needs. Nothing happens unless they say so.
 
-use super::*;
+use super::{who::at_most, *};
 use crate::updates::Update;
 
 /// How many times in a row they allow something before the app offers to stop asking.
@@ -88,7 +88,7 @@ impl State {
         let allowed = self.notes().and_then(|n| n.allowed.get(&key(agent, entry)));
         let (Some(allowed), Some((vault, entry))) = (allowed, self.entry(entry)) else { return vec![] };
         let contents = &vault.open.as_ref().expect("it has entries").contents;
-        let still_asks = |c: &Capability| self.decide(contents, entry, agent, Trust::Verified, *c) == Decision::Ask;
+        let still_asks = |c: &Capability| self.decide(contents, entry, agent, at_most(agent), *c) == Decision::Ask;
         // What's handled with care would go on asking.
         allowed.capabilities.iter().copied().filter(|c| !(entry.is_careful() && c.needs_care()) && still_asks(c)).collect()
     }

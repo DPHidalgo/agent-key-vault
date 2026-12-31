@@ -79,10 +79,18 @@
 
     // An agent asks
     await log('READY');
-    (await until('the request', () => document.querySelector('#go-requests'))).click();
+    const firstOne = await until('the request', () => document.querySelector('#go-requests'));
+    // Looked at when it appears, because a window that nobody sees can take longer than that to look again.
+    const atFirst = new Promise((resolve) => new MutationObserver((_, watcher) => {
+      const allow = document.querySelector('article .primary');
+      if (!allow) return;
+      watcher.disconnect();
+      resolve(getComputedStyle(allow).pointerEvents);
+    }).observe(document.body, { childList: true, subtree: true }));
+    firstOne.click();
     let card = await until('the request card', () => document.querySelector('article'));
     expect(card.innerText.includes('GET http://localhost:PORT/first'), 'The card shows the exact request');
-    expect(getComputedStyle(await button('Allow', card)).pointerEvents === 'none', 'Clicks are ignored at first');
+    expect(await atFirst === 'none', 'Clicks are ignored at first');
     await until('the buttons', () => getComputedStyle(buttons(card).find((item) => item.textContent === 'Allow')).pointerEvents !== 'none');
     expect(!card.innerText.includes('It won’t ask again'), 'It only says so when it’s true');
     type(card.querySelector('select'), 'same');
@@ -644,6 +652,23 @@
     await press('Remove My helper', await until('the new agent', () => agent('My helper')));
     await until('it to go', () => !agent('My helper'));
     await log('ok   A program is added as an agent, and removed');
+
+    // A server whose agents can ask
+    if ((await invoke('view')).platform !== 'windows') {
+      await log('SHARE');
+      (await until('the request', () => document.querySelector('#go-requests'))).click();
+      card = await until('its card', () => document.querySelector('article'));
+      expect(card.innerText.includes('wants to share your vault with me@build.example.com') && !card.querySelector('.banner'), 'It says with whom');
+      await until('the buttons', () => getComputedStyle(buttons(card).find((item) => item.textContent === 'Share')).pointerEvents !== 'none');
+      await press('Share', card);
+      const server = () => document.querySelector('nav .item[title*="build.example.com"]');
+      (await until('the server', server)).click();
+      const shared = await until('where it can be stopped', () => document.querySelector('.shares .card'));
+      expect(shared.innerText.includes('me@build.example.com') && shared.innerText.includes('Shared by'), `It says who opened it: ${shared.innerText}`);
+      await press('Stop', shared);
+      await until('it to go', () => !server());
+      await log('ok   A server is let in, and can be stopped');
+    }
 
     // Night mode
     await press('Night mode…');
