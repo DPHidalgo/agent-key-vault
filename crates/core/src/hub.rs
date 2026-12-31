@@ -40,6 +40,7 @@ use crate::{
     proof::Program,
     proto::CredentialRequest,
     services,
+    ssh::Login,
     updates::{self, Update},
     vault::{Vault, find_files, write_private},
 };
@@ -1225,20 +1226,14 @@ impl Hub {
     /// Checks that an entry still works, and remembers the answer.
     pub fn test(&self, vault: &str, id: &str) -> Result<Tested> {
         let entry = self.entry(vault, id)?;
-        let tested = |verdict, detail: String| Tested { time: now(), verdict, detail };
         let request = test_of(&entry);
         let fresh = self.fresh(vault, entry.clone(), &|field| request.as_ref().is_some_and(|r| Entry::mentions(r, field)));
-        let result = match (request, fresh) {
-            (None, _) if entry.is_expired(now()) => tested(Verdict::Fails, "Expired".into()),
-            (None, _) => return Ok(tested(Verdict::Unsure, "There's no way to check it yet".into())),
-            (_, Err(error)) => tested(Verdict::Fails, error.0),
-            (Some(request), Ok(entry)) => match http::prepare(&request.http(), &entry, true).and_then(|ready| http::send(&ready)) {
-                Ok(answer) => {
-                    let service = services::of_entry(&entry).filter(|_| entry.test.is_none());
-                    let (verdict, detail) = service.map_or_else(|| services::judge(answer.status), |s| s.judge(&answer));
-                    tested(verdict, detail)
-                }
-                Err(error) => tested(Verdict::Unsure, error.0),
+        let result = match fresh {
+            Err(error) if request.is_some() => Tested::new(Verdict::Fails, error.0),
+            fresh => match check(fresh.as_ref().unwrap_or(&entry), &self.user) {
+                Some(tested) => tested,
+                None if entry.is_expired(now()) => Tested::new(Verdict::Fails, "Expired"),
+                None => return Ok(Tested::unknown()),
             },
         };
         let mut state = self.lock_state();
@@ -1272,7 +1267,7 @@ impl Hub {
             let state = self.lock_state();
             let Some(days) = state.settings().test_days.filter(|_| state.keyring.is_some()) else { return };
             let before = now().saturating_sub(days as u64 * 24 * 60 * MINUTE);
-            let is_due = |e: &&Entry| test_of(e).is_some() && e.tested.as_ref().is_none_or(|t| t.time < before);
+            let is_due = |e: &&Entry| can_check(e) && e.tested.as_ref().is_none_or(|t| t.time < before);
             let entries =
                 |v: &Vault| v.open.iter().flat_map(|o| &o.contents.entries).filter(is_due).map(|e| (v.file.id.clone(), e.clone())).collect::<Vec<_>>();
             state.vaults.iter().flat_map(entries).collect()
@@ -1601,7 +1596,7 @@ impl EntryView {
         let is_counter = |f: &&Field| f.kind == FieldKind::Otp && Otp::parse(&f.value).is_ok_and(|otp| otp.after_use().is_some());
         EntryView {
             entry: without_values(entry),
-            can_test: test_of(entry).is_some(),
+            can_test: can_check(entry),
             service: service.map(|s| s.name),
             keys_page: change::page_of(entry),
             counters: entry.fields.iter().filter(is_counter).map(|f| f.name.clone()).collect(),
@@ -1615,6 +1610,33 @@ impl EntryView {
 /// How to check an entry: its own way, or the one of the service it's for.
 fn test_of(entry: &Entry) -> Option<WebRequest> {
     entry.test.clone().or_else(|| services::of_entry(entry)?.test_for(&entry.fields))
+}
+
+/// Where its SSH key logs in, unless the entry has its own way to check it.
+fn login_of(entry: &Entry) -> Option<Login> {
+    Login::of(entry).filter(|_| entry.test.is_none())
+}
+
+fn can_check(entry: &Entry) -> bool {
+    test_of(entry).is_some() || login_of(entry).is_some()
+}
+
+/// Asks whoever an entry is for if its values still work, without changing anything. `user` is the person's folder.
+fn check(entry: &Entry, user: &Path) -> Option<Tested> {
+    let web = test_of(entry).map(|request| match http::prepare(&request.http(), entry, true).and_then(|ready| http::send(&ready)) {
+        Ok(answer) => {
+            let service = services::of_entry(entry).filter(|_| entry.test.is_none());
+            let (verdict, detail) = service.map_or_else(|| services::judge(answer.status), |s| s.judge(&answer));
+            Tested::new(verdict, detail)
+        }
+        Err(error) => Tested::new(Verdict::Unsure, error.0),
+    });
+    let login = login_of(entry).map(|login| login.check(entry, user));
+    let (Some(web), Some(login)) = (&web, &login) else { return web.or(login) };
+    // With one of each, what matters is the one that's wrong.
+    let worst = [Verdict::Fails, Verdict::Unsure].into_iter().find(|verdict| [web, login].iter().any(|t| t.verdict == *verdict));
+    let one = if worst == Some(web.verdict) { web } else { login };
+    Some(Tested { account: login.account.clone(), ..one.clone() })
 }
 
 /// Secret values only reach a window when the person asks to see them.

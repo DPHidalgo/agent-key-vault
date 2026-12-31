@@ -116,6 +116,11 @@ impl Field {
         Some(text[start..stop].to_string().into())
     }
 
+    /// Whether it only signs, so it's never sent anywhere.
+    pub fn is_private_key(&self) -> bool {
+        self.kind != FieldKind::Text && self.text().contains("PRIVATE KEY-----")
+    }
+
     /// Whether it's a private key that only Git and SSH use.
     fn is_ssh_key(&self) -> bool {
         matches!(self.kind, FieldKind::Secret | FieldKind::File) && self.text().contains("-----BEGIN OPENSSH PRIVATE KEY-----")
@@ -311,6 +316,20 @@ pub struct Tested {
     pub time: u64,
     pub verdict: Verdict,
     pub detail: String,
+    /// Whose SSH key it is, if its server says so: `me`, or `me/code` if it only opens that one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
+}
+
+impl Tested {
+    pub fn new(verdict: Verdict, detail: impl Into<String>) -> Self {
+        Tested { time: now(), verdict, detail: detail.into(), account: String::new() }
+    }
+
+    /// There's nobody to ask.
+    pub fn unknown() -> Self {
+        Tested::new(Verdict::Unsure, "There's no way to check it yet")
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -401,7 +420,7 @@ impl Entry {
 
     /// The private key that Git and SSH can use, and its password if it has one.
     pub fn ssh_key(&self) -> Option<(&Field, Option<&str>)> {
-        let is_key = |f: &&Field| f.is_ssh_key() || self.ssh && f.kind != FieldKind::Text && f.text().contains("PRIVATE KEY-----");
+        let is_key = |f: &&Field| f.is_ssh_key() || self.ssh && f.is_private_key();
         let field = self.fields.iter().find(is_key)?;
         let password = self.fields.iter().find(|f| f.name.to_uppercase().contains("PASS") && f.kind == FieldKind::Secret);
         Some((field, password.map(|f| f.value.as_str())))
@@ -813,7 +832,7 @@ mod tests {
         changed.set("KEY", "new", FieldKind::Secret, 0);
         one.put(changed).unwrap();
         // The other one hasn't heard about the new key yet, and checks the old one a little later.
-        let tested = |time| Some(Tested { time, verdict: Verdict::Works, detail: String::new() });
+        let tested = |time| Some(Tested { time, ..Tested::new(Verdict::Works, "") });
         two.entries[0].tested = tested(now() + 5000);
         let mut merged = one.clone();
         merged.merge(two.clone());

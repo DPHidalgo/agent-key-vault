@@ -4,6 +4,8 @@
 //! What's going to happen is read from the `ssh` program that asks, because the server's question only says who wants in.
 //! Nothing in the signature itself says it, so someone who writes a program for that could still use one for another thing.
 
+mod login;
+
 use std::{
     io::{Read, Write},
     path::Path,
@@ -23,7 +25,11 @@ use crate::{
     vault::{rewrite, write_private},
 };
 
+pub(crate) use login::Login;
+
 const LARGEST_MESSAGE: usize = 256 * 1024;
+/// The `ssh` that came with the system. Any other could say one thing and do another.
+const PROGRAMS: &[&str] = if cfg!(windows) { &[r"C:\Windows\System32\OpenSSH\ssh.exe"] } else { &["/usr/bin/ssh", "/bin/ssh"] };
 
 // What messages are called in the protocol.
 const FAILURE: u8 = 5;
@@ -60,10 +66,8 @@ impl Tool {
         })
     }
 
-    /// Whether it's the `ssh` that came with the system. Any other could say one thing and do another.
     fn is_ssh(&self) -> bool {
-        let known: &[&str] = if cfg!(windows) { &[r"c:\windows\system32\openssh\ssh.exe"] } else { &["/usr/bin/ssh", "/bin/ssh"] };
-        known.iter().any(|path| self.file.eq_ignore_ascii_case(path))
+        PROGRAMS.iter().any(|path| self.file.eq_ignore_ascii_case(path))
     }
 }
 
@@ -482,9 +486,13 @@ pub fn set_config(user: &Path, endpoint: &Path, hosts: &[String]) -> Result<()> 
     written.map_err(|e| Error(format!("Couldn't change {}: {e}", file.display())))
 }
 
+/// A path the way SSH reads it: inside quotes a backslash has to be written twice, and `%` stands for other things.
+fn quoted(path: &Path) -> String {
+    format!("\"{}\"", path.to_string_lossy().replace('\\', r"\\").replace('%', "%%"))
+}
+
 fn with_block(old: &str, endpoint: &Path, hosts: &[String]) -> String {
-    // Inside quotes a backslash has to be written twice, and `%` stands for other things.
-    let agent = format!("  IdentityAgent \"{}\"", endpoint.to_string_lossy().replace('\\', r"\\").replace('%', "%%"));
+    let agent = format!("  IdentityAgent {}", quoted(endpoint));
     let mut rest = old.to_string();
     while let Some(start) = rest.find(START) {
         let after = &rest[start + START.len()..];
@@ -685,6 +693,52 @@ mod tests {
         }
     }
 
+    /// A real SSH server that lets this person in with some keys, for as long as it's kept.
+    #[cfg(unix)]
+    pub(super) struct Server {
+        process: std::process::Child,
+        pub port: u16,
+        pub user: String,
+    }
+
+    #[cfg(unix)]
+    impl Server {
+        /// `allowed` are the public keys. Returns nothing if there's no server in this computer.
+        pub fn start(folder: &Path, allowed: &str) -> Option<Self> {
+            use std::process::{Command, Stdio};
+            let program = Path::new("/usr/sbin/sshd");
+            if !program.exists() {
+                return None;
+            }
+            let path = |name: &str| folder.join(name).to_string_lossy().into_owned();
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            assert!(Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f", &path("host")]).status().unwrap().success());
+            std::fs::write(path("allowed"), allowed).unwrap();
+            let settings = format!(
+                "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\nStrictModes no\nUsePAM no\nPidFile none\n",
+                path("host"),
+                path("allowed")
+            );
+            std::fs::write(path("sshd"), settings).unwrap();
+            let process = Command::new(program).args(["-D", "-e", "-f", &path("sshd")]).stderr(Stdio::null()).spawn().unwrap();
+            for _ in 0..100 {
+                if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let user = String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout).unwrap().trim().into();
+            Some(Server { process, port, user })
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.process.kill().and_then(|_| self.process.wait());
+        }
+    }
+
     /// The real `ssh`, `ssh-keygen` and `git`, with a server of our own.
     #[cfg(unix)]
     #[test]
@@ -729,37 +783,18 @@ mod tests {
         let (is_valid, text) = run("sh", &["-c", &format!("ssh-keygen -Y check-novalidate -n git -s '{}' < '{}'", path("commit.sig"), path("commit"))]);
         assert!(is_valid, "{text}");
 
-        if !Path::new("/usr/sbin/sshd").exists() {
-            return eprintln!("There's no SSH server here.");
-        }
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
-        assert!(run("ssh-keygen", &["-q", "-t", "ed25519", "-N", "", "-f", &path("host")]).0);
-        std::fs::write(path("allowed"), &public).unwrap();
-        let settings = format!(
-            "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\nStrictModes no\nUsePAM no\nPidFile none\n",
-            path("host"),
-            path("allowed")
-        );
-        std::fs::write(path("sshd"), settings).unwrap();
-        let mut server = Command::new("/usr/sbin/sshd").args(["-D", "-e", "-f", &path("sshd")]).stderr(Stdio::null()).spawn().unwrap();
-        for _ in 0..100 {
-            if std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_ok() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        let Some(server) = Server::start(folder.path(), &public) else { return eprintln!("There's no SSH server here.") };
+        let port = server.port;
         // Without the person's settings or keys.
         std::fs::write(path("client"), format!("IdentityFile none\nStrictHostKeyChecking no\nUserKnownHostsFile {}\nBatchMode yes\n", path("known"))).unwrap();
         let ssh = format!("core.sshCommand=/usr/bin/ssh -F '{}'", path("client"));
-        let user = String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout).unwrap();
-        let from = format!("ssh://{}@127.0.0.1:{port}{}", user.trim(), path("code.git"));
+        let from = format!("ssh://{}@127.0.0.1:{port}{}", server.user, path("code.git"));
         assert!(run("git", &["init", "-q", "--bare", &path("code.git")]).0);
         let results = [
             run("git", &["-c", &ssh, "clone", "-q", &from, &path("copy")]),
             run("git", &["-C", &path("copy"), "-c", "user.name=a", "-c", "user.email=a@b.c", "commit", "-q", "--allow-empty", "-m", "One"]),
             run("git", &["-C", &path("copy"), "-c", &ssh, "push", "-q", "origin", "HEAD:main"]),
         ];
-        let _ = server.kill().and_then(|_| server.wait());
         for (is_fine, text) in results {
             assert!(is_fine, "{text}");
         }

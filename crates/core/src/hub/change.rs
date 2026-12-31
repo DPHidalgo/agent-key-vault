@@ -52,21 +52,6 @@ pub(super) fn page_of(entry: &Entry) -> String {
     page.or_else(|| entry.docs.first().cloned()).unwrap_or_default()
 }
 
-/// Asks the service about these values, without changing anything.
-fn check(entry: &Entry) -> Tested {
-    let (verdict, detail) = match test_of(entry) {
-        None => (Verdict::Unsure, "There's no way to check it yet".into()),
-        Some(request) => match http::prepare(&request.http(), entry, true).and_then(|ready| http::send(&ready)) {
-            Ok(answer) => {
-                let service = services::of_entry(entry).filter(|_| entry.test.is_none());
-                service.map_or_else(|| services::judge(answer.status), |s| s.judge(&answer))
-            }
-            Err(error) => (Verdict::Unsure, error.0),
-        },
-    };
-    Tested { time: now(), verdict, detail }
-}
-
 fn seal(key: &Key, entry: &str, fields: &[Field]) -> String {
     let plain = Zeroizing::new(serde_json::to_vec(fields).expect("plain data"));
     BASE64.encode(key.seal(&plain, &format!("old:{entry}")))
@@ -110,6 +95,7 @@ impl Hub {
         }
         new.clean()?;
         let url = page_of(&entry);
+        let check = |entry: &Entry| check(entry, &self.user).unwrap_or_else(Tested::unknown);
         let tested = check(&new);
         if tested.verdict == Verdict::Fails && !anyway {
             return Ok(Changed { tested, saved: false, revoke: false, url });
@@ -187,7 +173,7 @@ impl Hub {
         for (vault, entry) in due {
             let versions = self.lock_state().old_versions(&entry.id);
             for (sealed, fields) in versions {
-                if check(&Entry { fields, ..entry.clone() }).verdict == Verdict::Fails {
+                if check(&Entry { fields, ..entry.clone() }, &self.user).is_some_and(|tested| tested.verdict == Verdict::Fails) {
                     self.forget_old(&vault, &entry, &sealed);
                 }
             }
