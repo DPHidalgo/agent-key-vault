@@ -10,11 +10,12 @@ mod servers;
 
 use std::{
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::{
@@ -28,6 +29,7 @@ use crate::{
 
 pub use config::{changed, set_config};
 pub(crate) use login::Login;
+pub(crate) use servers::is_known as knows;
 
 const LARGEST_MESSAGE: usize = 256 * 1024;
 /// The `ssh` that came with the system. Any other could say one thing and do another.
@@ -100,6 +102,24 @@ pub struct Route {
     pub port: String,
     /// The connection does what was asked and closes. Nothing else can use it.
     pub is_plain: bool,
+    /// The keys the settings name, unless they say nothing about them.
+    pub files: Vec<String>,
+    /// It doesn't try any other.
+    pub is_only: bool,
+}
+
+/// Which key `ssh` needs.
+#[derive(Clone, Debug, Default)]
+pub struct Search {
+    pub host: String,
+    /// What it wants with some code, and which.
+    pub code: Option<(Capability, String)>,
+    /// What it will ask the app to sign, if that's all it does.
+    pub purpose: Option<Purpose>,
+    /// The public keys someone chose in the settings or in the command.
+    pub named: Vec<Vec<u8>>,
+    /// And it won't try any other.
+    pub is_only: bool,
 }
 
 /// What `ssh` was told: `ssh -p 22 git@github.com "git-upload-pack 'me/code.git'"`.
@@ -115,6 +135,22 @@ pub struct Order {
     is_plain: bool,
     /// It would go in even if the server isn't the one it was, so its key has to prove it.
     needs_proof: bool,
+    /// The keys it names, and whether it's only for those.
+    files: Vec<String>,
+    is_only: bool,
+}
+
+impl Order {
+    fn and_run(&self) -> String {
+        if self.command.is_empty() { String::new() } else { format!("\n\nand run: {}", self.command) }
+    }
+}
+
+impl Route {
+    /// The port matters when it isn't the usual one.
+    fn address(&self) -> String {
+        if ["", "22"].contains(&self.port.as_str()) { self.host.clone() } else { format!("{}:{}", self.host, self.port) }
+    }
 }
 
 /// Options that need something else, right after or in the next argument.
@@ -211,6 +247,7 @@ fn read_order(arguments: &[String]) -> Option<Order> {
                 order.options.extend([format!("-{letter}"), value]);
                 order.is_plain &= letter == "p";
             }
+            "i" => order.files.push(value),
             "o" if setting == "user" => {
                 let user = rest.strip_prefix('"').and_then(|r| r.strip_suffix('"')).unwrap_or(rest);
                 order.is_known &= !user.contains(|c: char| ['"', '\'', '\\'].contains(&c) || c.is_whitespace());
@@ -222,6 +259,8 @@ fn read_order(arguments: &[String]) -> Option<Order> {
             "o" => {
                 order.is_known &= STAYS.contains(&setting.as_str());
                 match setting.as_str() {
+                    "identityfile" => order.files.push(rest.trim_matches('"').into()),
+                    "identitiesonly" => order.is_only |= rest == "yes",
                     "stricthostkeychecking" => order.needs_proof |= !["yes", "ask", "accept-new"].contains(&rest),
                     "userknownhostsfile" | "globalknownhostsfile" => order.needs_proof = true,
                     setting => order.is_plain &= HARMLESS.contains(&setting),
@@ -262,21 +301,27 @@ pub fn purpose(data: &[u8], tool: &Tool, bound: Option<&Bound>, find: &dyn Fn(&O
     let (session, user) = read_login(data).ok_or_else(|| Error("That isn't something the app signs.".into()))?;
     let order = if tool.is_ssh() { read_order(&tool.arguments) } else { None };
     let route = order.as_ref().and_then(find);
-    let then = order.as_ref().filter(|o| !o.command.is_empty()).map(|o| format!("\n\nand run: {}", o.command)).unwrap_or_default();
+    let then = order.as_ref().map(Order::and_run).unwrap_or_default();
     let (Some(order), Some(route)) = (order, route) else {
         let action = format!("Log in as {user} with SSH.\nThe app can't tell where.{then}");
         return Ok(Purpose { capability: Capability::Login, host: String::new(), action, path: String::new(), is_fake: false });
     };
-    // Old versions of `ssh` don't say it.
-    let is_real = bound.filter(|bound| bound.session == session).and_then(|bound| servers::is_real(&route.host, &bound.key));
+    Ok(aim(&user, &order, &route, bound.filter(|bound| bound.session == session)))
+}
+
+/// What logging in is for.
+fn aim(user: &str, order: &Order, route: &Route, bound: Option<&Bound>) -> Purpose {
+    // Old versions of `ssh` don't say which server it is.
+    let is_real = bound.and_then(|bound| servers::is_real(&route.host, &bound.key));
     let is_fake = is_real == Some(false);
     let is_plain = order.is_plain && route.is_plain && (is_real == Some(true) || !order.needs_proof);
-    let host = if ["", "22"].contains(&route.port.as_str()) { route.host.clone() } else { format!("{}:{}", route.host, route.port) };
+    let host = route.address();
     if let Some((capability, path)) = git_command(&order.command).filter(|_| is_plain) {
         let (what, service) = if capability == Capability::Pull { ("Get code from", "git-upload-pack") } else { ("Push code to", "git-receive-pack") };
-        return Ok(Purpose { capability, action: format!("{what} {path}\nat {host}"), path: format!("/{path}/{service}"), host, is_fake });
+        return Purpose { capability, action: format!("{what} {path}\nat {host}"), path: format!("/{path}/{service}"), host, is_fake };
     }
-    Ok(Purpose { capability: Capability::Login, action: format!("Log in to {user}@{host} with SSH{then}"), host, path: String::new(), is_fake })
+    let then = order.and_run();
+    Purpose { capability: Capability::Login, action: format!("Log in to {user}@{host} with SSH{then}"), host, path: String::new(), is_fake }
 }
 
 /// In which session, and as whom, if the data is to log in.
@@ -309,10 +354,13 @@ fn read_route(settings: &str) -> Route {
     // Another session could go through this one, or the server could use it to sign more things.
     let is_plain = ["controlmaster", "forwardagent", "permitlocalcommand", "localforward", "remoteforward", "dynamicforward"].into_iter().all(is_off);
     let (host, port) = (get("hostname").unwrap_or_default().to_lowercase(), get("port").unwrap_or_default());
-    match servers::main_name(&host, port) {
-        Some(name) => Route { host: name.into(), port: "22".into(), is_plain },
-        None => Route { host, port: port.into(), is_plain },
+    let (host, port) = servers::main_name(&host, port).map_or((host, port), |name| (name.into(), "22"));
+    let mut files: Vec<String> = settings.lines().filter_map(|line| line.strip_prefix("identityfile ")).map(String::from).collect();
+    // When nobody has chosen one, it names all the usual ones.
+    if files.len() > 3 && files.iter().all(|file| file.starts_with("~/.ssh/id_")) {
+        files.clear();
     }
+    Route { host, port: port.into(), is_plain, files, is_only: !is_off("identitiesonly") }
 }
 
 /// Starts answering `ssh` in the background.
@@ -377,7 +425,7 @@ fn talk(mut stream: Stream, hub: &Arc<Hub>, own: &Path) -> Option<()> {
     loop {
         let message = read_message(&mut stream)?;
         let reply = match message[0] {
-            LIST => Some(list(&stream, hub, other.ask(&message))),
+            LIST => Some(list(&stream, hub, bound.as_ref(), other.ask(&message))),
             SIGN => match read_request(&message[1..]).filter(|(key, ..)| hub.has_ssh_key(key)) {
                 // Someone in another computer, through a session that's open.
                 Some(_) if is_forwarded => None,
@@ -407,11 +455,27 @@ fn read_request(message: &[u8]) -> Option<(&[u8], &[u8], u32)> {
     Some((reader.text()?, reader.text()?, reader.number()?))
 }
 
-fn list(stream: &Stream, hub: &Arc<Hub>, others: Option<Vec<u8>>) -> Vec<u8> {
+/// The public key in a file, or in the one next to it with the public half. `folder` is where the command runs.
+fn key_in(file: &str, folder: &Path, user: &Path) -> Option<Vec<u8>> {
+    const LARGEST: u64 = 64 * 1024;
+    let file = file.strip_prefix("~/").or(file.strip_prefix("%d/")).map_or_else(|| folder.join(file), |rest| user.join(rest));
+    let public = PathBuf::from(format!("{}.pub", file.display()));
+    [public, file].iter().filter(|file| std::fs::metadata(file).is_ok_and(|about| about.is_file() && about.len() < LARGEST)).find_map(|file| {
+        let text = std::fs::read_to_string(file).ok()?;
+        BASE64.decode(text.split_whitespace().nth(1)?).ok()
+    })
+}
+
+fn list(stream: &Stream, hub: &Arc<Hub>, bound: Option<&Bound>, others: Option<Vec<u8>>) -> Vec<u8> {
     let tool = Tool::of(stream).unwrap_or_default();
     let order = if tool.is_ssh() { read_order(&tool.arguments) } else { None };
-    let host = order.and_then(|order| find_route(&tool.file, &order, hub.user())).map(|route| route.host);
-    let ours = hub.ssh_keys(&Peer::of(stream), host.as_deref(), &|| ipc::is_connected(stream));
+    let route = order.as_ref().and_then(|order| find_route(&tool.file, order, hub.user()));
+    let search = order.zip(route).map(|(order, route)| {
+        let purpose = Some(aim("", &order, &route, bound)).filter(|purpose| !purpose.path.is_empty());
+        let named = order.files.iter().chain(&route.files).filter_map(|file| key_in(file, Path::new(&tool.directory), hub.user())).collect();
+        Search { host: route.address(), code: git_command(&order.command), purpose, named, is_only: order.is_only || route.is_only }
+    });
+    let ours = hub.ssh_keys(&Peer::of(stream), search.as_ref(), &tool.directory, &|| ipc::is_connected(stream));
     let mut others = others.as_deref().and_then(|m| m.strip_prefix(&[LISTED])).unwrap_or_default();
     let count = Reader(others).number().unwrap_or(0);
     others = others.get(4..).unwrap_or_default();
@@ -441,8 +505,6 @@ fn sign(stream: &Stream, hub: &Arc<Hub>, first: Option<&Tool>, bound: Option<&Bo
 
 #[cfg(test)]
 mod tests {
-    use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
-
     use super::*;
 
     fn login(user: &str) -> Vec<u8> {
@@ -458,7 +520,7 @@ mod tests {
     #[test]
     fn knows_what_a_signature_is_for() {
         use Capability::*;
-        let route = |plain| Route { host: "github.com".into(), port: "22".into(), is_plain: plain };
+        let route = |plain| Route { host: "github.com".into(), port: "22".into(), is_plain: plain, ..Default::default() };
         let ssh = if cfg!(windows) { r"C:\Windows\System32\OpenSSH\ssh.exe" } else { "/usr/bin/ssh" };
         let is = |file: &str, arguments: &[&str], plain| {
             let tool = Tool { file: file.into(), arguments: arguments.iter().map(|a| a.to_string()).collect(), ..Default::default() };
@@ -553,10 +615,40 @@ mod tests {
     }
 
     #[test]
+    fn finds_the_keys_a_command_names() {
+        let folder = tempfile::tempdir().unwrap();
+        let (user, here) = (folder.path().join("user"), folder.path().join("here"));
+        std::fs::create_dir_all(user.join(".ssh")).unwrap();
+        std::fs::create_dir_all(&here).unwrap();
+        std::fs::write(user.join(".ssh/me.pub"), "ssh-ed25519 bWU= me@example.com\n").unwrap();
+        std::fs::write(here.join("private"), "-----BEGIN OPENSSH PRIVATE KEY-----\nbm8=\n-----END OPENSSH PRIVATE KEY-----\n").unwrap();
+        for (file, expected) in [
+            ("~/.ssh/me", Some("me")),
+            ("~/.ssh/me.pub", Some("me")),
+            ("%d/.ssh/me", Some("me")),
+            ("../user/.ssh/me", Some("me")),
+            ("private", None),
+            ("missing", None),
+            ("/dev/zero", None),
+            ("", None),
+        ] {
+            assert_eq!(key_in(file, &here, &user).as_deref(), expected.map(str::as_bytes), "{file}");
+        }
+        let order = read_order(&["-i", "a", "-oIdentityFile=\"b c\"", "-o", "IdentitiesOnly yes", "git@github.com"].map(String::from)).unwrap();
+        assert_eq!((order.files, order.is_only), (vec!["a".to_string(), "b c".to_string()], true));
+    }
+
+    #[test]
     fn reads_what_ssh_says() {
         let text = "host work\nhostname GitHub.com\nport 22\ncontrolmaster false\nforwardagent no\npermitlocalcommand no\n";
-        assert_eq!(read_route(text), Route { host: "github.com".into(), port: "22".into(), is_plain: true });
+        assert_eq!(read_route(text), Route { host: "github.com".into(), port: "22".into(), is_plain: true, ..Default::default() });
         assert!(!read_route(&text.replace("controlmaster false", "controlmaster auto")).is_plain);
+        // Naming the usual keys is what it does when nobody has chosen one.
+        let keys = |files: &[&str]| files.iter().map(|file| format!("identityfile {file}\n")).collect::<String>();
+        let usual = keys(&["~/.ssh/id_rsa", "~/.ssh/id_ecdsa", "~/.ssh/id_ecdsa_sk", "~/.ssh/id_ed25519"]);
+        assert!(read_route(&format!("{text}{usual}identitiesonly no\n")).files.is_empty());
+        let chosen = read_route(&format!("{text}{}identitiesonly yes\n", keys(&["~/.ssh/a b"])));
+        assert_eq!((chosen.files, chosen.is_only), (vec!["~/.ssh/a b".to_string()], true));
         // The same place, through the door that every network leaves open.
         let other = read_route(&text.replace("GitHub.com\nport 22", "ssh.github.com\nport 443"));
         assert_eq!((other.host.as_str(), other.port.as_str()), ("github.com", "22"));
@@ -628,7 +720,7 @@ mod tests {
         entry.hosts = vec!["127.0.0.1".into()];
         entry.access = Capability::ALL.map(|c| (c, Decision::Always)).into();
         let public = sign::public_line(&entry.fields[0].value, None, "Code").unwrap();
-        hub.save_entry(&vault, entry).unwrap();
+        hub.save_entry(&vault, entry.clone()).unwrap();
         serve(Path::new(&path("s")), hub.clone()).unwrap();
         // Nobody gets an answer until the person turns it on.
         assert!(!hub.serves_ssh());
@@ -655,9 +747,19 @@ mod tests {
 
         let Some(server) = Server::start(folder.path(), &public) else { return eprintln!("There's no SSH server here.") };
         let port = server.port;
+        // Two keys for the same server, and which one is for this code.
+        let another = Entry {
+            fields: vec![Field::new("SSH_KEY", &sign::new_ssh_key("me"), FieldKind::Secret)],
+            hosts: entry.hosts.clone(),
+            access: entry.access.clone(),
+            ..Entry::new("Another")
+        };
+        hub.save_entry(&vault, another).unwrap();
+        entry.repos = vec![format!("ssh://127.0.0.1:{port}{}", path("code.git"))];
+        hub.save_entry(&vault, entry).unwrap();
         // Without the person's settings or keys.
-        std::fs::write(path("client"), format!("IdentityFile none\nStrictHostKeyChecking no\nUserKnownHostsFile {}\nBatchMode yes\n", path("known"))).unwrap();
-        let ssh = format!("core.sshCommand=/usr/bin/ssh -F '{}'", path("client"));
+        let options = format!("-v -oIdentityFile=none -oStrictHostKeyChecking=no -oUserKnownHostsFile='{}' -oBatchMode=yes", path("known"));
+        let ssh = format!("core.sshCommand=/usr/bin/ssh {options}");
         let from = format!("ssh://{}@127.0.0.1:{port}{}", server.user, path("code.git"));
         assert!(run("git", &["init", "-q", "--bare", &path("code.git")]).0);
         let results = [
@@ -665,9 +767,11 @@ mod tests {
             run("git", &["-C", &path("copy"), "-c", "user.name=a", "-c", "user.email=a@b.c", "commit", "-q", "--allow-empty", "-m", "One"]),
             run("git", &["-C", &path("copy"), "-c", &ssh, "push", "-q", "origin", "HEAD:main"]),
         ];
-        for (is_fine, text) in results {
+        for (is_fine, text) in &results {
             assert!(is_fine, "{text}");
         }
+        let text = &results[0].1;
+        assert!(text.contains("Offering public key: Code ") && !text.contains("Another"), "{text}");
         let (records, _) = hub.activity("Code", 10).unwrap();
         assert!(records.iter().any(|r| r.action.contains("git-receive-pack")) && records.iter().any(|r| r.action.starts_with("Sign a Git")), "{records:?}");
     }

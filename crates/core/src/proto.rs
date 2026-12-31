@@ -166,6 +166,9 @@ pub struct Changes {
     /// Added to the list.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<String>,
+    /// The code its SSH key is for, also added.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -188,6 +191,7 @@ impl Changes {
             instructions: self.instructions.or(other.instructions),
             docs: self.docs.or(other.docs),
             hosts: [self.hosts, other.hosts].concat(),
+            repos: [self.repos, other.repos].concat(),
             expires: self.expires.or(other.expires),
             delete_expired: self.delete_expired.or(other.delete_expired),
             scopes: self.scopes.or(other.scopes),
@@ -344,6 +348,9 @@ pub struct Summary {
     /// The public half of its SSH key.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ssh: String,
+    /// The code that key is for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exceptions: Vec<Exception>,
     #[serde(default)]

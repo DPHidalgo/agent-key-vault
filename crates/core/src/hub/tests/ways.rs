@@ -11,7 +11,7 @@ use crate::{
     proto::{Proxy, Reference, Upload},
     proxy::Running,
     sign,
-    ssh::Purpose,
+    ssh::{Purpose, Search},
 };
 
 const EVERYTHING: [(Capability, Decision); 3] =
@@ -598,9 +598,10 @@ fn signs_for_git_with_permission() {
     app.add("Other", |e| e.fields = vec![Field::new("SSH_KEY", &sign::new_ssh_key("me"), FieldKind::Secret)]);
     let codex = signed("Codex");
     let connected = || true;
-    let keys = app.hub.ssh_keys(&codex, Some("github.com"), &connected);
+    let to = |host: &str| Search { host: host.into(), ..Default::default() };
+    let keys = app.hub.ssh_keys(&codex, Some(&to("github.com")), "/code", &connected);
     assert_eq!(keys.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(), ["GitHub"]);
-    assert_eq!(app.hub.ssh_keys(&codex, Some("example.com"), &connected).len(), 2, "maybe it's for one of them");
+    assert_eq!(app.hub.ssh_keys(&codex, Some(&to("example.com")), "/code", &connected).len(), 2, "maybe it's for one of them");
     let public = keys[0].0.clone();
     let purpose =
         |capability, host: &str| Purpose { capability, host: host.into(), action: format!("{capability:?}"), path: "/me/code.git/x".into(), is_fake: false };
@@ -652,4 +653,65 @@ fn signs_for_git_with_permission() {
     fs::write(&file, config().replace("Host work\n  HostName github.com\n", "")).unwrap();
     app.hub.set_settings(Settings { ssh: false, ..app.hub.settings() }).unwrap();
     assert_eq!(config(), "");
+}
+
+#[test]
+fn asks_once_which_key_is_for_some_code() {
+    let app = app();
+    let key = sign::new_ssh_key("me");
+    for (name, key) in [("Me", key.clone()), ("Work", sign::new_ssh_key("me"))] {
+        app.add(name, |e| {
+            e.hosts = vec!["code.example.com".into()];
+            e.fields = vec![Field::new("SSH_KEY", &key, FieldKind::Secret)];
+            e.access = [(Capability::Pull, Decision::Ask)].into();
+        });
+    }
+    let purpose = |owner: &str| Purpose {
+        capability: Capability::Pull,
+        host: "code.example.com".into(),
+        action: format!("Get code from {owner}/app.git\nat code.example.com"),
+        path: format!("/{owner}/app.git/git-upload-pack"),
+        is_fake: false,
+    };
+    let search = |owner: &str| Search {
+        host: "code.example.com".into(),
+        code: Some((Capability::Pull, format!("{owner}/app.git"))),
+        purpose: Some(purpose(owner)),
+        ..Default::default()
+    };
+    let list = |search: Search| {
+        let hub = app.hub.clone();
+        thread::spawn(move || hub.ssh_keys(&signed("Codex"), Some(&search), "/code", &|| true))
+    };
+    let names = |keys: Vec<(Vec<u8>, String)>| keys.into_iter().map(|(_, name)| name).collect::<Vec<_>>();
+
+    let first = list(search("acme"));
+    let request = app.asked();
+    let RequestKind::Key { code, owner, action, keys, .. } = &request.kind else { panic!("{request:?}") };
+    assert_eq!((code.as_str(), owner.as_str()), ("code.example.com/acme/app", "code.example.com/acme"));
+    assert!(action.starts_with("Get code from acme/app.git") && keys.iter().map(|key| key.name.as_str()).eq(["Me", "Work"]));
+    assert!(app.hub.answer(&request.id, answer(true, Lasts::Once, false)).is_err(), "it has to be one of them");
+    app.hub.choose_key(&request.id, &app.entry("Work").id, true).unwrap();
+    let found = first.join().unwrap();
+    assert_eq!(names(found.clone()), ["Work"]);
+    // That was a yes to getting this code now, but not to doing it again.
+    let sign = |line: bool| app.hub.sign_for_ssh(&found[0].0, b"data", 0, &purpose("acme"), "/code", &signed("Codex"), &move || line);
+    assert!(sign(true).is_ok() && sign(false).is_err());
+    assert!(matches!(app.asked().kind, RequestKind::Access { .. }));
+    assert_eq!(names(list(Search { purpose: None, ..search("acme") }).join().unwrap()), ["Work"]);
+    assert_eq!(app.entry("Work").repos, ["code.example.com/acme"]);
+
+    // Another owner is another question. Only one key is for each place.
+    let second = list(search("me"));
+    app.hub.choose_key(&app.asked().id, &app.entry("Me").id, false).unwrap();
+    assert_eq!((names(second.join().unwrap()), app.entry("Me").repos), (vec!["Me".to_string()], vec!["code.example.com/me/app".to_string()]));
+    let refused = list(search("someone"));
+    app.hub.answer(&app.asked().id, answer(false, Lasts::Once, false)).unwrap();
+    assert!(refused.join().unwrap().is_empty() && list(search("someone")).join().unwrap().is_empty());
+
+    // Who already chose one isn't asked, and neither is anyone when there's no code.
+    let me = sign::public_of(&key, None).unwrap();
+    assert_eq!(names(list(Search { named: vec![vec![1], me], ..search("other") }).join().unwrap()), ["Me"]);
+    assert_eq!(list(Search { is_only: true, ..search("other") }).join().unwrap().len(), 2);
+    assert_eq!(list(Search { code: None, ..search("other") }).join().unwrap().len(), 2);
 }

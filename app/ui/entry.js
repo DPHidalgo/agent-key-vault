@@ -78,7 +78,8 @@ export function entryPage(view, vault, entry, go) {
       rules(entry)),
 
     h('section', {}, h('h2', {}, 'Where it can go'),
-      entry.hosts.length ? h('p', { class: 'hosts' }, entry.hosts.map((host) => h('code', {}, host))) : h('p', { class: 'hint' }, 'Nowhere yet. The first time an agent needs a new place, you’ll be asked.')),
+      entry.hosts.length ? h('p', { class: 'hosts' }, entry.hosts.map((host) => h('code', {}, host))) : h('p', { class: 'hint' }, 'Nowhere yet. The first time an agent needs a new place, you’ll be asked.'),
+      entry.repos?.length > 0 && [h('p', { class: 'hint' }, 'Its SSH key is the one for'), h('p', { class: 'hosts' }, entry.repos.map((repo) => h('code', {}, repo)))]),
 
     h('section', { class: 'folds' }, usage(vault, entry), entry.previous.length > 0 && versions(vault, entry, whole)),
   ];

@@ -4,7 +4,7 @@
 import { CAPABILITIES } from './access.js';
 import { agentName, button, call, doubt, filler, h, icon, iconButton, nameOf, numberButtons, passwordInput, place, plural, say, toggle, whyNumber } from './dom.js';
 import { emblem, glyph } from './glyphs.js';
-import { fillIn, hostOf, whyOnce } from './requests.js';
+import { codeName, fillIn, hostOf, keyButtons, whyOnce } from './requests.js';
 
 const SETTLES_AFTER = 800;
 const SAYS_SO_FOR = 1300;
@@ -214,6 +214,17 @@ const cards = {
     ];
   },
 
+  key: (row) => [
+    head(badge({}, codeName(row.request.code)), `Which key is for ${codeName(row.request.code)}?`, [agentName(row.request), ' wants to use it']),
+    doubt(row.request),
+    h('div', { class: 'what' }, h('pre', {}, row.request.action), row.request.directory && h('p', { class: 'path' }, `in ${row.request.directory}`)),
+    keyButtons(row.request, (entry, everything) => answer(async () => {
+      await call('choose_key', { request: row.request.id, entry, everything });
+      ended(row, 'Remembered');
+    })),
+    h('menu', {}, button('Refuse', () => refuse([row]))),
+  ],
+
   number: (row) => [
     head(badge({}, row.request.agent), `Is it really ${nameOf(row.request.agent)}?`, 'Choose the number it shows you'),
     numberButtons(row.request.numbers, (number) => choose(row, number)),
@@ -298,6 +309,7 @@ function listCard() {
         access: () => ({ name: request.entryName, image: request.icon, ...describe(request) }),
         credentials: () => ({ name: request.request.entry.split('/').pop(), line: 'Needs you to fill it in', drawing: 'edit', step: 'Fill in' }),
         number: () => ({ name: request.agent, line: 'Choose the number it shows you', drawing: 'show', step: 'Confirm' }),
+        key: () => ({ name: codeName(request.code), line: 'Which key is for it?', drawing: 'key', step: 'Choose' }),
         brake: () => ({ name: request.agent, image: { color: '#ad3527' }, line: `Is stopped. ${request.reason}`, drawing: 'stop', step: 'See' }),
         unlock: () => ({ name: vault?.name ?? 'Agent Key Vault', image: vault?.icon, line: 'Is locked', drawing: 'open', step: 'Unlock' }),
       }[request.kind]();

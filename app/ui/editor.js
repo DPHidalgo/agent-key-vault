@@ -225,7 +225,7 @@ function scopesEditor(scopes) {
 // The optional parts
 
 /** What an entry has when a part isn't there. */
-const NOTHING = { instructions: '', docs: [], expires: 0, deleteExpired: false, scopes: { columns: [], rows: [] }, exceptions: [], perDay: 0, test: null, renew: null, sign: null, ssh: false };
+const NOTHING = { instructions: '', docs: [], expires: 0, deleteExpired: false, scopes: { columns: [], rows: [] }, exceptions: [], perDay: 0, test: null, renew: null, sign: null, ssh: false, repos: [] };
 
 const PARTS = {
   instructions: {
@@ -316,6 +316,12 @@ const PARTS = {
     label: 'Key for Git and SSH', has: (entry) => entry.ssh, make: () => ({
       node: h('small', {}, 'Git and SSH use the private key of this entry. The ones that start with “BEGIN OPENSSH PRIVATE KEY” don’t need this.'), read: () => ({ ssh: true }),
     }),
+  },
+  repos: {
+    label: 'Code for its SSH key', has: (entry) => entry.repos?.length, make(entry) {
+      const text = h('textarea', { rows: Math.max(1, entry.repos?.length ?? 0), spellcheck: false, autocapitalize: 'off', value: (entry.repos ?? []).join('\n'), placeholder: 'github.com/owner' });
+      return { node: [text, h('small', {}, 'One per line: github.com/owner, or github.com/owner/code. If you have several keys for the same server, Git uses this one for these.')], focus: text, read: () => ({ repos: text.value.split(/\s+/).filter(Boolean) }) };
+    },
   },
 };
 

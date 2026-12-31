@@ -376,6 +376,9 @@ pub struct Entry {
     /// Its private key is for Git and SSH.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ssh: bool,
+    /// The code its SSH key is for: `github.com/owner` or `github.com/owner/code`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<String>,
     /// The app worked out how it renews itself, and nobody has said so.
     #[serde(skip)]
     pub is_completed: bool,
@@ -470,6 +473,9 @@ impl Entry {
         self.hosts = self.hosts.iter().map(|h| crate::http::clean_host(h)).collect::<Result<_>>()?;
         self.hosts.sort();
         self.hosts.dedup();
+        self.repos = self.repos.iter().map(|r| crate::repos::clean(r)).collect::<Result<_>>()?;
+        self.repos.sort_by_key(|r| r.to_lowercase());
+        self.repos.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
         for text in [&mut self.description, &mut self.instructions] {
             *text = text.trim().into();
         }
@@ -647,6 +653,9 @@ impl Contents {
             if is_last {
                 entry.sign = entry.sign.take().or_else(|| from.sign.clone());
                 entry.ssh |= from.ssh;
+                if entry.repos.is_empty() {
+                    entry.repos = from.repos.clone();
+                }
             }
             // Newer than what the other app saved, so every computer takes it.
             entry.changed += u64::from(*entry != before);

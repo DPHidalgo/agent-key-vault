@@ -8,7 +8,7 @@ use crate::{
     peer::Peer,
     proto::{Call, Changes, FieldSummary, HttpRequest, Op, Outcome, Piece, Reference, Reply, Save, Sighting, Summary},
     proxy::Running,
-    scan, when,
+    repos, scan, when,
 };
 
 /// Why an agent isn't getting what it asked for.
@@ -198,7 +198,7 @@ impl Hub {
     }
 
     /// Adds a request unless the same one is already waiting, and returns its ID.
-    fn ask(&self, state: &mut State, who: &Agent, kind: RequestKind, digest: String) -> Result<String, Stop> {
+    pub(super) fn ask(&self, state: &mut State, who: &Agent, kind: RequestKind, digest: String) -> Result<String, Stop> {
         if let Some(same) = state.requests.iter().find(|r| r.state == RequestState::Waiting && r.digest == digest) {
             return Ok(same.id.clone());
         }
@@ -510,7 +510,7 @@ impl Hub {
                 let scopes = entry.scopes.text();
                 let fields: Vec<_> = entry.fields.iter().map(|f| f.name.as_str()).collect();
                 let text = [&contents.name, &entry.name, &entry.description, &entry.instructions].map(|t| t.as_str()).join(" ");
-                let text = [text, entry.hosts.join(" "), fields.join(" "), scopes.join(" ")].join(" ").to_lowercase();
+                let text = [text, entry.hosts.join(" "), entry.repos.join(" "), fields.join(" "), scopes.join(" ")].join(" ").to_lowercase();
                 if !words.iter().all(|w| text.contains(w)) {
                     continue;
                 }
@@ -532,6 +532,7 @@ impl Hub {
                     renews: completed(entry).renew.is_some(),
                     signs: services::sign_of(entry, "").is_some(),
                     ssh: super::ssh::public_line(entry).unwrap_or_default(),
+                    repos: entry.repos.clone(),
                     exceptions: entry.exceptions.clone(),
                     per_day: entry.per_day,
                     access: Capability::ALL.map(|c| (c, state.decide(contents, entry, caller.agent, trust, c))).into(),
@@ -784,6 +785,7 @@ impl Hub {
     /// Describes an entry, or creates one without values. Where its values may go is still up to the person.
     fn edit(&self, caller: &Caller, name: &str, mut changes: Changes) -> Result<Reply, Stop> {
         changes.hosts = changes.hosts.iter().map(|h| http::clean_host(h)).collect::<Result<_>>()?;
+        changes.repos = changes.repos.iter().map(|r| repos::clean(r)).collect::<Result<_>>()?;
         if changes == Changes::default() {
             return stop("There's nothing to change.");
         }
@@ -797,6 +799,7 @@ impl Hub {
         line("Instructions", changes.instructions.clone());
         line("Documentation", changes.docs.as_ref().map(|d| d.join(", ")));
         line("Can be sent to", (!changes.hosts.is_empty()).then(|| changes.hosts.join(", ")));
+        line("Its SSH key is for", (!changes.repos.is_empty()).then(|| changes.repos.join(", ")));
         line("Expires", changes.expires.map(|ms| if ms == 0 { "never".into() } else { when::date(ms) }));
         line("Delete it when it expires", changes.delete_expired.map(|d| if d { "yes" } else { "no" }.into()));
         line("Scopes", changes.scopes.as_ref().map(|s| s.text().join("; ")));
@@ -807,11 +810,12 @@ impl Hub {
         let digest = digest(&(caller.agent, "edit", name, &changes));
         let applied = |entry: &Entry| {
             let mut entry = entry.clone();
-            let Changes { description, instructions, docs, hosts, expires, delete_expired, scopes, test, renew, sign } = changes.clone();
+            let Changes { description, instructions, docs, hosts, repos, expires, delete_expired, scopes, test, renew, sign } = changes.clone();
             entry.description = description.unwrap_or(entry.description);
             entry.instructions = instructions.unwrap_or(entry.instructions);
             entry.docs = docs.unwrap_or(entry.docs);
             entry.hosts.extend(hosts);
+            entry.repos.extend(repos);
             entry.expires = expires.unwrap_or(entry.expires);
             entry.delete_expired = delete_expired.unwrap_or(entry.delete_expired);
             entry.scopes = scopes.unwrap_or(entry.scopes);

@@ -40,7 +40,7 @@ use crate::{
     proof::Program,
     proto::CredentialRequest,
     services,
-    ssh::Login,
+    ssh::{Login, Purpose},
     updates::{self, Update},
     vault::{Vault, find_files, write_private},
 };
@@ -275,6 +275,31 @@ pub enum RequestKind {
         vault: Option<String>,
         entry: Option<String>,
     },
+    /// Several SSH keys could be the one for some code, and only the person knows which.
+    Key {
+        /// `github.com/owner/code`
+        code: String,
+        /// `github.com/owner`
+        owner: String,
+        action: String,
+        directory: Option<String>,
+        keys: Vec<PossibleKey>,
+        #[serde(skip)]
+        purpose: Option<Purpose>,
+    },
+}
+
+/// An SSH key that could be the one.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PossibleKey {
+    pub vault: String,
+    pub vault_name: String,
+    pub entry: String,
+    pub name: String,
+    pub icon: Icon,
+    /// Whose it is, if the server has said it.
+    pub account: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -361,6 +386,10 @@ struct State {
     env_files: HashMap<PathBuf, guard::Seen>,
     /// The servers SSH was told to ask the app about, and when its settings had changed then.
     ssh: Option<(Vec<String>, Option<SystemTime>)>,
+    /// The keys whose owner the app has already asked about since it started, by the ID of their entry.
+    asked_whose: BTreeSet<String>,
+    /// Code that anyone can get, as far as the app has seen since it started.
+    public_code: BTreeSet<String>,
     /// A newer version, and when the app last looked for one.
     update: Option<Update>,
     looked_for_update: u64,
@@ -578,6 +607,8 @@ impl Hub {
             looking: None,
             env_files: HashMap::new(),
             ssh: None,
+            asked_whose: BTreeSet::new(),
+            public_code: BTreeSet::new(),
             update: None,
             looked_for_update: 0,
             has_new_notes: false,
@@ -1391,6 +1422,9 @@ impl Hub {
             if is_number {
                 state.record(&request.agent, "", "", "Showed its number", "Refused");
             }
+            if let RequestKind::Key { code, .. } = &request.kind {
+                state.record(&request.agent, "", "", &format!("Asked which key is for {code}"), "Refused");
+            }
             self.settle(state, id, RequestState::Refused, message);
             return Ok(());
         }
@@ -1401,7 +1435,7 @@ impl Hub {
             return Ok(());
         }
         let RequestKind::Access { vault, entry, capabilities, new_host, is_once, .. } = &request.kind else {
-            bail!("Fill it in instead.");
+            bail!("Choose or fill it in instead.");
         };
         let answer = if *is_once { Answer { lasts: Lasts::Once, whole_vault: false, ..answer } } else { answer };
         state.needs_confirmation()?;
