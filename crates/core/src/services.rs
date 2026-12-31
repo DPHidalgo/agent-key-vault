@@ -240,8 +240,14 @@ impl Service {
 
     /// The field that holds the key, or the one that looks most like it.
     fn key<'a>(&self, fields: &'a [Field]) -> Option<&'a str> {
-        // What checks a webhook's signature isn't a key to the service.
-        let secrets = || fields.iter().filter(|f| f.kind == FieldKind::Secret && !f.name.to_uppercase().contains("WEBHOOK"));
+        // A private key isn't for sending, and its password even less. What checks a webhook's signature isn't a key to the
+        // service either.
+        let has_private = fields.iter().any(Field::is_private_key);
+        let is_other = |f: &Field| {
+            let name = f.name.to_uppercase();
+            f.is_private_key() || has_private && name.contains("PASS") || name.contains("WEBHOOK")
+        };
+        let secrets = || fields.iter().filter(|f| f.kind == FieldKind::Secret && !is_other(f));
         let named = |word: &'static str| secrets().find(move |f| f.name.to_uppercase().contains(word));
         let known = secrets().find(|f| self.starts.iter().any(|s| f.value.starts_with(s)));
         known.or_else(|| named("API_KEY")).or_else(|| named("TOKEN")).or_else(|| named("KEY")).or_else(|| secrets().next()).map(|f| f.name.as_str())
@@ -259,7 +265,8 @@ impl Service {
         let named = |words: &[&str]| fields.iter().find(|f| words.iter().any(|w| f.name.to_uppercase().contains(w))).map(|f| f.name.clone());
         let needs_login = test.url.contains("LOGIN") || test.headers.iter().any(|(_, v)| v.contains("LOGIN"));
         let (login, password) = if needs_login { (named(&["LOGIN", "USER", "APP_ID"])?, named(&["PASSWORD", "APP_SECRET"])?) } else { Default::default() };
-        let key = self.key(fields)?;
+        let needs_key = test.url.contains("{{KEY}}") || test.headers.iter().any(|(_, value)| value.contains("{{KEY}}"));
+        let key = if needs_key { self.key(fields)? } else { Default::default() };
         let named = |text: &str| text.replace("{{KEY}}", &format!("{{{{{key}}}}}")).replace("LOGIN", &login).replace("PASSWORD", &password);
         Some(WebRequest {
             method: test.method.into(),
@@ -536,6 +543,20 @@ mod tests {
         assert!(recognize("0123456789abcdef", "SOMETHING_ELSE").is_none());
         let webhook = [Field::new("PADDLE_WEBHOOK_SECRET", "0123456789abcdef0123", FieldKind::Secret)];
         assert!(named("Paddle").unwrap().test_for(&webhook).is_none());
+    }
+
+    #[test]
+    fn a_private_key_is_never_sent() {
+        let github = named("GitHub").unwrap();
+        let mut fields =
+            vec![Field::new("SSH_KEY", &crate::sign::new_ssh_key("me"), FieldKind::Secret), Field::new("SSH_KEY_PASSPHRASE", "0123456789", FieldKind::Secret)];
+        assert!(github.test_for(&fields).is_none());
+        fields.push(Field::new("API_TOKEN", "0123456789", FieldKind::Secret));
+        assert_eq!(github.test_for(&fields).unwrap().headers["Authorization"], "Bearer {{API_TOKEN}}");
+        // The ones that sign don't need any other.
+        let apple = ["KEY_ID", "ISSUER_ID"].map(|name| Field::new(name, "ABC", FieldKind::Text));
+        let apple = [&apple[..], &[Field::new("PRIVATE_KEY", &crate::sign::key_for_tests(), FieldKind::Secret)]].concat();
+        assert_eq!(named("App Store Connect").unwrap().test_for(&apple).unwrap().headers["Authorization"], "Bearer {{jwt}}");
     }
 
     /// Needs the network: `cargo test -p akv-core fake_key -- --ignored --nocapture`

@@ -40,7 +40,7 @@ export function entryPage(view, vault, entry, go) {
       entry.canTest && button([glyph('pulse'), 'Check'], async () => {
         const [{ detail }] = await call('test_entries', { entries: [[vault.id, entry.id]] });
         say(`${entry.name}: ${detail}`);
-      }, { title: 'Checks that it still works, with a harmless request to its own service' }),
+      }, { title: entry.publicKey ? 'Checks that it still works, by logging in' : 'Checks that it still works, with a harmless request to its own service' }),
       button([glyph('edit'), 'Edit'], () => edit(view, vault, entry)),
       menuButton('More', [
         canChange(entry) && ['key', 'Change the key…', () => changeKey(vault, entry)],

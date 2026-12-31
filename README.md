@@ -71,7 +71,7 @@ You don't have to learn any commands. That's what the agent is for.
 - **Help for agents**: a description to find the right one, instructions, and links to documentation.
 - **What it has access to**: an optional table of scopes, such as *Customers: read* and *Refunds: no access*.
 - **When it expires**: you're told in advance, and it can delete itself.
-- **How to check it**: a harmless request that says if it still works. It's filled in for more than 40 known services, and you can write your own.
+- **How to check it**: a harmless request that says if it still works. It's filled in for more than 40 known services, and you can write your own. An SSH key is checked by logging in, and you hear whose it is.
 - **How to renew it**: for temporary tokens. The app gets a new one with the refresh token when the old one is about to expire.
 - **How to sign with it**: for services that want a token signed with a private key. App Store Connect, in-app purchases, Apple Ads, Google service accounts and GitHub Apps are filled in, and you can write others.
 

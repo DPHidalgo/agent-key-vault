@@ -34,7 +34,7 @@ impl Hub {
                 let outcome = &mut outcomes[outcome];
                 let mut entry = entry_for(contents, item);
                 if outcome.verdict != Verdict::Unsure {
-                    entry.tested = Some(Tested { time: now(), verdict: outcome.verdict, detail: outcome.detail.clone() });
+                    entry.tested = Some(Tested::new(outcome.verdict, outcome.detail.clone()));
                 }
                 let name = format!("{}/{}", contents.name, entry.name);
                 contents.put(entry)?;
