@@ -214,6 +214,31 @@ impl Capability {
         matches!(self, Self::Pull | Self::Push | Self::Login | Self::Sign)
     }
 
+    /// How agents call the ones they can ask for ahead of time. The rest always ask on their own.
+    pub const WORDS: [(&'static str, Self); 9] = [
+        ("read", Self::Fetch),
+        ("write", Self::Send),
+        ("pull", Self::Pull),
+        ("push", Self::Push),
+        ("ssh", Self::Login),
+        ("sign", Self::Sign),
+        ("run", Self::Run),
+        ("code", Self::Code),
+        ("edit", Self::Change),
+    ];
+
+    pub fn from_word(word: &str) -> Result<Self> {
+        let word = word.trim().to_lowercase();
+        Self::WORDS.iter().find(|(known, _)| *known == word).map(|(_, capability)| *capability).ok_or_else(|| {
+            let words = Self::WORDS.map(|(word, _)| word).join(", ");
+            Error(format!("“{word}” can't be in a plan. Use {words}. Deleting, new places and reading values always ask on their own."))
+        })
+    }
+
+    pub fn word(self) -> Option<&'static str> {
+        Self::WORDS.iter().find(|(_, capability)| *capability == self).map(|(word, _)| *word)
+    }
+
     /// Whether it can do harm, so it always asks in an entry that's handled with care.
     pub fn needs_care(self) -> bool {
         !matches!(self, Self::Fetch | Self::Pull | Self::Code | Self::Change)

@@ -158,6 +158,11 @@ fn react(app: &AppHandle, event: Event) {
                 RequestKind::Organize { steps } => {
                     (format!("{} wants to tidy up", request.agent), format!("{} to rename, move or delete. You decide about all of it at once.", steps.len()))
                 }
+                RequestKind::Plan { reason, needs, .. } => {
+                    let entries = if let [need] = &needs[..] { need.entry_name.clone() } else { format!("{} entries", needs.len()) };
+                    let text = if reason.is_empty() { "You decide about all of it at once." } else { reason };
+                    (format!("{} needs {entries} for a task", request.agent), text.into())
+                }
             };
             // A new host and what can't be undone deserve a proper look, and so does someone the app doesn't know.
             // Confirming needs the window.

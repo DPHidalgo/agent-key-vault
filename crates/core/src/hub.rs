@@ -11,6 +11,7 @@ mod found;
 mod guard;
 mod night;
 mod organize;
+mod plan;
 mod rescue;
 mod review;
 mod ssh;
@@ -53,6 +54,7 @@ pub use change::{Changed, Users};
 pub use guard::{Exposed, Linked, Loose};
 pub use night::{NightChoice, NightReport};
 pub use organize::Planned;
+pub use plan::{Needed, Plan};
 pub use rescue::Sheet;
 pub(crate) use ssh::{Offer, Story};
 pub use who::{Connected, Known};
@@ -290,6 +292,17 @@ pub enum RequestKind {
     Organize {
         steps: Vec<Planned>,
     },
+    /// Everything a task needs, before it starts.
+    Plan {
+        reason: String,
+        needs: Vec<Needed>,
+        /// How long it says it takes, and how many times it'll use something.
+        minutes: u64,
+        uses: u32,
+        /// What it asked for and didn't have to.
+        #[serde(skip)]
+        free: Vec<Needed>,
+    },
     /// Several SSH keys could be the one for some code, and only the person knows which.
     Key {
         /// `github.com/owner/code`
@@ -378,6 +391,8 @@ struct Grant {
     /// Only for this exact request, and only one time.
     digest: Option<String>,
     until: u64,
+    /// The one it's part of, which can end before.
+    plan: Option<String>,
 }
 
 /// When the person's SSH settings changed, and the ones of Git.
@@ -390,6 +405,7 @@ struct State {
     vaults: Vec<Vault>,
     requests: Vec<Request>,
     grants: Vec<Grant>,
+    plans: Vec<Plan>,
     sessions: Vec<who::Session>,
     /// Programs that aren't agents and have asked for something, from the last one.
     strangers: Vec<String>,
@@ -565,9 +581,13 @@ impl State {
     }
 
     fn has_grant(&self, agent: &str, vault: &str, entry: &Entry, capability: Capability, digest: &str) -> bool {
+        self.grants_for(agent, vault, entry, capability, digest).any(|g| g.plan.is_none())
+    }
+
+    fn grants_for(&self, agent: &str, vault: &str, entry: &Entry, capability: Capability, digest: &str) -> impl Iterator<Item = &Grant> {
         // Nobody thinks of these when they allow the whole vault for an hour.
         let is_apart = entry.is_careful() && capability.needs_care();
-        self.grants.iter().any(|g| {
+        self.grants.iter().filter(move |g| {
             g.agent == agent
                 && g.vault == vault
                 && g.until > now()
@@ -643,6 +663,7 @@ impl Hub {
             vaults: vec![],
             requests: vec![],
             grants: vec![],
+            plans: vec![],
             sessions: vec![],
             strangers: vec![],
             refusals: vec![],
@@ -734,11 +755,13 @@ impl Hub {
             match &request.kind {
                 RequestKind::Access { vault, entry_name, action, .. } => state.record(&request.agent, vault, entry_name, action, "No answer"),
                 RequestKind::Organize { steps } => state.record(&request.agent, "", "", &organize::described(steps), "No answer"),
+                RequestKind::Plan { reason, needs, .. } => state.record(&request.agent, "", "", &plan::text(reason, needs), "No answer"),
                 _ => {}
             }
         }
         state.requests.retain(|r| r.state == RequestState::Waiting || r.expires + 60 * MINUTE > time);
         state.grants.retain(|g| g.until > time);
+        is_different |= state.end_plans();
         state.refusals.retain(|(_, until, _)| *until > time);
         is_different |= state.end_sessions();
         let notices = self.check_expiry(&mut state);
@@ -955,6 +978,7 @@ impl Hub {
         state.keyring = None;
         state.env_files.clear();
         state.grants.clear();
+        state.plans.clear();
         state.sessions.clear();
         state.confirmed_until = 0;
         for vault in &mut state.vaults {
@@ -1497,6 +1521,9 @@ impl Hub {
             if let RequestKind::Organize { steps } = &request.kind {
                 state.record(&request.agent, "", "", &organize::described(steps), "Refused");
             }
+            if let RequestKind::Plan { reason, needs, .. } = &request.kind {
+                state.record(&request.agent, "", "", &plan::text(reason, needs), "Refused");
+            }
             self.settle(state, id, RequestState::Refused, message);
             return Ok(());
         }
@@ -1509,7 +1536,7 @@ impl Hub {
         if let RequestKind::Organize { .. } = &request.kind {
             state.needs_confirmation()?;
             let (agent, digest) = (request.agent.clone(), Some(request.digest.clone()));
-            state.grants.push(Grant { agent, vault: String::new(), entry: None, capabilities: vec![], digest, until: now() + ONCE_LASTS });
+            state.grants.push(Grant { agent, vault: String::new(), entry: None, capabilities: vec![], digest, until: now() + ONCE_LASTS, plan: None });
             self.settle(state, id, RequestState::Approved, format!("The user said yes to the whole plan. Repeat the same request now.{note}"));
             return Ok(());
         }
@@ -1566,7 +1593,8 @@ impl Hub {
                 continue;
             }
             let entry = if whole_vault { None } else { entry.clone() };
-            state.grants.push(Grant { agent: agent.clone(), vault: vault.clone(), entry, capabilities: capabilities.clone(), digest, until: now() + lasts });
+            let (vault, capabilities) = (vault.clone(), capabilities.clone());
+            state.grants.push(Grant { agent: agent.clone(), vault, entry, capabilities, digest, until: now() + lasts, plan: None });
         }
         self.settle(state, id, RequestState::Approved, format!("The user said yes. Repeat the same request now.{note}"));
         Ok(())
@@ -1642,6 +1670,7 @@ impl Hub {
             connected: state.connected(),
             home: self.home.clone(),
             night: state.night().cloned(),
+            plans: state.plans(),
             suggestions: self.suggestions(&state),
             guard: state.guard_view(&self.user),
             sheet: state.keyring.as_ref().map_or(0, |k| k.contents.rescue.made),
@@ -1665,6 +1694,8 @@ pub struct View {
     pub connected: Vec<Connected>,
     pub home: PathBuf,
     pub night: Option<night::Night>,
+    /// What agents are doing now with a yes for all of it.
+    pub plans: Vec<Plan>,
     pub suggestions: Vec<Suggestion>,
     pub guard: guard::GuardView,
     /// When this computer's rescue sheet was made, or 0.

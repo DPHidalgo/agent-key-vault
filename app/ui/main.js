@@ -1,12 +1,13 @@
 import { activityPage } from './activity.js';
 import { addAgent } from './agents.js';
-import { ask, button, call, clock, h, icon, iconButton, labeled, menuButton, newPassword, place, plural, say, toggle } from './dom.js';
+import { ask, button, call, clock, h, icon, iconButton, labeled, menuButton, nameOf, newPassword, place, plural, say, toggle } from './dom.js';
 import { edit } from './editor.js';
 import { entryPage, needsAttention, statusOf } from './entry.js';
 import { findPage } from './find.js';
 import { emblem, glyph } from './glyphs.js';
 import { exposed, guardPage } from './guard.js';
 import { nightDialog } from './night.js';
+import { planDialog } from './plan.js';
 import { mainUnlockForm, requestList } from './requests.js';
 import { reviewPage } from './review.js';
 import { openTab, settingsPage } from './settings.js';
@@ -88,9 +89,9 @@ function draw() {
   document.body.className = `open${hasList && !isEmpty ? ' listed' : ''}${os}`;
   place(document.body, ['open'], () => [sidebar, list, pane]);
   // Each part only looks at what it shows. The rest can change while someone is about to click.
-  const { requests, guard, suggestions, night, ...rest } = view;
+  const { requests, guard, suggestions, night, plans, ...rest } = view;
   const { entry: _, ...where } = page;
-  place(sidebar, ['sidebar', rest, night, [requests.length, suggestions.length, exposed(guard)], where], drawSidebar);
+  place(sidebar, ['sidebar', rest, night, plans, [requests.length, suggestions.length, exposed(guard)], where], drawSidebar);
   if (hasList) place(list, [`list-${page.name}-${page.vault}`, rest, page, search], drawList);
   const parts = { all: overview, codes: overview, attention: overview, vault: overview,
     find: () => findPage(view, redraw), review: () => reviewPage(view, redraw, go), settings: () => settingsPage(view, redraw, go), activity: () => activityPage(redraw),
@@ -150,6 +151,8 @@ function drawSidebar() {
     handle(),
     view.requests.length > 0 && h('div', { class: 'waiting' }, item({ name: 'requests' }, glyph('bell'), h('span', {}, `${plural(view.requests.length, 'request')} waiting`))),
     night && h('button', { type: 'button', class: 'item night', id: 'go-night', onclick: () => nightDialog(view) }, glyph('moon'), h('span', {}, `Until ${clock(night.until)}`), h('span', { class: 'count', title: 'Used, and the most it allows' }, `${night.used} / ${night.choice.most}`)),
+    view.plans.map((plan) => h('button', { type: 'button', class: 'item plan', title: `${nameOf(plan.agent)}: ${plan.reason}`, onclick: () => planDialog(plan) }, glyph('review'),
+      h('span', {}, `Until ${clock(plan.until)}`), h('span', { class: 'count', title: 'Used, and the most it allows' }, `${plan.used} / ${plan.most}`))),
     view.vaults.length > 0 && lists,
     view.suggestions.length > 0 && item({ name: 'suggestions' }, glyph('bulb'), h('span', {}, 'Suggestions'), h('span', { class: 'count' }, view.suggestions.length)),
     h('div', { class: 'heading' }, h('h2', {}, 'Vaults'), menuButton('Add a vault', [['plus', 'New vault…', () => newVault(view, go)], ['folder', 'Open an existing one…', () => openExisting(view)]])),

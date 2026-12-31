@@ -133,8 +133,15 @@ impl State {
                 grant.vault = home.clone();
             }
         }
+        let follow = |need: &mut Needed| {
+            if let Some(home) = homes.get(&need.entry) {
+                (need.vault, need.vault_name) = home.clone();
+            }
+        };
+        self.plans.iter_mut().flat_map(|p| &mut p.needs).for_each(follow);
         for request in &mut self.requests {
             match &mut request.kind {
+                RequestKind::Plan { needs, .. } => needs.iter_mut().for_each(follow),
                 RequestKind::Access { vault, vault_name, entry: Some(entry), .. } => {
                     if let Some(home) = homes.get(entry) {
                         (*vault, *vault_name) = home.clone();
@@ -208,7 +215,7 @@ impl Hub {
         // However long the plan is, it's one use. If the person has just said yes, it isn't even that.
         let first = &plan[0];
         let entry = Entry { id: if by_hand { String::new() } else { first.entry.clone() }, name: first.entry_name.clone(), ..Default::default() };
-        self.begin(caller, &[Permit { vault: first.vault.clone(), entry, by_hand, by_night: false }], &digest)?;
+        self.begin(caller, &[Permit { vault: first.vault.clone(), entry, by_hand, by_night: false, by_plan: None }], &digest)?;
         let mut state = self.lock_state();
         self.carry_out(&mut state, &plan)?;
         for step in &plan {
