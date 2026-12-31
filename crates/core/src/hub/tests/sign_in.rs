@@ -208,6 +208,33 @@ fn says_why_nobody_signed_in() {
 }
 
 #[test]
+fn signing_in_again_keeps_what_the_person_changed() {
+    let (app, service) = (app(), Service::new(&[TOKENS, TOKENS, TOKENS]));
+    let headers = [("Authorization".to_string(), "Bearer {{ACCESS_TOKEN}}".to_string())];
+    let id = service.add(&app, |e| e.test = Some(WebRequest { url: service.url("/me"), headers: headers.into(), ..Default::default() }));
+    let sign_in = || {
+        let (page, call) = start(&app, &id, None);
+        say_yes(&page);
+        call.join().unwrap().unwrap();
+        app.entry("Service")
+    };
+    let mut entry = sign_in();
+    let ours = entry.renew.clone().unwrap();
+    // The service has moved since then.
+    entry.renew.as_mut().unwrap().request.url = service.url("/old");
+    app.hub.save_entry(&app.vault, entry).unwrap();
+    assert_eq!(app.hub.test(&app.vault, &id).unwrap().verdict, Verdict::Works);
+    assert!(app.entry("Service").tested.is_some());
+    let mut entry = sign_in();
+    assert_eq!((entry.renew.as_ref(), &entry.tested), (Some(&ours), &None), "nobody has checked this token");
+    // This is their own way.
+    entry.renew.as_mut().unwrap().request.body = r#"{"token":"{{REFRESH_TOKEN}}"}"#.into();
+    let theirs = entry.renew.clone();
+    app.hub.save_entry(&app.vault, entry).unwrap();
+    assert_eq!(sign_in().renew, theirs);
+}
+
+#[test]
 fn waits_for_one_person_at_a_time() {
     let (app, service) = (app(), Service::new(&[TOKENS, TOKENS]));
     let id = service.add(&app, |_| {});

@@ -829,6 +829,7 @@ mod tests {
         renewed.renew = Some(Renew { save: save.into(), ..Default::default() });
         assert_eq!(added(&renewed, "api.notion.com"), "Authorization: Bearer {{ACCESS_TOKEN}}, Notion-Version: 2022-06-28");
         assert_eq!(added(&renewed, "api.example.com"), "Authorization: Bearer {{ACCESS_TOKEN}}");
+        assert_eq!(added(&renewed, "gitlab.com"), "Authorization: Bearer {{ACCESS_TOKEN}}", "its other header is only for keys");
 
         // The entry's own test is worth more than anything else, but only for the same host.
         let mut own = made(&["api.example.com", "cdn.example.com", "api.stripe.com"], &[("KEY", "0123"), ("OTHER", "0123")]);

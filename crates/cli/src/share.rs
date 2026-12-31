@@ -164,7 +164,9 @@ impl Server<'_> {
                     println!("{}", self.welcome(version, is_again));
                 }
                 Some(("closed", _)) => {
-                    eprintln!("akv: {} doesn't let SSH open sockets. Its administrator can allow it with AllowStreamLocalForwarding.", self.host);
+                    // For OpenSSH, whoever may not forward ports may not do it with sockets either.
+                    let how = "AllowStreamLocalForwarding yes and AllowTcpForwarding remote";
+                    eprintln!("akv: {} doesn't let SSH open sockets. Its administrator can allow it in its SSH settings: {how}.", self.host);
                     ended.is_refused = true;
                 }
                 Some(("installed", _)) => println!("Installed akv {VERSION} in {}, in ~/.local/bin.", self.host),

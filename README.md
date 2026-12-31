@@ -89,7 +89,7 @@ One-time codes can be based on time or on a counter, and Steam's work too. Paste
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/guard-dark.png">
-  <img src="assets/guard-light.png" width="860" alt="The leak guard, with keys found in .env files, in conversations of agents and in the terminal's history, and a button to fix each one">
+  <img src="assets/guard-light.png" width="860" alt="The leak guard, with keys found in .env files, in the settings of an agent, in conversations and in the terminal's history, and a button to fix each one">
 </picture>
 
 Other tools look for things that *look like* a key, and then scream at your test data. This one knows which keys are yours, so when it says you've left one somewhere, you have.

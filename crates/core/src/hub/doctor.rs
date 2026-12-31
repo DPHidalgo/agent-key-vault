@@ -66,7 +66,16 @@ impl Hub {
 
     /// `code` is the address of what the agent is working on, as Git has it.
     pub(super) fn doctor_for(&self, caller: &Caller, code: &str) -> Reply {
-        Reply { checks: Some(self.check_computer(Some(caller.agent), code)), ..Default::default() }
+        let checks = if caller.who.trust == Trust::Remote { self.check_share() } else { self.check_computer(Some(caller.agent), code) };
+        Reply { checks: Some(checks), ..Default::default() }
+    }
+
+    /// For agents in another computer, who only have to know if they can ask. The rest is about this one.
+    fn check_share(&self) -> Vec<Check> {
+        let mut checks = self.lock_state().check_access();
+        checks.retain(|check| check.target.is_empty());
+        checks.push(Check::new("shared", Health::Fine, "The vault is in another computer, which shares it with this one", ""));
+        checks
     }
 
     fn check_computer(&self, agent: Option<&str>, code: &str) -> Vec<Check> {

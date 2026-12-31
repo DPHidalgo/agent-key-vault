@@ -33,8 +33,9 @@ pub fn look(wait: u64) -> Vec<Check> {
         checks.push(check);
     }
     if is_code {
+        let is_shared = checks.iter().any(|check| check.id == "shared");
         checks.retain(|check| check.id != "author");
-        checks.push(author());
+        checks.push(author(is_shared));
     }
     checks.sort_by_key(|check| check.health);
     checks
@@ -67,12 +68,14 @@ fn terminal(guess: Option<&Check>) -> Option<Check> {
     }
 }
 
-/// Who the commits in this folder are from, which can be someone else in each one.
-fn author() -> Check {
+/// Who the commits in this folder are from, which can be someone else in each one. The app doesn't set Git up in the
+/// computers it shares the vault with.
+fn author(is_shared: bool) -> Check {
     match ["user.name", "user.email"].map(|setting| here(&["config", "--get", setting])) {
         [Some(name), Some(email)] => Check::new("author", Health::Fine, format!("Commits here are from {name} <{email}>"), ""),
         _ => {
-            let detail = "It makes something up from the name of this computer, or refuses to commit. The text fields GIT_NAME and GIT_EMAIL of the entry with its key say it, too.";
+            let fields = if is_shared { "" } else { " The text fields GIT_NAME and GIT_EMAIL of the entry with its key say it, too." };
+            let detail = format!("It makes something up from the name of this computer, or refuses to commit.{fields}");
             let check = Check::new("author", Health::Better, "Git doesn't know who the commits here are from", detail);
             Check { fix: "git config user.name NAME && git config user.email EMAIL".into(), ..check }
         }

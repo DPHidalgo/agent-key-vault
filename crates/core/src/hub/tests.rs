@@ -25,7 +25,7 @@ use std::{
 use super::*;
 use crate::{
     peer::Peer,
-    proto::{Call, Changes, HttpRequest, Op, Reply, Save, WantedField},
+    proto::{Action, Call, Changes, HttpRequest, Op, Reply, Save, Step, WantedField},
     scan,
 };
 
@@ -580,18 +580,83 @@ fn changes_while_waiting_win() {
 #[test]
 fn confirming_protects_what_matters() {
     let app = app();
-    let id = app.add("A", |_| {});
-    app.hub.set_settings(Settings { confirm: true, ..Default::default() }).unwrap();
+    let (id, hub, vault) = (app.add("A", |_| {}), &app.hub, app.vault.as_str());
+    hub.set_settings(Settings { confirm: true, ..Default::default() }).unwrap();
     let request = app.run("A", 0).pending.unwrap();
-    let needs = |result: Result<()>| assert_eq!(result.unwrap_err().0, "confirm");
-    needs(app.hub.answer(&request, answer(true, Lasts::Once, false)));
-    needs(app.hub.reveal(&app.vault, &id).map(|_| ()));
-    needs(app.hub.set_settings(Settings::default()));
-    needs(app.hub.update_vault(&app.vault, "Main", Icon::default(), [(Capability::See, Decision::Always)].into(), Default::default()));
-    needs(app.hub.key_to_remember().map(|_| ()));
-    assert!(app.hub.confirm_with_password("not the password").is_err());
-    app.hub.confirm_with_password(MAIN).unwrap();
-    app.hub.answer(&request, answer(true, Lasts::Once, false)).unwrap();
+    let yes = |id: &str| hub.answer(id, answer(true, Lasts::Once, false));
+    let program = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    let see: Access = [(Capability::See, Decision::Always)].into();
+    let step = |action, to: &str| [Step { action, entry: id.clone(), to: to.into() }];
+    for (what, result) in [
+        ("a yes", yes(&request)),
+        ("seeing a value", hub.reveal(vault, &id).map(drop)),
+        ("saving", hub.save_entry(vault, Entry::new("B")).map(drop)),
+        ("a new key", hub.change_key(vault, &id, &[Field::new("KEY", "new", FieldKind::Secret)], true).map(drop)),
+        ("a new name", hub.organize(&step(Action::Rename, "B"))),
+        ("less care", hub.set_careful(vault, &id, false)),
+        ("signing in", hub.start_sign_in(vault, &id, None).map(drop)),
+        ("the settings", hub.set_settings(Settings::default())),
+        ("what a vault allows", hub.update_vault(vault, "Main", Icon::default(), see, Default::default())),
+        ("another password", hub.change_vault_password(vault, OTHER)),
+        ("a link", hub.link_vault(vault, false)),
+        ("the end of a vault", hub.delete_vault(vault).map(drop)),
+        ("the key to all of them", hub.key_to_remember().map(drop)),
+        ("a new sheet", hub.make_sheet().map(drop)),
+        ("the sheet", hub.sheet().map(drop)),
+        ("the end of the sheet", hub.cancel_sheet()),
+        ("always", hub.always_allow("Codex", vault, &id)),
+        ("another agent", hub.add_agent("Hermes", &program)),
+        ("one that was stopped", hub.resume("Codex")),
+        ("a night", hub.start_night(now() + HOUR, NightChoice::default())),
+        ("a phone", hub.start_phone("no token").map(drop)),
+        ("the values in a file", hub.undo_clean(Path::new("/nowhere"))),
+        ("the activity", hub.clear_activity()),
+    ] {
+        assert_eq!(result, Err(Error("confirm".into())), "{what}");
+    }
+
+    // So does a yes to anything else an agent can ask for.
+    let ask = |kind: RequestKind| {
+        let who = Agent { name: "Codex".into(), trust: Trust::Verified, file: String::new(), program: None };
+        let Ok(id) = hub.ask(&mut hub.lock_state(), &who, kind, new_id()) else { panic!("it can't ask") };
+        id
+    };
+    let (vault, vault_name, entry, icon) = (app.vault.clone(), "Main".to_string(), id.clone(), Icon::default());
+    let key = PossibleKey {
+        vault: vault.clone(),
+        vault_name: vault_name.clone(),
+        entry: entry.clone(),
+        name: "A".into(),
+        icon: icon.clone(),
+        account: String::new(),
+    };
+    let need = Needed { vault, vault_name, entry, entry_name: "A".into(), icon, capabilities: vec![Capability::Run], careful: vec![], outside: false };
+    let chosen = [(id.clone(), vec![Capability::Run])].into();
+    let plan = ask(RequestKind::Plan { reason: "Report".into(), needs: vec![need], minutes: 60, uses: 10, free: vec![] });
+    let code = ask(RequestKind::Key { code: "a/b/c".into(), owner: "a/b".into(), action: "Pull".into(), directory: None, keys: vec![key], purpose: None });
+    let form = ask(RequestKind::Credentials { request: CredentialRequest::default(), vault: None, entry: None, sign_in: None });
+    let number = ask(RequestKind::Number { numbers: [1, 2, 3], right: 2, program: None });
+    for (what, result) in [
+        ("a plan", hub.allow_plan(&plan, &chosen, 60, 10, "")),
+        ("a key for some code", hub.choose_key(&code, &id, false)),
+        ("a form", hub.fill(&form, &app.vault, Entry::new("New"), "")),
+        ("a number", hub.answer(&number, Answer { number: Some(2), ..answer(true, Lasts::Once, false) })),
+        ("the brake", yes(&ask(RequestKind::Brake { reason: "It's in a loop.".into() }))),
+        ("other names", yes(&ask(RequestKind::Organize { steps: vec![] }))),
+        ("a server", yes(&ask(RequestKind::Share { host: "server".into(), address: None }))),
+    ] {
+        assert_eq!(result, Err(Error("confirm".into())), "{what}");
+    }
+
+    // A no doesn't, and neither does what makes less possible.
+    for id in [plan, code, form, number] {
+        hub.answer(&id, answer(false, Lasts::Once, false)).unwrap();
+    }
+    hub.set_paused(true);
+    hub.set_paused(false);
+    assert!(hub.confirm_with_password("not the password").is_err());
+    hub.confirm_with_password(MAIN).unwrap();
+    yes(&request).unwrap();
     assert_eq!(value(&app.run("A", 0)), Some("secret-A"));
 }
 

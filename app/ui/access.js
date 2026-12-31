@@ -3,6 +3,7 @@
 import { button, call, choices, dialog, fold, h, iconButton, isAway, labeled, nameOf, select } from './dom.js';
 import { glyph } from './glyphs.js';
 
+/** What each one is called, what it means and, for whoever decides about it in advance, what else needs it. */
 const GROUPS = {
   'On the web': {
     fetch: ['Read from the web', 'Web requests that only read. The values stay in the app.'],
@@ -17,7 +18,7 @@ const GROUPS = {
     sign: ['Sign as you', 'Put your signature on commits, tags or files. The key stays in the app.'],
   },
   'Everything else': {
-    run: ['Run commands', 'The command receives the values. They’re hidden in its output, but a program could still leak them. Logging in to websites needs this too.'],
+    run: ['Run commands', 'The command receives the values. They’re hidden in its output, but a program could still leak them.', 'Logging in to websites needs this too.'],
     code: ['Read one-time codes', 'Only the current code, never its setup.'],
     change: ['Save and describe', 'New values, descriptions and new entries. Earlier values are kept.'],
     see: ['See the values', 'The agent reads them, so they end up in its conversation.'],
@@ -119,7 +120,7 @@ function matrix(id, columns, hasGit, free) {
     if (own) options.unshift(['', `Same: ${DECISIONS[real(filled({ ...base, ...rest })[key])].toLowerCase()}`]);
     return select(options, own ? (real(access[key]) ?? '') : value, (decision) => set(decision ? { ...rest, [key]: decision } : rest), { id: `${id}-${title.replace(/\W/g, '')}-${key}`, class: `decision ${value}${own && !access[key] ? ' same' : ''}`, 'aria-label': `${CAPABILITIES[key][0]}, ${title}` });
   };
-  const row = ([key, [name, hint]]) => h('tr', {}, h('th', { scope: 'row' }, name, h('small', {}, hint)), columns.map((column) => h('td', {}, cell(column, key))));
+  const row = ([key, [name, hint, also]]) => h('tr', {}, h('th', { scope: 'row' }, name, h('small', {}, hint, also && ` ${also}`)), columns.map((column) => h('td', {}, cell(column, key))));
   return h('div', { class: 'scroll' }, h('table', { class: 'matrix' },
     h('thead', {}, h('tr', {}, h('th', {}), columns.map(({ title, remove }) =>
       h('th', { scope: 'col' }, h('span', { class: 'column' }, title, remove && iconButton('close', `Remove the exception for ${title}`, remove)))))),
