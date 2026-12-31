@@ -31,7 +31,7 @@ use crate::{
     bail,
     crypto::{Key, LockedFile},
     http, leaks,
-    model::{Access, Capability, Contents, Decision, Entry, Field, FieldKind, Icon, Tested, Verdict, WebRequest, field_name},
+    model::{Access, Capability, Contents, Decision, Entry, Field, FieldKind, Icon, Only, Tested, Verdict, WebRequest, field_name},
     new_id, now,
     otp::{Code, Otp},
     paths::{self, suggested_folders},
@@ -259,6 +259,8 @@ pub enum RequestKind {
         allowed: u32,
         /// They want to hear about each one, so there's no way to allow more than this.
         is_once: bool,
+        /// What they can allow from now on without allowing anything else.
+        same: Option<String>,
         /// How many uses there have been in 24 hours, if that's all the entry allows.
         used: Option<u64>,
     },
@@ -332,6 +334,8 @@ pub enum Lasts {
     Hour,
     /// Until the vault is locked.
     Session,
+    /// Always, but only exactly this.
+    Same,
     Always,
 }
 
@@ -1451,13 +1455,23 @@ impl Hub {
             self.settle(state, id, RequestState::Approved, format!("The user says to go on.{note}"));
             return Ok(());
         }
-        let RequestKind::Access { vault, entry, capabilities, new_host, is_once, .. } = &request.kind else {
+        let RequestKind::Access { vault, entry, capabilities, new_host, is_once, same, .. } = &request.kind else {
             bail!("Choose or fill it in instead.");
         };
         let answer = if *is_once { Answer { lasts: Lasts::Once, whole_vault: false, ..answer } } else { answer };
+        let only = same.as_ref().zip(entry.as_ref()).filter(|_| answer.lasts == Lasts::Same);
+        if answer.lasts == Lasts::Same && only.is_none() {
+            bail!("There's no way to allow only this from now on.");
+        }
         state.needs_confirmation()?;
         let agent = request.agent.clone();
-        if answer.lasts == Lasts::Always || answer.whole_vault {
+        if let Some((what, id)) = only {
+            state.vault(vault)?.change(&self.backups(), |contents| {
+                let mut changed = contents.entries.iter().find(|e| e.id == *id).cloned().ok_or_else(|| Error("The entry was deleted.".into()))?;
+                changed.only.extend(capabilities.iter().map(|c| Only { agent: agent.clone(), capability: *c, what: what.clone() }));
+                contents.put(changed)
+            })?;
+        } else if answer.lasts == Lasts::Always || answer.whole_vault {
             state.forget_allowed(&agent, entry.as_deref());
         } else if new_host.is_none() && !is_once {
             state.note_allowed(&agent, entry.as_deref(), capabilities);
@@ -1491,7 +1505,7 @@ impl Hub {
         match answer.lasts {
             Lasts::Hour => grants.push((None, 60 * MINUTE, answer.whole_vault)),
             Lasts::Session => grants.push((None, u64::MAX / 2, answer.whole_vault)),
-            Lasts::Once | Lasts::Always => {}
+            Lasts::Once | Lasts::Same | Lasts::Always => {}
         }
         for (digest, lasts, whole_vault) in grants {
             if digest.is_none() && entry.is_none() && !whole_vault {

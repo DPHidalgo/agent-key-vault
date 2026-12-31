@@ -209,6 +209,8 @@ section > :is(.card, details, .banner, .notes, .scroll, .unlock) { width: 100%; 
 .lines-of-code { white-space: pre-wrap; }
 .rules { display: grid; gap: 6px; justify-items: start; }
 .rules li { display: flex; gap: 10px; align-items: center; }
+.rules.only { margin-top: 6px; }
+.rules.only code { display: block; white-space: pre-line; overflow-wrap: anywhere; }
 .rules .decision { width: 54px; min-height: 0; padding: 1px 0; border-radius: 6px; font-size: 12px; text-align: center; }
 .card .shown { display: flex; align-items: center; gap: 10px; max-height: 160px; overflow: auto; white-space: pre-wrap; font: 12px/1.5 var(--mono); }
 .code { font: 600 21px/1.2 ui-rounded, 'SF Pro Rounded', system-ui; font-variant-numeric: tabular-nums; letter-spacing: 0.03em; color: var(--strong); }

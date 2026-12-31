@@ -245,7 +245,7 @@ On a Mac, a notice drops from the menu bar icon and stays until you answer. You 
 
 Nothing takes the keyboard or opens under your pointer, and buttons ignore clicks for a moment after they appear, so you can't approve something by accident. If you'd rather have silence, only the number on the icon changes.
 
-Allow it once, for an hour, until you lock the vault, or always. For that entry, or for the whole vault. You can send the agent a message with your answer. If several requests are waiting, answer them one by one or all together.
+Allow it once, for an hour, until you lock the vault, or always. For that entry, for the whole vault, or only for exactly this: the same address, command or repository, and nothing else. You can send the agent a message with your answer. If several requests are waiting, answer them one by one or all together.
 
 It also takes hints. Say yes to the same thing five times and it offers to stop asking. Forget about a key for 90 days and it asks if you still need it. You don't, but it asks.
 
@@ -318,7 +318,7 @@ A stranger on the internet wants you to put your keys in their app. Be suspiciou
 
 What it can't do:
 
-- **A command you run has the values.** `akv run` hides them in what it prints, but a script could write them to a file or send them somewhere. Prefer `akv http` or `akv run --fake` where you can.
+- **A command you run has the values.** `akv run` hides them in what it prints, but a script could write them to a file or send them somewhere. If you always allow one command, it goes by its words and its folder, and an agent could change the script it runs. Prefer `akv http` or `akv run --fake` where you can.
 - **Fake values don't work everywhere.** They're for `https` requests that carry the key as it is. A program that signs with the key, such as the one for AWS, needs the real one. So does one with its own list of certificates: on a Mac, the ones written in Go, such as `gh`, and the Ruby that comes with it. Those requests fail, and nothing gets out. Files, private keys and one-time codes have no fake version.
 - **Uploads from Xcode need the real key file.** `akv run` gives it a temporary one.
 - **A key that's still in `~/.ssh` can be used without asking.** The app only looks after the ones it has. Once it works from the vault, it's up to you to delete the file.

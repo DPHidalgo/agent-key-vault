@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     leaks::Place,
-    model::{Capability, Decision, Exception, Field, FieldKind, Renew, Scopes, Sign, Tested, Verdict, WebRequest},
+    model::{Capability, Decision, Exception, Field, FieldKind, Only, Renew, Scopes, Sign, Tested, Verdict, WebRequest},
     scan::Found,
 };
 
@@ -355,6 +355,9 @@ pub struct Summary {
     pub repos: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exceptions: Vec<Exception>,
+    /// What this agent can do without asking, where it would have to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<Only>,
     #[serde(default)]
     pub per_day: u64,
     pub access: BTreeMap<Capability, Decision>,

@@ -4,11 +4,11 @@
 import { CAPABILITIES } from './access.js';
 import { agentName, button, call, doubt, filler, h, icon, iconButton, nameOf, numberButtons, passwordInput, place, plural, say, toggle, whyNumber } from './dom.js';
 import { emblem, glyph } from './glyphs.js';
-import { codeName, fillIn, hostOf, keyButtons, whyOnce } from './requests.js';
+import { codeName, fillIn, hostOf, keyButtons, waysToLast, whyOnce } from './requests.js';
 
 const SETTLES_AFTER = 800;
 const SAYS_SO_FOR = 1300;
-const LASTS = [['once', 'Once', 'Allowed once'], ['hour', '1 hour', 'Allowed for 1 hour'], ['always', 'Always', 'Always allowed']];
+const LASTS = [['once', 'Once', 'Allowed once'], ['hour', '1 hour', 'Allowed for 1 hour'], ['same', 'Always this', 'Only this, always'], ['always', 'Always', 'Always allowed']];
 const REFUSED = 'Refused';
 const STILL_STOPPED = 'Still stopped';
 const WRONG = 'Refused: not its number';
@@ -140,9 +140,9 @@ const choose = (row, number) => answer(async () => {
     ended(row, WRONG);
   }
 });
-const allow = (list) => answerEach(list, ({ entry, isOnce }) => {
+const allow = (list) => answerEach(list, ({ entry, isOnce, same }) => {
   // There's nowhere to keep a rule for something that doesn't exist yet.
-  const [key, , outcome] = LASTS.find(([name]) => name === (entry && !isOnce ? lasts : 'once'));
+  const [key, , outcome] = LASTS.find(([name]) => name === (entry && !isOnce && (same || lasts !== 'same') ? lasts : 'once'));
   return [outcome, { allow: true, lasts: key }];
 });
 
@@ -159,14 +159,17 @@ const actions = (no, yes) => h('menu', {}, no, yes);
 const badge = (image, name) => icon(image, name, 'large');
 const hint = (...text) => h('p', { class: 'hint' }, text);
 
-function duration() {
-  const thumb = h('div', { class: 'lasts', role: 'group', 'aria-label': 'For how long' }, LASTS.map(([key, label], index) =>
+function duration(requests) {
+  const options = waysToLast(LASTS, requests);
+  if (!options.some(([key]) => key === lasts)) lasts = 'once';
+  const thumb = h('div', { class: 'lasts', role: 'group', 'aria-label': 'For how long' }, options.map(([key, label], index) =>
     h('button', { type: 'button', 'aria-pressed': String(key === lasts), onclick: ({ currentTarget }) => {
       lasts = key;
       thumb.style.setProperty('--at', index);
       for (const other of thumb.children) other.setAttribute('aria-pressed', String(other === currentTarget));
     } }, label)));
-  thumb.style.setProperty('--at', LASTS.findIndex(([key]) => key === lasts));
+  thumb.style.setProperty('--count', options.length);
+  thumb.style.setProperty('--at', options.findIndex(([key]) => key === lasts));
   return thumb;
 }
 
@@ -209,7 +212,7 @@ const cards = {
       newHost && hint(`${entryName} has never been sent there. Allow it only if you recognize it.`),
       warning && hint(warning),
       allowed > 1 && !newHost && hint(`You’ve already allowed it ${allowed} times.`),
-      why ? hint(why) : entry && duration(),
+      why ? hint(why) : entry && duration([row.request]),
       actions(button('Refuse', () => refuse([row])), button(why ? 'Allow once' : 'Allow', () => allow([row]), { class: 'primary' })),
     ];
   },
@@ -324,7 +327,7 @@ function listCard() {
           request.kind !== 'brake' && iconButton('close', `Refuse ${name}`, () => refuse([row]), { class: 'round' }),
           isUse ? iconButton('check', `Allow ${name}`, () => allow([row]), { class: 'round primary' }) : iconButton(drawing, `${step} ${name}`, open, { class: 'round primary' })]);
     })),
-    allowed.some(({ request }) => !request.isOnce) && duration(),
+    allowed.some(({ request }) => !request.isOnce) && duration(allowed.map(({ request }) => request)),
     actions(button(left.length > 1 ? 'Refuse all' : 'Refuse', () => refuse(left)),
       allowed.length > 0 && button(allowed.length === 1 ? `Allow ${allowed[0].request.entryName}` : allowed.length === left.length ? `Allow all ${allowed.length}` : `Allow ${allowed.length}`, () => allow(allowed), { class: 'primary' })),
   ];

@@ -292,6 +292,15 @@ pub struct Sign {
 }
 
 /// What happens with some requests, whatever the permissions say.
+/// One thing that an agent can do without asking.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Only {
+    pub agent: String,
+    pub capability: Capability,
+    /// The address, the command or whatever stays the same each time: `GET api.example.com/v1/me`.
+    pub what: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Exception {
     /// `GET`, `POST`… None means all of them.
@@ -370,6 +379,9 @@ pub struct Entry {
     /// Exceptions for some requests. The first one that matches is the one that counts.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exceptions: Vec<Exception>,
+    /// What each agent can always do with it, and nothing else like it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<Only>,
     /// How many uses it allows in 24 hours. After those, each one asks. 0 if there's no limit.
     #[serde(skip_serializing_if = "is_zero")]
     pub per_day: u64,
@@ -501,6 +513,11 @@ impl Entry {
             exception.methods = exception.methods.iter().map(|m| m.trim().to_uppercase()).filter(|m| !m.is_empty() && m != "*").collect();
         }
         self.agents.retain(|name, access| !name.is_empty() && !access.is_empty());
+        for only in std::mem::take(&mut self.only) {
+            if !only.what.is_empty() && !self.only.contains(&only) {
+                self.only.push(only);
+            }
+        }
         Ok(())
     }
 

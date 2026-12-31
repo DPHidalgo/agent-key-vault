@@ -6,6 +6,7 @@ use super::who::numbers;
 use super::*;
 use crate::{
     peer::Peer,
+    policy,
     proto::{Call, Changes, FieldSummary, HttpRequest, Op, Outcome, Piece, Reference, Reply, Save, Sighting, Summary},
     proxy::Running,
     repos, scan, when,
@@ -35,6 +36,8 @@ pub(super) struct Need<'a> {
     pub directory: Option<&'a str>,
     pub may_create: bool,
     pub digest: &'a str,
+    /// What stays the same each time it's done, for whoever wants to allow only that. Nothing if it's never the same.
+    pub same: Option<&'a str>,
     /// Refuses what can never work, and says what's special about this use.
     pub check: &'a dyn Fn(&Entry) -> Result<Look>,
 }
@@ -382,6 +385,7 @@ impl Hub {
                 },
                 None => None,
             };
+            let is_allowed = |capability| need.same.is_some_and(|what| policy::allows_only(&entry, agent, trust, capability, what));
             let mut to_ask = Vec::new();
             let used = (entry.per_day != 0).then(|| state.uses_today(&entry.id)).filter(|used| *used >= entry.per_day);
             for capability in &need.capabilities {
@@ -392,7 +396,7 @@ impl Hub {
                 };
                 match decision.unwrap_or_else(|| state.decide(contents, &entry, agent, trust, *capability)) {
                     Decision::Never => return stop(refusal(*capability, &entry.name)),
-                    Decision::Ask if is_free && exception.is_none() && new_host.is_none() && used.is_none() => {}
+                    Decision::Ask if exception.is_none() && new_host.is_none() && used.is_none() && (is_free || is_allowed(*capability)) => {}
                     Decision::Ask => to_ask.push(*capability),
                     Decision::Always if new_host.is_some() || used.is_some() => to_ask.push(*capability),
                     Decision::Always => {}
@@ -441,6 +445,10 @@ impl Hub {
                 capabilities: to_ask,
                 action: need.action.into(),
                 directory: need.directory.map(String::from),
+                same: need
+                    .same
+                    .filter(|_| exists && new_host.is_none() && !is_once && need.capabilities.iter().all(|c| policy::is_sure(trust, *c)))
+                    .map(String::from),
                 new_host,
                 is_once,
                 used,
@@ -538,6 +546,7 @@ impl Hub {
                     ssh: super::ssh::public_line(entry).unwrap_or_default(),
                     repos: entry.repos.clone(),
                     exceptions: entry.exceptions.clone(),
+                    only: entry.only.iter().filter(|o| policy::allows_only(entry, caller.agent, trust, o.capability, &o.what)).cloned().collect(),
                     per_day: entry.per_day,
                     access: Capability::ALL.map(|c| (c, state.decide(contents, entry, caller.agent, trust, c))).into(),
                 });
@@ -612,7 +621,9 @@ impl Hub {
             }
             Ok(Look { new_host: (!ready.host_allowed).then_some(ready.host), exception: ready.exception, ..Default::default() })
         };
-        let need = Need { entry: name, capabilities, action, directory, may_create: false, digest, check: &check };
+        // More than one permission is something else too, such as saving part of the answer.
+        let same = http::same(request).filter(|_| capabilities.len() == 1);
+        let need = Need { entry: name, capabilities, action, directory, may_create: false, digest, same: same.as_deref(), check: &check };
         let mut permit = loop {
             let permit = self.authorize(caller, &need)?;
             match self.begin(caller, std::slice::from_ref(&permit), digest) {
@@ -658,6 +669,7 @@ impl Hub {
         }
         let action = command.iter().map(|a| quoted(a)).collect::<Vec<_>>().join(" ");
         let digest = digest(&(caller.agent, "run", entries, references, command, directory));
+        let same = format!("{action}\nin {directory}");
         let mut permits: Vec<Permit> = Vec::new();
         let mut values: Vec<Field> = Vec::new();
         let mut add = |field: Field| {
@@ -676,6 +688,7 @@ impl Hub {
                 directory: Some(directory),
                 may_create: false,
                 digest: &digest,
+                same: Some(&same),
                 check: &check,
             };
             let mut permit = self.authorize(caller, &need)?;
@@ -736,7 +749,16 @@ impl Hub {
             same if same == is_code => Ok(Look::default()),
             _ => bail!("“{}” just changed. Try again.", entry.name),
         };
-        let need = Need { entry: name, capabilities: vec![capability], action: &action, directory: None, may_create: false, digest: &digest, check: &check };
+        let need = Need {
+            entry: name,
+            capabilities: vec![capability],
+            action: &action,
+            directory: None,
+            may_create: false,
+            digest: &digest,
+            same: Some(if field.is_empty() { "Its code" } else { field }),
+            check: &check,
+        };
         let mut permit = self.authorize(caller, &need)?;
         self.begin(caller, std::slice::from_ref(&permit), &digest)?;
         permit.entry = self.fresh(&permit.vault, permit.entry, &|name| name == field)?;
@@ -766,6 +788,7 @@ impl Hub {
             ("", _) => format!("Save a new value in {}", field.name),
             (file, _) => format!("Save the file {file} in {}", field.name),
         };
+        let same = format!("Save {}", field.name);
         let check = |entry: &Entry| {
             let mut after = entry.clone();
             after.set_field(&field);
@@ -776,8 +799,16 @@ impl Hub {
             }
             Ok(Look::default())
         };
-        let need =
-            Need { entry: name, capabilities: vec![Capability::Change], action: &action, directory: None, may_create: true, digest: &digest, check: &check };
+        let need = Need {
+            entry: name,
+            capabilities: vec![Capability::Change],
+            action: &action,
+            directory: None,
+            may_create: true,
+            digest: &digest,
+            same: Some(&same),
+            check: &check,
+        };
         let permit = self.authorize(caller, &need)?;
         self.begin(caller, std::slice::from_ref(&permit), &digest)?;
         let message = format!("Saved {} in “{}”.", field.name, permit.entry.name);
@@ -854,7 +885,7 @@ impl Hub {
         let mut capabilities = vec![Capability::Change];
         capabilities.extend(requests.into_iter().flatten().map(|r| http::capability(&r.http())));
         capabilities.dedup();
-        let need = Need { entry: name, capabilities, action: &action, directory: None, may_create: true, digest: &digest, check: &check };
+        let need = Need { entry: name, capabilities, action: &action, directory: None, may_create: true, digest: &digest, same: None, check: &check };
         let permit = self.authorize(caller, &need)?;
         self.begin(caller, std::slice::from_ref(&permit), &digest)?;
         self.lock_state().vault(&permit.vault)?.change(&self.backups(), |contents| {
@@ -904,7 +935,16 @@ impl Hub {
         let action = "Get a new temporary token";
         let digest = digest(&(caller.agent, "renew", name));
         let check = |entry: &Entry| if entry.renew.is_some() { Ok(Look::default()) } else { bail!("“{}” has no way to renew itself.", entry.name) };
-        let need = Need { entry: name, capabilities: vec![Capability::Change], action, directory: None, may_create: false, digest: &digest, check: &check };
+        let need = Need {
+            entry: name,
+            capabilities: vec![Capability::Change],
+            action,
+            directory: None,
+            may_create: false,
+            digest: &digest,
+            same: Some(action),
+            check: &check,
+        };
         let permit = self.authorize(caller, &need)?;
         self.begin(caller, std::slice::from_ref(&permit), &digest)?;
         self.renew(&permit.vault, &permit.entry.id)?;
@@ -956,6 +996,7 @@ impl Hub {
             directory: None,
             may_create: true,
             digest: &digest,
+            same: None,
             check: &|_| Ok(Look::default()),
         };
         let permit = self.authorize(caller, &need)?;
@@ -1065,6 +1106,7 @@ impl Hub {
             directory: None,
             may_create: true,
             digest: &digest,
+            same: None,
             check: &|_| Ok(Look::default()),
         };
         let permit = self.authorize(caller, &need)?;

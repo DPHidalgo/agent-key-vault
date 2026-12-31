@@ -24,6 +24,7 @@ use crate::{
     ipc::{self, Stream},
     model::Capability,
     peer::{self, Peer},
+    repos,
     sign::{Reader, put},
 };
 
@@ -87,6 +88,8 @@ pub struct Purpose {
     pub path: String,
     /// The server has shown a key that isn't the one of `host`.
     pub is_fake: bool,
+    /// What to call it if the person only wants to allow this: `github.com/me/code`. Nothing if it could do more than it says.
+    pub same: Option<String>,
 }
 
 /// What `ssh` says about the connection before anything else: the key of the server, and what makes this session unique.
@@ -297,7 +300,8 @@ pub fn purpose(data: &[u8], tool: &Tool, bound: Option<&Bound>, find: &dyn Fn(&O
     if let Some(signed) = data.strip_prefix(b"SSHSIG") {
         let kind = String::from_utf8_lossy(Reader(signed).text().unwrap_or_default()).into_owned();
         let action = if kind == "git" { "Sign a Git commit or tag".into() } else { format!("Sign something for “{kind}”") };
-        return Ok(Purpose { capability: Capability::Sign, host: String::new(), action, path: String::new(), is_fake: false });
+        let same = Some(action.clone());
+        return Ok(Purpose { capability: Capability::Sign, host: String::new(), action, path: String::new(), is_fake: false, same });
     }
     let (session, user) = read_login(data).ok_or_else(|| Error("That isn't something the app signs.".into()))?;
     let order = if tool.is_ssh() { read_order(&tool.arguments) } else { None };
@@ -305,7 +309,7 @@ pub fn purpose(data: &[u8], tool: &Tool, bound: Option<&Bound>, find: &dyn Fn(&O
     let then = order.as_ref().map(Order::and_run).unwrap_or_default();
     let (Some(order), Some(route)) = (order, route) else {
         let action = format!("Log in as {user} with SSH.\nThe app can't tell where.{then}");
-        return Ok(Purpose { capability: Capability::Login, host: String::new(), action, path: String::new(), is_fake: false });
+        return Ok(Purpose { capability: Capability::Login, host: String::new(), action, path: String::new(), is_fake: false, same: None });
     };
     Ok(aim(&user, &order, &route, bound.filter(|bound| bound.session == session)))
 }
@@ -319,10 +323,12 @@ fn aim(user: &str, order: &Order, route: &Route, bound: Option<&Bound>) -> Purpo
     let host = route.address();
     if let Some((capability, path)) = git_command(&order.command).filter(|_| is_plain) {
         let (what, service) = if capability == Capability::Pull { ("Get code from", "git-upload-pack") } else { ("Push code to", "git-receive-pack") };
-        return Purpose { capability, action: format!("{what} {path}\nat {host}"), path: format!("/{path}/{service}"), host, is_fake };
+        let same = Some(repos::address(&host, &path));
+        return Purpose { capability, action: format!("{what} {path}\nat {host}"), path: format!("/{path}/{service}"), host, is_fake, same };
     }
     let then = order.and_run();
-    Purpose { capability: Capability::Login, action: format!("Log in to {user}@{host} with SSH{then}"), host, path: String::new(), is_fake }
+    let same = is_plain.then(|| format!("{user}@{host}{then}"));
+    Purpose { capability: Capability::Login, action: format!("Log in to {user}@{host} with SSH{then}"), host, path: String::new(), is_fake, same }
 }
 
 /// In which session, and as whom, if the data is to log in.
@@ -566,8 +572,19 @@ pub(crate) mod tests {
         };
         let pull = "git-upload-pack 'me/code.git'";
         let found = is(ssh, &["-o", "SendEnv=GIT_PROTOCOL", "git@github.com", pull], true);
-        let action = "Get code from me/code.git\nat github.com".into();
-        assert_eq!(found, Purpose { capability: Pull, host: "github.com".into(), action, path: "/me/code.git/git-upload-pack".into(), is_fake: false });
+        let (action, same) = ("Get code from me/code.git\nat github.com".into(), Some("github.com/me/code".into()));
+        let path = "/me/code.git/git-upload-pack".into();
+        assert_eq!(found, Purpose { capability: Pull, host: "github.com".into(), action, path, is_fake: false, same });
+        // Only what says all it does can be allowed from now on without allowing anything else.
+        for (arguments, expected) in [
+            (&["git@github.com", "uptime"][..], Some("git@github.com\n\nand run: uptime")),
+            (&["-v", "git@github.com"], Some("git@github.com")),
+            (&["-L", "8080:db:5432", "git@github.com", "uptime"], None),
+            (&["-A", "git@github.com", pull], None),
+        ] {
+            assert_eq!(is(ssh, arguments, true).same.as_deref(), expected, "{arguments:?}");
+        }
+        assert_eq!(is(ssh, &["git@github.com", "uptime"], false).same, None);
         for (arguments, expected) in [
             (&["git@github.com", "git-receive-pack 'me/code.git'"][..], Push),
             (&["-p", "443", "git@github.com", "git-receive-pack '/me/code.git'"], Push),

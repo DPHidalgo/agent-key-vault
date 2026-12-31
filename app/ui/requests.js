@@ -7,7 +7,16 @@ import { glyph } from './glyphs.js';
 import { unlockForm } from './vault.js';
 
 const SETTLES_AFTER = 800;
-const LASTS = [['once', 'Just this once'], ['hour', 'For an hour'], ['session', 'Until I lock it'], ['always', 'Always']];
+const LASTS = [['once', 'Just this once'], ['hour', 'For an hour'], ['session', 'Until I lock it'], ['same', 'Always, but only this'], ['always', 'Always']];
+/** What “only this” is about, and what can still change. */
+const web = ['address', 'What it sends there, or asks for after the address, can be different each time.'];
+const code = ['repository'];
+const THIS = {
+  fetch: web, send: web, delete: web, pull: code, push: code, run: ['command', 'If the command runs a script, the script can change.'],
+  login: ['login'], sign: ['kind of signature'], code: ['code'], see: ['value'], change: ['change', 'The value can be different each time.'],
+};
+/** For how long it can be allowed. “Only this” needs something that stays the same. */
+export const waysToLast = (options, requests) => options.filter(([key]) => key !== 'same' || (requests.length > 0 && requests.every(({ same }) => same)));
 
 const list = h('div', { class: 'requests' });
 /** The last thing drawn. */
@@ -49,7 +58,7 @@ const messageBox = () => h('input', { class: 'message', placeholder: 'Tell the a
 /** One answer for several requests. Each one is on the list, and anything that comes later waits for its own answer. */
 function allAtOnce(requests) {
   const agents = [...new Set(requests.map(({ agent }) => agent))];
-  const lasts = select(LASTS, 'once', null, { 'aria-label': 'For how long' });
+  const lasts = select(waysToLast(LASTS, requests), 'once', null, { 'aria-label': 'For how long' });
   const answerAll = async (answer) => {
     isAnsweringAll = true;
     try {
@@ -120,7 +129,12 @@ const cards = {
     const message = messageBox();
     const scope = select([['entry', `Only ${entryName}`], ['vault', `Everything in ${vaultName}`]], 'entry', null, { hidden: true, 'aria-label': 'For what' });
     const why = whyOnce(request);
-    const lasts = select(LASTS, 'once', null, { hidden: Boolean(why), 'aria-label': 'For how long', onchange: () => (scope.hidden = lasts.value === 'once') });
+    const [thing, change] = THIS[capabilities[0]] ?? [];
+    const only = h('p', { class: 'hint', hidden: true }, 'It won’t ask again to do this: ', h('code', {}, request.same), change && `. ${change}`);
+    const lasts = select(waysToLast(LASTS, [request]).map(([key, label]) => [key, key === 'same' ? `Always, but only this ${thing}` : label]), 'once', null, { hidden: Boolean(why), 'aria-label': 'For how long', onchange: () => {
+      scope.hidden = ['once', 'same'].includes(lasts.value);
+      only.hidden = lasts.value !== 'same';
+    } });
     // Something that doesn't exist yet can only be approved once, or together with the rest of the vault.
     if (!request.entry) scope.replaceChildren(h('option', { value: 'vault' }, `Everything in ${vaultName}`));
     return [
@@ -132,10 +146,11 @@ const cards = {
       capabilities.map((key) => h('p', { class: 'hint' }, `${CAPABILITIES[key][0]}: ${CAPABILITIES[key][1]}`)),
       why && h('p', { class: 'hint' }, why),
       request.allowed > 1 && !newHost && h('p', { class: 'hint' }, `You’ve already allowed it ${request.allowed} times.`),
+      only,
       message,
       h('menu', {}, lasts, scope, refuse(request, message), button(why ? 'Allow once' : 'Allow', () => call('answer', {
         request: request.id,
-        answer: { allow: true, lasts: lasts.value, whole_vault: lasts.value !== 'once' && scope.value === 'vault', message: message.value },
+        answer: { allow: true, lasts: lasts.value, whole_vault: !scope.hidden && scope.value === 'vault', message: message.value },
       }), { class: 'primary' })),
     ];
   },

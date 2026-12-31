@@ -340,6 +340,14 @@ fn mutation_deletes(query: &str) -> bool {
     names.clone().any(|name| name == "mutation") && names.any(orders_delete)
 }
 
+/// What a request does and where, without the part that changes each time: `GET api.example.com/v1/me`. It has the names of
+/// the values it carries, as whoever wrote it did.
+pub fn same(request: &HttpRequest) -> Option<String> {
+    let url = request.url.trim().split(['?', '#']).next()?;
+    let url = url.strip_prefix("https://").unwrap_or(url);
+    (!url.is_empty()).then(|| format!("{} {url}", request.method.to_uppercase()))
+}
+
 /// What the entry says about this request, if it says something. The first rule that fits is the one that counts.
 pub fn exception(entry: &Entry, method: &str, host: &str, path: &str, capability: Capability) -> Option<Decision> {
     let path = decoded(path);

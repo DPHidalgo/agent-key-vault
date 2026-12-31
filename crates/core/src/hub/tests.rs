@@ -394,6 +394,80 @@ fn http_op(method: &str, url: String, save: &[(&str, &str)]) -> Op {
 }
 
 #[test]
+fn allows_exactly_this_and_nothing_else() {
+    let app = app();
+    let port = echo_server();
+    let url = |path: &str| format!("http://localhost:{port}{path}");
+    app.add("Api", |e| e.hosts = vec![format!("localhost:{port}")]);
+    let same = |request: &Request| if let RequestKind::Access { same, .. } = &request.kind { same.clone() } else { None };
+    let asks = |op: Op| {
+        let reply = app.call(op, 0);
+        assert!(reply.error.is_none(), "{:?}", reply.error);
+        reply.pending.inspect(|id| app.hub.answer(id, answer(false, Lasts::Once, false)).unwrap()).is_some()
+    };
+    let ask = |op: Op| {
+        app.events.try_iter().for_each(drop);
+        app.call_and_ask(op)
+    };
+    let (call, request) = ask(http_op("GET", url("/me?page=1"), &[]));
+    assert_eq!(same(&request), Some(format!("GET http://localhost:{port}/me")));
+    app.hub.answer(&request.id, answer(true, Lasts::Same, true)).unwrap();
+    assert!(call.join().unwrap().http.is_some());
+    assert!(!asks(http_op("get", url("/me?page=2"), &[])), "what comes after the address can change");
+    for (method, path) in [("GET", "/me/keys"), ("GET", "/"), ("POST", "/me"), ("DELETE", "/me")] {
+        assert!(asks(http_op(method, url(path), &[])), "{method} {path}");
+    }
+    assert!(asks(http_op("GET", url("/me"), &[("NEW", "id")])), "saving part of it is something else");
+    let other = app.hub.handle(Call { op: http_op("GET", url("/me"), &[]), wait: 0 }, &signed("Claude Code"), &|| true);
+    assert!(other.pending.is_some(), "it's only for that agent");
+
+    // A command is the same in the same folder.
+    let run = |command: &[&str], directory: &str| Op::Run {
+        entries: vec!["Api".into()],
+        references: vec![],
+        command: command.iter().map(|part| part.to_string()).collect(),
+        directory: directory.into(),
+    };
+    let (call, request) = ask(run(&["deploy", "to prod"], "/shop"));
+    assert_eq!(same(&request).as_deref(), Some("deploy 'to prod'\nin /shop"));
+    app.hub.answer(&request.id, answer(true, Lasts::Same, false)).unwrap();
+    assert!(call.join().unwrap().values.is_some());
+    assert!(!asks(run(&["deploy", "to prod"], "/shop")));
+    for (command, directory) in [(&["deploy", "to prod"][..], "/other"), (&["deploy"], "/shop"), (&["deploy", "to", "prod"], "/shop")] {
+        assert!(asks(run(command, directory)), "{command:?} in {directory}");
+    }
+    let list = app.call(Op::List { search: "Api".into() }, 0).entries.unwrap();
+    assert_eq!(list[0].only.iter().map(|only| only.capability).collect::<Vec<_>>(), [Capability::Fetch, Capability::Run]);
+
+    // Whatever's stricter still counts: a limit, a rule or a no.
+    let entry = app.entry("Api");
+    app.hub.save_entry(&app.vault, Entry { per_day: 1, ..entry.clone() }).unwrap();
+    assert!(!asks(run(&["deploy", "to prod"], "/shop")), "that's the one it has today");
+    assert!(asks(run(&["deploy", "to prod"], "/shop")));
+    let rule = crate::model::Exception { methods: vec![], path: "/me".into(), decision: Decision::Ask };
+    app.hub.save_entry(&app.vault, Entry { exceptions: vec![rule], ..entry.clone() }).unwrap();
+    let (call, request) = ask(http_op("GET", url("/me?page=3"), &[]));
+    assert_eq!(same(&request), None);
+    app.hub.answer(&request.id, answer(true, Lasts::Same, false)).unwrap();
+    assert!(call.join().unwrap().http.is_some(), "it's only that once");
+    app.hub.save_entry(&app.vault, Entry { access: [(Capability::Run, Decision::Never)].into(), ..entry.clone() }).unwrap();
+    assert!(app.call(run(&["deploy", "to prod"], "/shop"), 0).error.is_some());
+
+    // There's nothing to say yes to for good if it's a new place, or something that's never the same.
+    app.hub.save_entry(&app.vault, Entry { hosts: vec![], ..entry }).unwrap();
+    for op in [
+        http_op("GET", url("/me"), &[]),
+        Op::Edit { entry: "Api".into(), changes: Box::new(Changes { description: Some("New".into()), ..Default::default() }) },
+    ] {
+        let id = app.call(op, 0).pending.unwrap();
+        let request = app.hub.view().requests.into_iter().find(|r| r.id == id).unwrap();
+        assert_eq!(same(&request), None);
+        assert!(app.hub.answer(&id, answer(true, Lasts::Same, false)).is_err());
+        app.hub.answer(&id, answer(false, Lasts::Once, false)).unwrap();
+    }
+}
+
+#[test]
 fn makes_requests_without_showing_the_key() {
     let app = app();
     let port = echo_server();

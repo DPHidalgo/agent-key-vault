@@ -65,6 +65,11 @@ fn summary(entry: &Summary) -> Vec<String> {
         lines.push("signs tokens: write {{jwt}} where one goes".into());
     }
     let mut may = access(entry);
+    may.extend(entry.only.iter().map(|only| {
+        let what = only.what.replace('\n', " ");
+        let way = if only.capability.is_web() { "http" } else { way(only.capability) };
+        format!("allowed without asking, but only this: {way} {what}")
+    }));
     if entry.per_day != 0 {
         may.push(format!("after {} uses in a day, it asks the user each time", entry.per_day));
     }
@@ -82,26 +87,31 @@ fn access(entry: &Summary) -> Vec<String> {
             .access
             .iter()
             .filter(|(capability, d)| **d == decision && (**capability != Capability::Code || has_code) && (!capability.is_git() || has_git))
-            .map(|(capability, _)| match capability {
-                Capability::Fetch => "http GET",
-                Capability::Send => "http POST and others",
-                Capability::Delete => "http that deletes",
-                Capability::Elsewhere => "http to other hosts",
-                Capability::Pull => "git pull",
-                Capability::Push => "git push",
-                Capability::Login => "ssh to other computers",
-                Capability::Sign => "sign commits",
-                Capability::Run => "run",
-                Capability::Code => "code",
-                Capability::Change => "set and edit",
-                Capability::See => "get",
-            })
+            .map(|(capability, _)| way(*capability))
             .collect();
         if !names.is_empty() {
             lines.push(format!("{title}: {}", names.join(", ")));
         }
     }
     lines
+}
+
+/// How an agent does something.
+fn way(capability: Capability) -> &'static str {
+    match capability {
+        Capability::Fetch => "http GET",
+        Capability::Send => "http POST and others",
+        Capability::Delete => "http that deletes",
+        Capability::Elsewhere => "http to other hosts",
+        Capability::Pull => "git pull",
+        Capability::Push => "git push",
+        Capability::Login => "ssh to other computers",
+        Capability::Sign => "sign commits",
+        Capability::Run => "run",
+        Capability::Code => "code",
+        Capability::Change => "set and edit",
+        Capability::See => "get",
+    }
 }
 
 fn field(field: &FieldSummary) -> String {

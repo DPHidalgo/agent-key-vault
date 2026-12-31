@@ -1,6 +1,6 @@
 // One entry: what it is, whether it still works and what agents can do with it.
 
-import { above, accessEditor, presetOf } from './access.js';
+import { above, accessEditor, CAPABILITIES, presetOf } from './access.js';
 import { ask, button, call, day, fold, fromNow, h, icon, iconButton, menuButton, plural, say } from './dom.js';
 import { canChange, changeKey } from './change.js';
 import { DECISIONS, edit } from './editor.js';
@@ -75,7 +75,7 @@ export function entryPage(view, vault, entry, go) {
 
     h('section', {}, h('h2', {}, 'What agents can do'),
       accessEditor(`entry-${entry.id}`, entry, above(settings, vault), 'Same as vault', view.agents, async (access, agents) => call('save_entry', { vault: vault.id, entry: { ...(await whole()), access, agents } }), hasGit(entry)),
-      rules(entry)),
+      rules(entry), onlyThis(entry, async (only) => call('save_entry', { vault: vault.id, entry: { ...(await whole()), only } }))),
 
     h('section', {}, h('h2', {}, 'Where it can go'),
       entry.hosts.length ? h('p', { class: 'hosts' }, entry.hosts.map((host) => h('code', {}, host))) : h('p', { class: 'hint' }, 'Nowhere yet. The first time an agent needs a new place, you’ll be asked.'),
@@ -95,6 +95,13 @@ function rules({ exceptions = [], perDay }) {
   return h('ul', { class: 'rules' },
     exceptions.map(({ methods, path, decision }) => h('li', {}, h('span', { class: `decision ${decision}` }, names[decision]), h('code', {}, `${methods.join(', ') || 'Any'} ${path}`))),
     perDay > 0 && h('li', {}, h('span', { class: 'decision ask' }, names.ask), `After ${plural(perDay, 'use')} in 24 hours`));
+}
+
+/** What each agent does without asking, where it would have to. */
+function onlyThis({ only = [] }, save) {
+  if (!only.length) return null;
+  return [h('p', { class: 'hint' }, 'Allowed for good, but only exactly this:'), h('ul', { class: 'rules only' }, only.map((one) => h('li', {},
+    h('span', {}, h('strong', {}, one.agent), ` · ${CAPABILITIES[one.capability][0]}`, h('code', {}, one.what)), iconButton('close', `Ask again: ${one.what}`, () => save(only.filter((other) => other !== one))))))];
 }
 
 /** The half of an SSH key that others need, and what's left to do so Git uses the other one. */

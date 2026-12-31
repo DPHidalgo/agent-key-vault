@@ -425,6 +425,7 @@ impl Hub {
             directory: Some(directory),
             may_create: false,
             digest: &digest,
+            same: purpose.same.as_deref(),
             check: &check,
         };
         let caller = self.ssh_caller(&who, line);
