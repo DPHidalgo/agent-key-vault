@@ -106,6 +106,7 @@ impl Vault {
             let now = match stamp(&path) {
                 Some(stamp) => stamp,
                 None => {
+                    self.stamps.remove(&path);
                     self.problem = Some(if is_downloading(&path) {
                         "Downloading…".into()
                     } else {
@@ -125,6 +126,7 @@ impl Vault {
                 }
                 Err(error) => {
                     // It may be half-synced. Leave it alone and look again later.
+                    self.stamps.remove(&path);
                     self.is_too_new |= error.0 == TOO_NEW;
                     self.problem = Some(error.to_string());
                     continue;
@@ -739,6 +741,29 @@ mod tests {
             assert!(!entry.ssh, "the person could have turned it off there");
         }
         assert_eq!(names(&vault), ["One", "Three"]);
+    }
+
+    #[test]
+    fn a_newer_copy_stays_when_another_one_changes() {
+        let folder = tempfile::tempdir().unwrap();
+        let (a, b, backups) = (folder.path().join("a"), folder.path().join("b"), folder.path().join("backups"));
+        let mut one = Vault::create(Contents::new("V"), PASSWORD, &a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let copy = b.join("V.akv");
+        fs::copy(&one.paths[0], &copy).unwrap();
+        one.paths.push(copy.clone());
+        add(&mut one, &backups, "One");
+        let mut two = Vault::load(&one.paths[0]).unwrap();
+        two.unlock(two.file.unlock(PASSWORD).unwrap()).unwrap();
+
+        // A newer app saves one of them, and an app like this one the other.
+        let mut file: serde_json::Value = serde_json::from_slice(&fs::read(&copy).unwrap()).unwrap();
+        file["version"] = 99.into();
+        fs::write(&copy, file.to_string()).unwrap();
+        add(&mut two, &backups, "Two");
+        one.sync(&backups);
+        assert_eq!(names(&one), ["One", "Two"]);
+        assert!(fs::read_to_string(&copy).unwrap().contains("99"), "what it can't read, it doesn't write over");
     }
 
     #[test]
