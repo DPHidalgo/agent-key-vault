@@ -1931,6 +1931,17 @@ pub fn random_text(length: usize) -> String {
     text
 }
 
+/// Text for the person to decide about, with the characters that nobody sees or that change the order of the others. With
+/// them, a command could look like another one.
+fn visible(text: &str) -> String {
+    let is_hidden = |c: char| {
+        let changes_order = matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        let is_nothing = matches!(c, '\u{ad}' | '\u{200b}' | '\u{2028}' | '\u{2029}' | '\u{2060}'..='\u{2064}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}');
+        changes_order || is_nothing || c.is_control() && c != '\n' && c != '\t'
+    };
+    text.chars().map(|c| if is_hidden(c) { c.escape_unicode().to_string() } else { c.into() }).collect()
+}
+
 /// Writes an argument the way a shell would need it, so spaces and quotes are easy to see.
 pub fn quoted(argument: &str) -> String {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || "_./:=@%+,-".contains(c);

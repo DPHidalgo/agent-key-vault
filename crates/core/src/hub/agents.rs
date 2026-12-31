@@ -262,6 +262,10 @@ impl Hub {
         if state.requests.iter().filter(|r| r.state == RequestState::Waiting).count() >= MOST_WAITING {
             return stop("Too many requests are waiting for the user.");
         }
+        let mut kind = kind;
+        if let RequestKind::Access { action: text, .. } | RequestKind::Key { action: text, .. } | RequestKind::Plan { reason: text, .. } = &mut kind {
+            *text = visible(text);
+        }
         let lasts = state.settings().request_minutes as u64 * MINUTE;
         let request = Request {
             id: new_id()[..10].into(),
