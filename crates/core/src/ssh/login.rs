@@ -202,7 +202,8 @@ impl Folder {
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&folder)?;
+        // Nobody can have made it before.
+        builder.recursive(false).create(&folder)?;
         Ok(Folder(folder))
     }
 }

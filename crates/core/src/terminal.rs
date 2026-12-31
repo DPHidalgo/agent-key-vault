@@ -1,14 +1,13 @@
 //! `akv` within reach of a terminal, for scripts and for agents that only have a shell.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use crate::{Error, Result, bail};
 
 /// How far a terminal gets when someone writes `akv`.
 #[derive(Clone, Debug, PartialEq)]
+// There are no links in Windows.
+#[cfg_attr(windows, expect(dead_code))]
 pub(crate) enum Reach {
     Yes,
     No,
@@ -25,7 +24,7 @@ fn is_in_path(folder: &Path) -> bool {
 
 #[cfg(unix)]
 mod system {
-    use std::io::Write;
+    use std::{fs, io::Write};
 
     use super::*;
 
@@ -161,6 +160,8 @@ pub fn install(user: &Path, tool: &Path) -> Result<String> {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
