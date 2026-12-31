@@ -670,6 +670,28 @@
       await log('ok   A server is let in, and can be stopped');
     }
 
+    // A phone that answers when nobody is here
+    document.querySelector('#go-settings').click();
+    await press('Notifications');
+    await press('Connect…');
+    form = await box();
+    type(form.querySelector('input'), 'TELEGRAM_BOT');
+    await press('Next', form);
+    const pairing = await until('the code', () => document.querySelector('dialog .pairing')?.textContent);
+    expect(document.querySelector('dialog .qr path').getAttribute('d'), 'There’s a QR code');
+    await log(`PHONE ${pairing}`);
+    await until('the phone', () => text().includes('Ana gets what agents ask here, from @test_keys_bot'));
+    type(labeled('Ask there').querySelector('select'), '0');
+    while ((await invoke('view')).settings.phoneSeconds !== 0) await pause(50);
+    await log('CONNECTED');
+    await until('a request', () => document.querySelector('#go-requests'));
+    await until('its answer', () => !document.querySelector('#go-requests'));
+    await press('Disconnect…');
+    await press('Disconnect', await box());
+    await closed();
+    await button('Connect…');
+    await log('ok   A phone gets connected, and the person disconnects it');
+
     // Night mode
     await press('Night mode…');
     await press('Good night', await box());

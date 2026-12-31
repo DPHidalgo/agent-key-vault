@@ -447,6 +447,8 @@ button.program[aria-pressed='true'] { background: var(--chosen); }
 .places { display: grid; gap: 10px; }
 .places .card { max-height: 220px; overflow-y: auto; }
 .searching { display: flex; gap: 10px; align-items: center; }
+.qr { justify-self: center; width: 200px; height: 200px; border-radius: 12px; background: #fff; fill: #000; shape-rendering: crispEdges; }
+.pairing { font-weight: 600; letter-spacing: 0.04em; white-space: nowrap; }
 .rescue { padding: 16px 8px; border-radius: 12px; background: var(--sunk); font: 600 15px/1.4 var(--mono); letter-spacing: 0.02em; text-align: center; white-space: pre-wrap; }
 .code-box { font-family: var(--mono); text-transform: uppercase; }
 .code-box::placeholder { text-transform: none; }

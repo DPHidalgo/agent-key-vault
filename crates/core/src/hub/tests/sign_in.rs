@@ -77,7 +77,7 @@ impl Service {
 }
 
 /// A request with its body, as text.
-fn whole(from: &mut impl BufRead) -> String {
+pub(super) fn whole(from: &mut impl BufRead) -> String {
     let mut text = String::new();
     while !text.ends_with("\r\n\r\n") {
         if from.read_line(&mut text).unwrap_or(0) == 0 {

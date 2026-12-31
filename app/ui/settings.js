@@ -2,6 +2,7 @@ import { above, accessEditor, filled, PRESETS } from './access.js';
 import { otherComputers, yourAgents } from './agents.js';
 import { button, call, choices, day, dialog, h, iconButton, menuButton, newPassword, passwordInput, say, select, setting, toggle } from './dom.js';
 import { glyph } from './glyphs.js';
+import { phoneSettings } from './phone.js';
 import { discardSheet, makeSheet, newSheet, showSheet } from './sheet.js';
 
 const MINUTES = { 5: '5 minutes', 15: '15 minutes', 60: '1 hour', 480: '8 hours' };
@@ -127,6 +128,7 @@ const tabs = {
         setting('When an agent needs you', 'Nothing takes the keyboard or appears under your pointer.', select(ways, isMac && settings.alert === 'window' ? 'notification' : settings.alert, (alert) => save({ alert }))),
         toggle('Play a sound', settings.sound, (sound) => save({ sound })).row,
         setting('Refuse by itself after', 'In minutes. The agent is told you didn’t answer.', number(settings.requestMinutes, (requestMinutes) => save({ requestMinutes }), { fallback: 15, max: 1440 }))),
+      phoneSettings(view, save),
       h('div', { class: 'card' },
         setting('Warn before something expires', 'In days.', number(settings.expiryDays, (expiryDays) => save({ expiryDays }), { fallback: 7, max: 365 })),
         setting('Check that everything still works', 'With a harmless request to each service. You hear about it only when something stops working.',

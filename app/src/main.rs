@@ -17,10 +17,8 @@ use std::{
 };
 
 use akv_core::{
-    hub::{Alert, Event, Hub, RequestKind},
-    ipc,
-    model::Capability,
-    paths,
+    hub::{Alert, Event, Hub},
+    ipc, paths,
     peer::{Trust, Verifier},
     ssh,
 };
@@ -113,6 +111,13 @@ fn start(app: &AppHandle) -> akv_core::Result<()> {
     every(TEN_MINUTES, &hub, Hub::revoke_due);
     every(TEN_MINUTES, &hub, Hub::update_due);
     every(Duration::from_secs(60), &hub, Hub::watch);
+    // This one waits for news of its own.
+    let on_phone = hub.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(on_phone.phone_turn());
+        }
+    });
     if std::env::args().any(|a| a == "--hidden") {
         windows::hide_from_dock(app);
     } else {
@@ -135,36 +140,9 @@ fn react(app: &AppHandle, event: Event) {
         }
         Event::Asked(request) => {
             let settings = hub.settings();
-            let (title, text) = match &request.kind {
-                RequestKind::Unlock { name, .. } => (format!("{} needs you to unlock", request.agent), format!("{name} is locked.")),
-                RequestKind::Access { entry_name, action, .. } => {
-                    (format!("{} wants to use {entry_name}", request.agent), action.lines().next().unwrap_or_default().to_string())
-                }
-                RequestKind::Number { .. } => (format!("Is it really {}?", request.agent), "Choose the number it shows you.".into()),
-                RequestKind::Brake { reason } => (format!("{} was stopped", request.agent), reason.clone()),
-                RequestKind::Credentials { request: wanted, sign_in, .. } => {
-                    let what = if sign_in.is_some() { "needs you to sign in to" } else { "needs" };
-                    (format!("{} {what} {}", request.agent, wanted.entry), wanted.reason.clone())
-                }
-                RequestKind::Key { code, .. } => (format!("Which key is for {code}?"), format!("{} wants to use it.", request.agent)),
-                RequestKind::Share { host, .. } => {
-                    (format!("{} wants to share your vault with {host}", request.agent), "Agents there could ask you for what they need.".into())
-                }
-                RequestKind::Organize { steps } => {
-                    (format!("{} wants to tidy up", request.agent), format!("{} to rename, move or delete. You decide about all of it at once.", steps.len()))
-                }
-                RequestKind::Plan { reason, needs, .. } => {
-                    let entries = if let [need] = &needs[..] { need.entry_name.clone() } else { format!("{} entries", needs.len()) };
-                    let text = if reason.is_empty() { "You decide about all of it at once." } else { reason };
-                    (format!("{} needs {entries} for a task", request.agent), text.into())
-                }
-            };
-            // A new host and what can't be undone deserve a proper look, and so does someone the app doesn't know.
-            // Confirming needs the window.
-            let is_known = matches!(request.trust, Trust::Verified | Trust::Confirmed);
-            let is_plain =
-                matches!(&request.kind, RequestKind::Access { new_host: None, outside: None, capabilities, .. } if !capabilities.contains(&Capability::Delete));
-            let is_simple = is_known && is_plain && !settings.confirm;
+            let (title, text) = request.headline();
+            // Someone the app doesn't know deserves a proper look. Confirming needs the window.
+            let is_simple = matches!(request.trust, Trust::Verified | Trust::Confirmed) && request.is_plain() && !settings.confirm;
             // Whoever is asleep will see it on the icon.
             if hub.is_quiet() {
                 return;

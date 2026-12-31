@@ -2,6 +2,7 @@ mod care;
 mod doctor;
 mod log_in;
 mod organize;
+mod phone;
 mod plan;
 mod projects;
 mod review;

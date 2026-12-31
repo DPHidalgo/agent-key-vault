@@ -11,7 +11,7 @@ use akv_core::{
     Error, Result,
     activity::Record,
     dotenv, git,
-    hub::{Answer, Changed, Hub, NightChoice, Settings, Sheet, SignInPage, Users, View, random_text},
+    hub::{Answer, Changed, Hub, NightChoice, PhonePage, Settings, Sheet, SignInPage, Users, View, random_text},
     model::{Access, Capability, Entry, Field, FieldKind, Icon, OAuth, Tested},
     oauth,
     otp::Otp,
@@ -124,6 +124,9 @@ commands! {
     start_sign_in(vault: String, entry: String, request: Option<String>) -> SignInPage { hub => hub.start_sign_in(&vault, &entry, request.as_deref()) }
     paste_sign_in(address: String) { hub => hub.paste_sign_in(&address) }
     stop_sign_in() { hub => { hub.stop_sign_in(); Ok(()) } }
+    start_phone(token: String) -> PhonePage { hub => hub.start_phone(&token) }
+    stop_linking() { hub => { hub.stop_linking(); Ok(()) } }
+    forget_phone() { hub => hub.forget_phone() }
 }
 
 /// Opens the page where the person says yes, in their browser.
@@ -145,6 +148,13 @@ async fn finish_sign_in(hub: App<'_>, page: String, vault: String, entry: String
     let hub = hub.inner().clone();
     let wait = move || hub.finish_sign_in(&page, &vault, &entry, request.as_deref(), &message);
     plain(tauri::async_runtime::spawn_blocking(wait).await.map_err(|e| e.to_string())?)
+}
+
+/// The same with the bot they have to write to.
+#[tauri::command]
+async fn finish_phone(hub: App<'_>, code: String) -> Reply<String> {
+    let hub = hub.inner().clone();
+    plain(tauri::async_runtime::spawn_blocking(move || hub.finish_phone(&code)).await.map_err(|e| e.to_string())?)
 }
 
 /// Doesn't count as someone using the app, because the window asks again every time the code changes.
@@ -538,6 +548,10 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         finish_sign_in,
         paste_sign_in,
         stop_sign_in,
+        start_phone,
+        finish_phone,
+        stop_linking,
+        forget_phone,
         pick_program,
         look_at_program,
         #[cfg(target_os = "macos")]
