@@ -95,9 +95,9 @@ pub(super) struct Permit {
     pub vault: String,
     pub entry: Entry,
     /// The person said yes to exactly this.
-    by_hand: bool,
+    pub by_hand: bool,
     /// Night mode did, so it counts as one of its uses.
-    by_night: bool,
+    pub by_night: bool,
 }
 
 /// Whoever is waiting at the other end.
@@ -173,6 +173,7 @@ impl Hub {
                 self.set(&caller, &entry, field, is_random)
             }
             Op::Edit { entry, changes } => self.edit(&caller, &entry, *changes),
+            Op::Organize { steps } => self.organize_for(&caller, &steps),
             Op::Test { entries } => self.test_for(&caller, &entries),
             Op::Renew { entry } => self.renew_for(&caller, &entry),
             Op::Import { vault, found, save } => self.import(&caller, vault.as_deref(), found, save),
@@ -192,6 +193,7 @@ impl Hub {
                 Some(RequestKind::Unlock { name, .. }) => format!("{name} is locked. The user was asked to unlock it."),
                 Some(RequestKind::Credentials { .. }) => "The user was asked to fill it in.".into(),
                 Some(RequestKind::Brake { reason }) => format!("Agent Key Vault stopped you. {reason} The user was asked if you can go on."),
+                Some(RequestKind::Organize { .. }) => "The user was asked about the whole plan.".into(),
                 _ => "The user was asked for permission.".into(),
             };
             return Err(Stop::Waiting { id: id.into(), message, number: None });
@@ -272,7 +274,7 @@ impl Hub {
     }
 
     /// Returns at once unless the brake stopped the agent.
-    fn wait_while_stopped<'a>(&'a self, mut state: MutexGuard<'a, State>, caller: &Caller) -> Result<MutexGuard<'a, State>, Stop> {
+    pub(super) fn wait_while_stopped<'a>(&'a self, mut state: MutexGuard<'a, State>, caller: &Caller) -> Result<MutexGuard<'a, State>, Stop> {
         while let Some(stopped) = state.stopped.get(caller.agent) {
             let id = stopped.request.clone();
             if Self::waiting(&mut state, &id).is_err() {
@@ -482,7 +484,7 @@ impl Hub {
     }
 
     /// Doesn't wait, because the agent can't show its number while it does.
-    fn ask_for_number(&self, state: &mut State, caller: &Caller, program: Program) -> Stop {
+    pub(super) fn ask_for_number(&self, state: &mut State, caller: &Caller, program: Program) -> Stop {
         let digest = format!("number:{}:{program:?}", caller.agent);
         if let Some((_, _, message)) = state.refusals.iter().find(|(d, until, _)| *d == digest && *until > now()) {
             return Stop::Error(Error(message.clone()));
@@ -649,7 +651,8 @@ impl Hub {
 
     fn store(&self, permit: &Permit, fields: &[Field]) -> Result<()> {
         let mut state = self.lock_state();
-        state.vault(&permit.vault)?.change(&self.backups(), |contents| {
+        let vault = state.home_of(&permit.vault, &permit.entry.id);
+        state.vault(&vault)?.change(&self.backups(), |contents| {
             let mut entry = match contents.entries.iter().find(|e| e.id == permit.entry.id) {
                 Some(entry) => entry.clone(),
                 None if permit.entry.id.is_empty() => Entry::new(&permit.entry.name),

@@ -109,10 +109,20 @@ fn unseal(key: &Key, entry: &str, sealed: &str) -> Option<Vec<Field>> {
 
 impl State {
     /// What an entry had each time its key was replaced, if that key should still be revoked. With the text it's kept as.
-    fn old_versions(&self, entry: &str) -> Vec<(String, Vec<Field>)> {
+    pub(super) fn old_versions(&self, entry: &str) -> Vec<(String, Vec<Field>)> {
+        let Some(old) = self.notes().and_then(|n| n.revoke.get(entry)) else { return vec![] };
+        // Another computer may have moved the entry since, and then it's the key of the vault it was in.
+        let open = |sealed: &String| self.vaults.iter().filter_map(|v| v.open.as_ref()).find_map(|open| unseal(&open.key, entry, sealed));
+        old.versions.iter().filter_map(|sealed| Some((sealed.clone(), open(sealed)?))).collect()
+    }
+
+    /// Keeps them with the key of the vault the entry is in now, because the other one may go away.
+    pub(super) fn keep_old(&mut self, entry: &str, versions: &[Vec<Field>]) {
         let key = self.entry(entry).and_then(|(vault, _)| vault.open.as_ref()).map(|open| &open.key);
-        let (Some(key), Some(old)) = (key, self.notes().and_then(|n| n.revoke.get(entry))) else { return vec![] };
-        old.versions.iter().filter_map(|sealed| Some((sealed.clone(), unseal(key, entry, sealed)?))).collect()
+        let Some(sealed) = key.map(|key| versions.iter().map(|fields| seal(key, entry, fields)).collect::<Vec<_>>()) else { return };
+        if let Some(old) = self.notes_mut().and_then(|n| n.revoke.get_mut(entry)).filter(|_| !sealed.is_empty()) {
+            old.versions = sealed;
+        }
     }
 
     /// Where the old key of an entry has to be revoked.

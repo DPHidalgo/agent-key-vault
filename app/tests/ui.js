@@ -357,6 +357,69 @@
     await closed();
     await title('Client');
 
+    // Entries go there and back, and what's deleted waits
+    const vaultNamed = async (name) => (await invoke('view')).vaults.find((vault) => vault.name === name);
+    const [personal, clientVault] = [(await vaultNamed('Personal')).id, (await vaultNamed('Client')).id];
+    const open = async (vault, name) => {
+      document.querySelector(`#go-${vault}`).click();
+      (await until(`“${name}” in the list`, () => [...document.querySelectorAll('.row-entry')].find((item) => item.textContent.includes(name)))).click();
+      await title(name);
+    };
+    const inVault = async (vault) => (await vaultNamed(vault)).entries.map(({ name }) => name);
+    await open(personal, 'Shop key');
+    await press('Edit');
+    form = await box();
+    expect(labeled('Description', form) && form.querySelector('.known:not([hidden])') === null, 'It says nothing until the vault is another');
+    type(form.querySelector('[aria-label=Vault]'), clientVault);
+    expect(form.innerText.includes('Agents can do the same as before with it'), 'It says what happens');
+    await press('Save', form);
+    await closed();
+    await until('its page to be in the other vault', () => document.querySelector('main .title .link')?.textContent === 'Client' && document.querySelector(`#go-${clientVault}`).getAttribute('aria-current') === 'page');
+    expect(text().includes('Any /v1/*') && (await inVault('Client')).join() === 'Shop key', 'It has everything it had');
+    document.querySelector(`#go-${clientVault}`).click();
+    await title('Client');
+    const tidyUp = async (what, label) => {
+      await press('More', document.querySelector('main'));
+      await press('Move or delete several…');
+      form = await box();
+      type(form.querySelector('select'), what);
+      form.querySelector('.pick input').click();
+      await press(label, form);
+      await closed();
+    };
+    await tidyUp(personal, 'Move');
+    await until('it to be back', () => document.querySelector(`#go-${clientVault} .count`).textContent === '0');
+    await open(personal, 'Weekly');
+    await press('More', document.querySelector('main'));
+    await press('Delete…');
+    form = await box();
+    expect(form.innerText.includes('You can put it back for 30 days'), 'It says it can come back');
+    await press('Delete', form);
+    await closed();
+    document.querySelector(`#go-${personal}`).click();
+    await title('Personal');
+    const waiting = () => [...document.querySelectorAll('main section')].find((item) => item.textContent.startsWith('Deleted in the last 30 days'));
+    expect(!(await inVault('Personal')).includes('Weekly') && (await until('what was deleted', waiting)).textContent.includes('Weekly'), 'It waits there');
+    expect(!JSON.stringify((await vaultNamed('Personal')).trash).includes('filled-in-secret'), 'The window isn’t given its values');
+    await press('Put back', [...waiting().querySelectorAll('.setting')].find((item) => item.textContent.includes('Weekly')));
+    await until('it to be back', () => !waiting()?.textContent.includes('Weekly'));
+    expect((await inVault('Personal')).includes('Weekly'), 'It’s back');
+    await press('Delete “Mercury” for good…');
+    await press('Delete for good', await box());
+    await closed();
+    await until('nothing to put back', () => !waiting());
+
+    // The plan of an agent. Nobody is waiting for this one, so it's made up.
+    const planned = (action, entryName, to) => ({ action, vault: personal, vaultName: 'Personal', entry: entryName, entryName, icon: {}, to, toName: to });
+    card = requestList({ requests: [{ id: 'a-plan', kind: 'organize', agent: 'Codex', trust: 'verified', file: '',
+      steps: [planned('rename', 'key1', 'Stripe test'), planned('move', 'key1', 'Client'), planned('rename', 'Other', 'Another'), planned('delete', 'Old', '')] }] });
+    document.body.append(card);
+    expect([...card.querySelectorAll('li')].map((item) => item.innerText.replace(/\s+/g, ' ')).join() === 'O Old Delete From Personal,K key1 Move from Personal to Client · Rename to Stripe test,O Other Rename to Another', `One line for each entry: ${card.innerText}`);
+    expect(['wants to tidy up 3 entries', 'can put back what’s deleted', 'about all of it at once'].every((part) => card.innerText.includes(part)), 'It says what it means');
+    requestList({ requests: [] });
+    card.remove();
+    await log('ok   Entries move to another vault, and what’s deleted can come back');
+
     // Activity
     document.querySelector('#go-activity').click();
     await until('the records', () => text().includes('/first'));

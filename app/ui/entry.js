@@ -5,6 +5,7 @@ import { ask, button, call, day, fold, fromNow, h, icon, iconButton, menuButton,
 import { canChange, changeKey } from './change.js';
 import { DECISIONS, edit } from './editor.js';
 import { glyph, ring } from './glyphs.js';
+import { COMES_BACK } from './vault.js';
 
 const DAY = 86_400_000;
 
@@ -28,7 +29,7 @@ export function entryPage(view, vault, entry, go) {
   const { settings } = view;
   const target = { vault: vault.id, entry: entry.id };
   const whole = () => call('reveal', target);
-  const remove = () => ask(`Delete “${entry.name}”?`, 'Agents that use it will stop working. Daily backups of the vault keep it for a while.', 'Delete', async () => {
+  const remove = () => ask(`Delete “${entry.name}”?`, `Agents that use it will stop working. ${COMES_BACK}`, 'Delete', async () => {
     await call('delete_entry', target);
     go({ ...view.page, entry: null });
   });

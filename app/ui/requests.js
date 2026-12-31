@@ -102,7 +102,43 @@ export function keyButtons({ keys, code, owner }, choose) {
   ];
 }
 
+const STEPS = {
+  delete: ({ vaultName }) => `From ${vaultName}`,
+  move: ({ vaultName, toName }) => `Move from ${vaultName} to ${toName}`,
+  rename: ({ toName }) => `Rename to ${toName}`,
+};
+/** What a plan does to each entry, in one line. What deletes goes first, because it matters most. */
+export function plannedFor(steps) {
+  const entries = new Map();
+  for (const action of Object.keys(STEPS)) {
+    for (const step of steps.filter((one) => one.action === action)) entries.set(step.entry, [...(entries.get(step.entry) ?? []), step]);
+  }
+  return [...entries.values()].map((all) => ({ ...all[0], isDeleted: all[0].action === 'delete', text: all.map((step) => STEPS[step.action](step)).join(' · ') }));
+}
+const WHAT_CHANGES = {
+  delete: 'You can put back what’s deleted for 30 days, on the page of its vault.',
+  move: 'Agents can do the same as before with what moves.',
+  rename: 'Links with the old names go on working.',
+};
+/** What it means for the person, only about what's in the plan. */
+export const planNotes = (steps) => Object.entries(WHAT_CHANGES).filter(([action]) => steps.some((step) => step.action === action)).map(([, text]) => text).join(' ');
+
 const cards = {
+  organize(request) {
+    const { steps } = request;
+    const entries = plannedFor(steps);
+    const message = messageBox();
+    return [
+      h('h2', {}, agentName(request), ' wants to tidy up ', h('strong', {}, plural(entries.length, 'entry', 'entries'))),
+      doubt(request),
+      h('ul', {}, entries.map(({ icon: image, entryName, text, isDeleted }) => h('li', {}, icon(image, entryName),
+        h('span', {}, h('strong', {}, entryName), isDeleted && [' ', h('span', { class: 'badge bad' }, 'Delete')], h('small', {}, text))))),
+      h('p', { class: 'hint' }, `${planNotes(steps)} You decide about all of it at once.`),
+      message,
+      h('menu', {}, refuse(request, message), button('Do all of it', () => call('answer', { request: request.id, answer: { allow: true, message: message.value } }), { class: 'primary' })),
+    ];
+  },
+
   key(request) {
     return [
       h('h2', {}, h('span', {}, 'Which key is for ', h('strong', {}, codeName(request.code)), '?')),

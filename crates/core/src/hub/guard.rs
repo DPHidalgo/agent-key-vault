@@ -237,7 +237,8 @@ impl State {
         let find = |old_vault: bool, old_entry: bool| {
             self.entries().find_map(|(vault, entry)| {
                 let contents = &vault.open.as_ref()?.contents;
-                let is_vault = vault_name.is_none_or(|wanted| is(&contents.name, &contents.former, wanted, old_vault));
+                // It may have left that vault, too.
+                let is_vault = vault_name.is_none_or(|wanted| is(&contents.name, &contents.former, wanted, old_vault) || old_vault && entry.was_in(wanted));
                 let is_entry = is(&entry.name, &entry.former, entry_name, old_entry);
                 let field = entry.fields.iter().find(|f| f.name == reference.field)?;
                 (is_vault && is_entry).then_some((entry, field))

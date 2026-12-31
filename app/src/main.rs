@@ -155,6 +155,9 @@ fn react(app: &AppHandle, event: Event) {
                 RequestKind::Brake { reason } => (format!("{} was stopped", request.agent), reason.clone()),
                 RequestKind::Credentials { request: wanted, .. } => (format!("{} needs {}", request.agent, wanted.entry), wanted.reason.clone()),
                 RequestKind::Key { code, .. } => (format!("Which key is for {code}?"), format!("{} wants to use it.", request.agent)),
+                RequestKind::Organize { steps } => {
+                    (format!("{} wants to tidy up", request.agent), format!("{} to rename, move or delete. You decide about all of it at once.", steps.len()))
+                }
             };
             // A new host and what can't be undone deserve a proper look, and so does someone the app doesn't know.
             // Confirming needs the window.

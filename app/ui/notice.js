@@ -4,7 +4,7 @@
 import { CAPABILITIES } from './access.js';
 import { agentName, button, call, doubt, filler, h, icon, iconButton, nameOf, numberButtons, passwordInput, place, plural, say, toggle, whyNumber } from './dom.js';
 import { emblem, glyph } from './glyphs.js';
-import { codeName, fillIn, hostOf, keyButtons, waysToLast, whyOnce, WITH_CARE } from './requests.js';
+import { codeName, fillIn, hostOf, keyButtons, plannedFor, planNotes, waysToLast, whyOnce, WITH_CARE } from './requests.js';
 
 const SETTLES_AFTER = 800;
 const SAYS_SO_FOR = 1300;
@@ -131,6 +131,7 @@ const answerEach = (list, reply) => answer(async () => {
 });
 const refuse = (list) => answerEach(list, ({ kind }) => [kind === 'brake' ? STILL_STOPPED : REFUSED, { allow: false }]);
 const letGoOn = (row) => answerEach([row], () => ['It goes on', { allow: true }]);
+const agreeTo = (row) => answerEach([row], () => ['Allowed', { allow: true }]);
 const choose = (row, number) => answer(async () => {
   try {
     await call('answer', { request: row.request.id, answer: { allow: true, number } });
@@ -216,6 +217,19 @@ const cards = {
       allowed > 1 && !newHost && hint(`You’ve already allowed it ${allowed} times.`),
       why ? hint(why) : entry && duration([row.request]),
       actions(button('Refuse', () => refuse([row])), button(why ? 'Allow once' : 'Allow', () => allow([row]), { class: 'primary' })),
+    ];
+  },
+
+  organize(row) {
+    const { steps } = row.request;
+    const entries = plannedFor(steps);
+    return [
+      head(h('span', { class: 'icon large many' }, glyph('all')), [agentName(row.request), ` wants to tidy up ${plural(entries.length, 'entry', 'entries')}`], 'You decide about all of it at once'),
+      doubt(row.request),
+      h('ul', { class: 'plan' }, entries.map(({ icon: image, entryName, text, isDeleted }) => h('li', {}, icon(image, entryName, 'medium'),
+        h('span', {}, h('strong', {}, entryName, isDeleted && h('span', { class: 'tag risky' }, 'Delete')), h('small', {}, text))))),
+      hint(planNotes(steps)),
+      actions(button('Refuse', () => refuse([row])), button('Do all of it', () => agreeTo(row), { class: 'primary' })),
     ];
   },
 
@@ -315,6 +329,7 @@ function listCard() {
         credentials: () => ({ name: request.request.entry.split('/').pop(), line: 'Needs you to fill it in', drawing: 'edit', step: 'Fill in' }),
         number: () => ({ name: request.agent, line: 'Choose the number it shows you', drawing: 'show', step: 'Confirm' }),
         key: () => ({ name: codeName(request.code), line: 'Which key is for it?', drawing: 'key', step: 'Choose' }),
+        organize: () => ({ name: `Tidy up ${plural(plannedFor(request.steps).length, 'entry', 'entries')}`, image: { symbol: '✦' }, line: `${request.agent} has a plan`, drawing: 'show', step: 'See', isRisky: request.steps.some(({ action }) => action === 'delete'), tag: 'Delete' }),
         brake: () => ({ name: request.agent, image: { color: '#ad3527' }, line: `Is stopped. ${request.reason}`, drawing: 'stop', step: 'See' }),
         unlock: () => ({ name: vault?.name ?? 'Agent Key Vault', image: vault?.icon, line: 'Is locked', drawing: 'open', step: 'Unlock' }),
       }[request.kind]();

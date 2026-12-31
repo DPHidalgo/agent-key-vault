@@ -403,7 +403,8 @@ export async function edit(view, vault, entry, saved) {
   const hosts = hostsBox(whole.hosts);
   const inBody = toggle('Also allow it in the body', whole.inBody, null, 'Needed by services that take keys in a form or in JSON. Otherwise only in the URL and headers.');
   const vaults = view.vaults.filter((other) => other.isOpen);
-  const target = select(vaults.map((other) => [other.id, other.name]), vault.id, null, { 'aria-label': 'Vault' });
+  const target = select(vaults.map((other) => [other.id, other.name]), vault.id, null, { 'aria-label': 'Vault', onchange: () => (moves.hidden = !entry || target.value === vault.id) });
+  const moves = h('small', { class: 'known', hidden: true }, 'It moves there when you save. Agents can do the same as before with it, and links to it go on working.');
   const about = h('small', { class: 'known', hidden: true });
 
   let filled = '';
@@ -444,8 +445,8 @@ export async function edit(view, vault, entry, saved) {
   };
 
   const box = dialog(entry ? 'Edit entry' : 'New entry', [
-    h('div', { class: 'heading' }, h('button', { type: 'button', class: 'icon-button', title: 'Change the icon', 'aria-label': 'Change the icon', onclick: () => (picker.row.hidden = !picker.row.hidden) }, picker.preview), name, !entry && vaults.length > 1 && target),
-    names, picker.row, about,
+    h('div', { class: 'heading' }, h('button', { type: 'button', class: 'icon-button', title: 'Change the icon', 'aria-label': 'Change the icon', onclick: () => (picker.row.hidden = !picker.row.hidden) }, picker.preview), name, vaults.length > 1 && target),
+    names, picker.row, about, moves,
     labeled('Description', description),
     h('fieldset', {}, h('legend', {}, 'Lines'), lines.node, h('div', { class: 'row' },
       button([glyph('plus'), 'Line'], () => lines.add().focus(), { class: 'quiet' }),
@@ -456,11 +457,11 @@ export async function edit(view, vault, entry, saved) {
     h('div', { class: 'group' }, labeled('Where it can go', hosts, 'One per line, for web requests, Git and SSH. *.example.com covers every subdomain. Other places need the “Use new places” permission.'), inBody.row),
     parts.nodes,
   ], 'Save', async () => {
-    const vaultId = entry ? vault.id : target.value;
-    const id = await call('save_entry', { vault: vaultId, entry: {
+    const id = await call('save_entry', { vault: entry ? vault.id : target.value, entry: {
       ...whole, ...parts.read(), name: name.value, icon: picker.value, description: description.value, fields: lines.read(), hosts: readHosts(hosts), inBody: inBody.input.checked,
     } });
-    saved?.(vaultId, id);
+    if (entry && target.value !== vault.id) await call('organize', { steps: [{ action: 'move', entry: id, to: target.value }] });
+    saved?.(target.value, id);
   }, { wide: true });
   box.addEventListener('paste', async (event) => {
     if (event.clipboardData.files.length) {
