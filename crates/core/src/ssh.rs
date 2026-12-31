@@ -20,7 +20,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::{
     Error, Result,
-    hub::Hub,
+    hub::{Hub, Offer, Story},
     ipc::{self, Stream},
     model::Capability,
     peer::{self, Peer},
@@ -421,16 +421,36 @@ fn talk(mut stream: Stream, hub: &Arc<Hub>, own: &Path) -> Option<()> {
     }
     let first = Tool::of(&stream);
     let mut other = Other::connect(own);
-    let (mut is_forwarded, mut bound) = (false, None);
+    let (mut is_forwarded, mut bound, mut story) = (false, None, None::<Story>);
     loop {
         let message = read_message(&mut stream)?;
         let reply = match message[0] {
-            LIST => Some(list(&stream, hub, bound.as_ref(), other.ask(&message))),
+            LIST => Some(list(&stream, hub, bound.as_ref(), other.ask(&message), &mut story)),
             SIGN => match read_request(&message[1..]).filter(|(key, ..)| hub.has_ssh_key(key)) {
-                // Someone in another computer, through a session that's open.
-                Some(_) if is_forwarded => None,
-                Some((key, data, flags)) => sign(&stream, hub, first.as_ref(), bound.as_ref(), key, data, flags).ok(),
-                None => other.ask(&message),
+                Some(request) => {
+                    let story = story.get_or_insert_with(|| hub.new_story(&Peer::of(&stream)));
+                    // Someone in another computer, through a session that's open.
+                    let signed = if is_forwarded {
+                        Err(Error("Another computer asked for it through `ssh -A`, and the app doesn't sign for those.".into()))
+                    } else {
+                        sign(&stream, hub, first.as_ref(), bound.as_ref(), request, story)
+                    };
+                    // `ssh` only hears yes or no.
+                    story.outcome = match &signed {
+                        Ok(_) => format!("It used {}. {}", hub.whose(&story.agent, &[request.0]), story.why),
+                        Err(error) => error.0.clone(),
+                    };
+                    story.has_key = signed.is_ok();
+                    hub.keep_story(story);
+                    signed.ok()
+                }
+                None => {
+                    if let Some(story) = &mut story {
+                        story.outcome = "It used a key that isn't in the vault, from the SSH agent the user already had.".into();
+                        hub.keep_story(story);
+                    }
+                    other.ask(&message)
+                }
             },
             EXTENSION => {
                 let mut reader = Reader(&message[1..]);
@@ -466,7 +486,7 @@ fn key_in(file: &str, folder: &Path, user: &Path) -> Option<Vec<u8>> {
     })
 }
 
-fn list(stream: &Stream, hub: &Arc<Hub>, bound: Option<&Bound>, others: Option<Vec<u8>>) -> Vec<u8> {
+fn list(stream: &Stream, hub: &Arc<Hub>, bound: Option<&Bound>, others: Option<Vec<u8>>, story: &mut Option<Story>) -> Vec<u8> {
     let tool = Tool::of(stream).unwrap_or_default();
     let order = if tool.is_ssh() { read_order(&tool.arguments) } else { None };
     let route = order.as_ref().and_then(|order| find_route(&tool.file, order, hub.user()));
@@ -475,7 +495,13 @@ fn list(stream: &Stream, hub: &Arc<Hub>, bound: Option<&Bound>, others: Option<V
         let named = order.files.iter().chain(&route.files).filter_map(|file| key_in(file, Path::new(&tool.directory), hub.user())).collect();
         Search { host: route.address(), code: git_command(&order.command), purpose, named, is_only: order.is_only || route.is_only }
     });
-    let ours = hub.ssh_keys(&Peer::of(stream), search.as_ref(), &tool.directory, &|| ipc::is_connected(stream));
+    let peer = Peer::of(stream);
+    let Offer { keys: ours, why } = hub.ssh_keys(&peer, search.as_ref(), &tool.directory, &|| ipc::is_connected(stream));
+    if tool.is_ssh() {
+        let story = story.get_or_insert_with(|| hub.new_story(&peer));
+        story.offered(search.as_ref(), &ours, hub.whose(&story.agent, &ours.iter().map(|(key, _)| &key[..]).collect::<Vec<_>>()), why);
+        hub.keep_story(story);
+    }
     let mut others = others.as_deref().and_then(|m| m.strip_prefix(&[LISTED])).unwrap_or_default();
     let count = Reader(others).number().unwrap_or(0);
     others = others.get(4..).unwrap_or_default();
@@ -483,13 +509,21 @@ fn list(stream: &Stream, hub: &Arc<Hub>, bound: Option<&Bound>, others: Option<V
     reply.extend((ours.len() as u32 + count).to_be_bytes());
     for (key, name) in ours {
         put(&mut reply, &key);
-        put(&mut reply, name.as_bytes());
+        // If the signature fails, `ssh` shows this and nothing else.
+        put(&mut reply, if tool.is_ssh() { format!("{name} (if it fails, run: akv why)") } else { name }.as_bytes());
     }
     reply.extend(others);
     reply
 }
 
-fn sign(stream: &Stream, hub: &Arc<Hub>, first: Option<&Tool>, bound: Option<&Bound>, key: &[u8], data: &[u8], flags: u32) -> Result<Vec<u8>> {
+fn sign(
+    stream: &Stream,
+    hub: &Arc<Hub>,
+    first: Option<&Tool>,
+    bound: Option<&Bound>,
+    (key, data, flags): (&[u8], &[u8], u32),
+    story: &mut Story,
+) -> Result<Vec<u8>> {
     // The two kinds of RSA signature. With anything else there, it isn't SSH who wrote this.
     if ![0, 2, 4].contains(&flags) {
         return Err(Error("That isn't something the app signs.".into()));
@@ -497,6 +531,9 @@ fn sign(stream: &Stream, hub: &Arc<Hub>, first: Option<&Tool>, bound: Option<&Bo
     // Someone could open the connection, write in it and then leave it to the real `ssh`.
     let tool = Tool::of(stream).filter(|tool| Some(tool) == first).unwrap_or_default();
     let purpose = purpose(data, &tool, bound, &|order| find_route(&tool.file, order, hub.user()))?;
+    story.action = purpose.action.clone();
+    story.outcome = "The user may have to say yes, and it's waiting for that.".into();
+    hub.keep_story(story);
     let signature = hub.sign_for_ssh(key, data, flags, &purpose, &tool.directory, &Peer::of(stream), &|| ipc::is_connected(stream))?;
     let mut reply = vec![SIGNED];
     put(&mut reply, &signature);
@@ -756,7 +793,7 @@ mod tests {
         };
         hub.save_entry(&vault, another).unwrap();
         entry.repos = vec![format!("ssh://127.0.0.1:{port}{}", path("code.git"))];
-        hub.save_entry(&vault, entry).unwrap();
+        entry.id = hub.save_entry(&vault, entry.clone()).unwrap();
         // Without the person's settings or keys.
         let options = format!("-v -oIdentityFile=none -oStrictHostKeyChecking=no -oUserKnownHostsFile='{}' -oBatchMode=yes", path("known"));
         let ssh = format!("core.sshCommand=/usr/bin/ssh {options}");
@@ -771,7 +808,25 @@ mod tests {
             assert!(is_fine, "{text}");
         }
         let text = &results[0].1;
-        assert!(text.contains("Offering public key: Code ") && !text.contains("Another"), "{text}");
+        assert!(text.contains("Offering public key: Code (if it fails, run: akv why) ") && !text.contains("Another"), "{text}");
+        // Later there's a way to know what happened, also when the server doesn't know the key.
+        entry.access.insert(Capability::Login, Decision::Never);
+        hub.save_entry(&vault, entry.clone()).unwrap();
+        assert!(!run("git", &["-C", &path("copy"), "-c", &ssh, "push", "-q", "origin", "HEAD:other"]).0);
+        std::fs::write(path("allowed"), "").unwrap();
+        assert!(!run("git", &["-C", &path("copy"), "-c", &ssh, "fetch", "-q"]).0);
+        let stories = hub.stories();
+        let expected = [
+            ("Sign a Git commit", "It used Main/Code."),
+            ("git-upload-pack", "It used Main/Code. It's the one for 127.0.0.1:"),
+            ("git-receive-pack", "so it counts as logging in."),
+            ("git-receive-pack", "The user's settings say “Code” can't be used to log in"),
+            ("Log in to 127.0.0.1", "It offered Main/Code, and the server took none."),
+        ];
+        assert_eq!(stories.len(), expected.len(), "{stories:?}");
+        for ((action, outcome), expected) in stories.iter().zip(expected) {
+            assert!(action.contains(expected.0) && outcome.contains(expected.1), "{action}: {outcome}");
+        }
         let (records, _) = hub.activity("Code", 10).unwrap();
         assert!(records.iter().any(|r| r.action.contains("git-receive-pack")) && records.iter().any(|r| r.action.starts_with("Sign a Git")), "{records:?}");
     }

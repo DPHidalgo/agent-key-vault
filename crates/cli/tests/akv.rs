@@ -668,4 +668,6 @@ fn signs_commits_with_a_key_of_the_vault() {
     let (code, said) = app.akv(&["-Y", "sign", "-n", "git", "-f", public.to_str().unwrap(), text.to_str().unwrap()]);
     assert_eq!(code, 0, "{said}");
     assert!(std::fs::read_to_string(text.with_extension("sig")).unwrap().contains("BEGIN SSH SIGNATURE"));
+    let (code, said) = app.akv(&["why"]);
+    assert!(code == 0 && said.starts_with("Sign a Git commit or tag, just now:\n  It used Main/Commits."), "{said}");
 }

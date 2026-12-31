@@ -599,9 +599,9 @@ fn signs_for_git_with_permission() {
     let codex = signed("Codex");
     let connected = || true;
     let to = |host: &str| Search { host: host.into(), ..Default::default() };
-    let keys = app.hub.ssh_keys(&codex, Some(&to("github.com")), "/code", &connected);
+    let keys = app.hub.ssh_keys(&codex, Some(&to("github.com")), "/code", &connected).keys;
     assert_eq!(keys.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(), ["GitHub"]);
-    assert_eq!(app.hub.ssh_keys(&codex, Some(&to("example.com")), "/code", &connected).len(), 2, "maybe it's for one of them");
+    assert_eq!(app.hub.ssh_keys(&codex, Some(&to("example.com")), "/code", &connected).keys.len(), 2, "maybe it's for one of them");
     let public = keys[0].0.clone();
     let purpose =
         |capability, host: &str| Purpose { capability, host: host.into(), action: format!("{capability:?}"), path: "/me/code.git/x".into(), is_fake: false };
@@ -681,7 +681,7 @@ fn asks_once_which_key_is_for_some_code() {
     };
     let list = |search: Search| {
         let hub = app.hub.clone();
-        thread::spawn(move || hub.ssh_keys(&signed("Codex"), Some(&search), "/code", &|| true))
+        thread::spawn(move || hub.ssh_keys(&signed("Codex"), Some(&search), "/code", &|| true).keys)
     };
     let names = |keys: Vec<(Vec<u8>, String)>| keys.into_iter().map(|(_, name)| name).collect::<Vec<_>>();
 
@@ -714,4 +714,75 @@ fn asks_once_which_key_is_for_some_code() {
     assert_eq!(names(list(Search { named: vec![vec![1], me], ..search("other") }).join().unwrap()), ["Me"]);
     assert_eq!(list(Search { is_only: true, ..search("other") }).join().unwrap().len(), 2);
     assert_eq!(list(Search { code: None, ..search("other") }).join().unwrap().len(), 2);
+}
+
+#[test]
+fn says_what_happened_with_git_and_ssh() {
+    let app = app();
+    let why_as = |who: &str| app.hub.handle(Call { op: Op::Why, wait: 0 }, &signed(who), &|| true).message.unwrap();
+    let why = || why_as("Codex");
+    assert!(why().contains("that's off in the app's settings"));
+    app.hub.set_settings(Settings { ssh: true, ..app.hub.settings() }).unwrap();
+    assert!(why().contains("has asked the app for a key yet") && why().contains("None of the entries you can use has an SSH key."));
+    let key = sign::new_ssh_key("me");
+    app.add("Work", |e| {
+        e.hosts = vec!["code.example.com:2222".into(), "api.github.com".into()];
+        e.fields = vec![Field::new("SSH_KEY", &key, FieldKind::Secret)];
+        e.access = [(Capability::Pull, Decision::Always), (Capability::Push, Decision::Never)].into();
+        e.tested = Some(Tested { account: "octocat".into(), ..Tested::new(Verdict::Works, "Works") });
+    });
+    app.add("Lost", |e| e.fields = vec![Field::new("SSH_KEY", &sign::new_ssh_key("me"), FieldKind::Secret)]);
+    app.add("Secret", |e| {
+        e.fields = vec![Field::new("SSH_KEY", &sign::new_ssh_key("me"), FieldKind::Secret)];
+        e.access = Capability::ALL.map(|c| (c, Decision::Never)).into();
+    });
+    let public = |name: &str| sign::public_of(&app.entry(name).fields[0].value, None).unwrap();
+    let text = why();
+    assert!(text.contains("when they go to: code.example.com, github.com."), "{text}");
+    assert!(text.contains("so they aren't used: Main/Lost.") && !text.contains("Secret"), "{text}");
+
+    let purpose = |capability| Purpose {
+        capability,
+        host: "code.example.com:2222".into(),
+        action: format!("{capability:?} acme/app.git\nat code.example.com:2222"),
+        path: "/acme/app.git/x".into(),
+        is_fake: false,
+    };
+    let tell = |capability| {
+        let mut story = app.hub.new_story(&signed("Codex"));
+        let search = Search {
+            host: "code.example.com:2222".into(),
+            code: Some((capability, "acme/app.git".into())),
+            purpose: Some(purpose(capability)),
+            ..Default::default()
+        };
+        let offer = app.hub.ssh_keys(&signed("Codex"), Some(&search), "/code", &|| true);
+        story.offered(Some(&search), &offer.keys, app.hub.whose("Codex", &[&offer.keys[0].0]), offer.why);
+        app.hub.keep_story(&story);
+        story
+    };
+    tell(Capability::Pull);
+    let text = why();
+    assert!(text.starts_with("Pull acme/app.git at code.example.com:2222, just now:\n  It offered Main/Work (octocat), and the server took none."), "{text}");
+    assert!(text.contains("the only key you can use there") && !text.contains("--repo"), "{text}");
+    let mut story = tell(Capability::Pull);
+    (story.has_key, story.outcome) = (true, format!("It used {}.", app.hub.whose("Codex", &[&public("Work")])));
+    app.hub.keep_story(&story);
+    assert!(why().contains("  It used Main/Work (octocat).") && why().contains("--repo github.com/OWNER"), "{}", why());
+    assert_eq!(app.hub.stories().len(), 2, "it's the same story, a bit later");
+    // Each agent only hears about itself, and about entries it can use.
+    assert!(!why_as("Claude Code").contains("acme"));
+    assert_eq!(app.hub.whose("Codex", &[&public("Secret")]), "");
+    let refused = app.hub.sign_for_ssh(&public("Secret"), b"data", 0, &purpose(Capability::Pull), "/code", &signed("Codex"), &|| true);
+    assert_eq!(refused.unwrap_err().0, "That key is in an entry you can't use.");
+    for _ in 0..30 {
+        tell(Capability::Push);
+    }
+    assert_eq!((app.hub.stories().len(), why().matches("Push acme").count()), (20, 5));
+
+    app.hub.set_paused(true);
+    assert!(why().contains("paused"));
+    app.hub.set_paused(false);
+    app.hub.lock();
+    assert!(why().contains("is locked") && !why().contains("Work"));
 }

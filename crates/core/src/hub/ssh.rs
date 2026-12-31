@@ -8,13 +8,78 @@ use super::{
 };
 use crate::{
     peer::Peer,
+    proto::Reply,
     repos,
     sign::{self, Key as PrivateKey},
     ssh::{self, Purpose, Search},
+    when,
 };
 
 /// Servers close the door after two minutes. If the person says yes later, it counts for when Git tries again.
 const PATIENCE: Duration = Duration::from_secs(100);
+/// How many times that Git or SSH wanted a key are remembered, and how many are told at once.
+const MOST_STORIES: usize = 20;
+const MOST_TOLD: usize = 5;
+
+/// The keys a server gets to see.
+#[derive(Debug, Default)]
+pub(crate) struct Offer {
+    /// The public half of each one, and the name of its entry.
+    pub keys: Vec<(Vec<u8>, String)>,
+    /// Why those, or why none.
+    pub why: String,
+}
+
+/// What happened one time that Git or SSH wanted a key. The program that asks only hears yes or no.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Story {
+    id: String,
+    time: u64,
+    pub agent: String,
+    /// What it was for.
+    pub action: String,
+    /// Why it was those keys and not others.
+    pub why: String,
+    pub outcome: String,
+    /// It was for some code, and it got a key.
+    is_code: bool,
+    pub has_key: bool,
+}
+
+impl Story {
+    /// What there is to say from when the server sees the keys until it takes one. `names` are the ones of their entries.
+    pub fn offered(&mut self, search: Option<&Search>, keys: &[(Vec<u8>, String)], names: String, why: String) {
+        let purpose = search.and_then(|search| search.purpose.as_ref());
+        self.is_code = search.is_some_and(|search| search.code.is_some());
+        self.action = match (search, purpose) {
+            (_, Some(purpose)) => purpose.action.clone(),
+            (Some(search), None) => format!("Log in to {} with SSH", search.host),
+            (None, None) => "Log in with SSH, and the app can't tell where".into(),
+        };
+        let is_for_others = search.is_some_and(|search| search.is_only && !keys.iter().any(|(key, _)| search.named.contains(key)));
+        self.outcome = if keys.is_empty() {
+            why.clone()
+        } else if is_for_others {
+            "The command or the SSH settings only let it use the keys they name (IdentitiesOnly), and those aren't in the vault.".into()
+        } else {
+            format!("It offered {names}, and the server took none. Their public half has to be registered there, and `akv show ENTRY` has it. {why}")
+        };
+        self.why = why;
+        if self.is_code && purpose.is_none() {
+            self.why += " Its options or the SSH settings could do more than Git needs, so it counts as logging in.";
+        }
+    }
+
+    fn text(&self) -> String {
+        let action: String = self.action.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+        format!(
+            "{action}, {}:
+  {}",
+            when::ago(self.time),
+            self.outcome.trim()
+        )
+    }
+}
 
 /// The public half of an entry's SSH key, for services that ask for it.
 pub(super) fn public_line(entry: &Entry) -> Option<String> {
@@ -35,6 +100,18 @@ fn purpose_digest(agent: &str, name: &str, purpose: &Purpose) -> String {
 /// Whether an entry is for a server. If it says no port, any will do.
 fn is_for(entry: &Entry, server: &str) -> bool {
     http::is_for(entry, server) || server.rsplit_once(':').is_some_and(|(host, _)| http::is_for(entry, host))
+}
+
+/// Where SSH can go with the key of an entry, without ports.
+fn servers_of(entry: &Entry) -> impl Iterator<Item = &str> {
+    entry.hosts.iter().map(|host| if host == "api.github.com" { "github.com" } else { host.split(':').next().unwrap_or_default() })
+}
+
+fn text_of(stop: Stop) -> String {
+    match stop {
+        Stop::Error(error) => error.0,
+        Stop::Waiting { message, .. } => format!("{message} They haven't answered yet. Once they do, run the same command again."),
+    }
 }
 
 impl State {
@@ -71,30 +148,42 @@ impl Hub {
 
     /// The keys whoever asks could use, with only their public half. The one for that code, or the ones for that server, if
     /// there are any. If only the person knows which one it is, they're asked once.
-    pub(crate) fn ssh_keys(&self, peer: &Peer, search: Option<&Search>, directory: &str, line: &dyn Line) -> Vec<(Vec<u8>, String)> {
+    pub(crate) fn ssh_keys(&self, peer: &Peer, search: Option<&Search>, directory: &str, line: &dyn Line) -> Offer {
         self.touch();
         let who = peer.agent(&self.lock_state().settings().programs);
-        let Ok(mut state) = self.wait_for_unlock(self.lock_state(), &self.ssh_caller(&who, line), None) else { return vec![] };
+        let mut state = match self.wait_for_unlock(self.lock_state(), &self.ssh_caller(&who, line), None) {
+            Ok(state) => state,
+            Err(stop) => return Offer { why: text_of(stop), ..Default::default() },
+        };
         let who = peer.agent(&state.settings().programs);
         let caller = self.ssh_caller(&who, line);
         let (mut has_looked, mut asked) = (false, None::<String>);
         loop {
             let mut keys = state.ssh_keys(&who.name, search.map(|search| search.host.as_str()));
-            let known = |keys: Vec<(PossibleKey, Entry, Vec<u8>)>| keys.into_iter().map(|(key, _, public)| (public, key.name)).collect();
-            let Some(search) = search else { return known(keys) };
+            let offer = |keys: Vec<(PossibleKey, Entry, Vec<u8>)>, why: &str| Offer {
+                keys: keys.into_iter().map(|(key, _, public)| (public, key.name)).collect(),
+                why: why.into(),
+            };
+            if keys.is_empty() {
+                return offer(keys, "None of the entries you can use has an SSH key.");
+            }
+            let Some(search) = search else { return offer(keys, "") };
             // Someone already chose one, in the settings or in the command.
             if keys.iter().any(|(.., public)| search.named.contains(public)) {
                 keys.retain(|(.., public)| search.named.contains(public));
-                return known(keys);
+                return offer(keys, "The command or the SSH settings name it.");
             }
-            let Some((capability, path)) = search.code.as_ref().filter(|_| !search.is_only) else { return known(keys) };
+            let Some((capability, path)) = search.code.as_ref().filter(|_| !search.is_only) else { return offer(keys, "") };
             let address = repos::address(&search.host, path);
             let (chosen, is_sure) = repos::choose(&keys.iter().map(|(_, entry, _)| entry).collect::<Vec<_>>(), &address);
+            let is_alone = keys.len() == 1;
             let mut position = 0..;
             keys.retain(|_| chosen.contains(&position.next().unwrap_or_default()));
             if is_sure {
-                return known(keys);
+                let why = if is_alone { "It's the only key you can use there.".into() } else { format!("It's the one for {address}.") };
+                return offer(keys, &why);
             }
+            let unknown = format!("Nobody has said which key is for {address}, so it was all of them.");
             if !has_looked {
                 has_looked = true;
                 if *capability == Capability::Pull && ssh::knows(&search.host) {
@@ -102,7 +191,7 @@ impl Hub {
                     drop(state);
                     if is_known || repos::is_public(&address) {
                         self.lock_state().public_code.insert(address);
-                        return known(keys);
+                        return offer(keys, "Anyone can get that code, so any key will do.");
                     }
                 } else {
                     drop(state);
@@ -112,13 +201,13 @@ impl Hub {
                 continue;
             }
             let digest = digest(&(&who.name, "key", &address));
-            if state.refusals.iter().any(|(d, until, _)| *d == digest && *until > now()) {
-                return vec![];
+            if let Some((_, _, message)) = state.refusals.iter().find(|(d, until, _)| *d == digest && *until > now()) {
+                return offer(vec![], &format!("It asked which key is for {address}. {message}"));
             }
             let is_waiting = |id: &String| state.requests.iter().any(|r| r.id == *id && r.state == RequestState::Waiting);
             // With nobody there, the server takes the first one it knows, whoever it belongs to.
             if state.is_quiet() || asked.as_ref().is_some_and(|id| !is_waiting(id)) {
-                return known(keys);
+                return offer(keys, &unknown);
             }
             let kind = RequestKind::Key {
                 owner: repos::owner(&address).into(),
@@ -128,10 +217,10 @@ impl Hub {
                 keys: keys.iter().map(|(key, ..)| key.clone()).collect(),
                 purpose: search.purpose.clone().filter(|purpose| !purpose.is_fake),
             };
-            let Ok(id) = self.ask(&mut state, &who, kind, digest) else { return known(keys) };
+            let Ok(id) = self.ask(&mut state, &who, kind, digest) else { return offer(keys, &unknown) };
             state = match self.pause(state, &caller, &id) {
                 Ok(state) => state,
-                Err(_) => return known(keys),
+                Err(_) => return offer(keys, &unknown),
             };
             asked = Some(id);
         }
@@ -193,6 +282,76 @@ impl Hub {
         self.lock_state().entries().any(|(_, entry)| public(entry).is_some_and(|public| public == key))
     }
 
+    /// The entries some keys are from, and the account of each one if a server has said it.
+    pub(crate) fn whose(&self, agent: &str, keys: &[&[u8]]) -> String {
+        let found = self.lock_state().ssh_keys(agent, None).into_iter().filter(|(.., public)| keys.contains(&&public[..]));
+        let name = |key: PossibleKey| {
+            let account = if key.account.is_empty() { String::new() } else { format!(" ({})", key.account) };
+            format!("{}/{}{account}", key.vault_name, key.name)
+        };
+        found.map(|(key, ..)| name(key)).collect::<Vec<_>>().join(", ")
+    }
+
+    pub(crate) fn new_story(&self, peer: &Peer) -> Story {
+        Story { id: new_id(), time: now(), agent: peer.agent(&self.lock_state().settings().programs).name, ..Default::default() }
+    }
+
+    /// Remembers how a story goes on, until the app closes.
+    pub(crate) fn keep_story(&self, story: &Story) {
+        let mut state = self.lock_state();
+        state.stories.retain(|old| old.id != story.id);
+        state.stories.push(story.clone());
+        let extra = state.stories.len().saturating_sub(MOST_STORIES);
+        state.stories.drain(..extra);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stories(&self) -> Vec<(String, String)> {
+        self.lock_state().stories.iter().map(|story| (story.action.clone(), story.outcome.clone())).collect()
+    }
+
+    /// What happened the last times that Git and SSH wanted a key for this agent, and what they need to get one.
+    pub(super) fn why(&self, caller: &Caller) -> Reply {
+        let state = self.lock_state();
+        let reply = |text: &str| Reply { message: Some(text.into()), ..Default::default() };
+        if !state.config.ssh {
+            return reply("Git and SSH don't use the keys in the vault, because that's off in the app's settings. The user can turn it on there.");
+        } else if state.paused {
+            return reply("The user paused access for agents, so there are no keys for Git and SSH.");
+        } else if state.keyring.is_none() {
+            return reply("Agent Key Vault is locked, so there are no keys for Git and SSH until the user unlocks it.");
+        }
+        let told: Vec<_> = state.stories.iter().rev().filter(|story| story.agent == caller.agent).take(MOST_TOLD).collect();
+        let mut lines: Vec<_> = told.iter().map(|story| story.text()).collect();
+        if told.is_empty() {
+            lines.push("Neither Git nor SSH has asked the app for a key yet. Git only does it for addresses like git@github.com:OWNER/CODE.git.".into());
+        }
+        if told.iter().any(|story| story.is_code && story.has_key) {
+            lines.push(
+                "If a server says that some code doesn't exist, the account of that key can't see it. Say which key is for it with                  `akv edit ENTRY --repo github.com/OWNER`, or ask the user."
+                    .into(),
+            );
+        }
+        let keys = state.ssh_keys(caller.agent, None);
+        let servers: BTreeSet<_> = keys.iter().flat_map(|(_, entry, _)| servers_of(entry)).collect();
+        if keys.is_empty() {
+            lines.push("None of the entries you can use has an SSH key.".into());
+        } else if !servers.is_empty() {
+            lines.push(format!("They ask the app for a key when they go to: {}.", servers.into_iter().collect::<Vec<_>>().join(", ")));
+        }
+        let lost: Vec<_> = keys.iter().filter(|(_, entry, _)| entry.hosts.is_empty()).map(|(key, ..)| format!("{}/{}", key.vault_name, key.name)).collect();
+        if !lost.is_empty() {
+            lines.push(format!(
+                "Nobody has said which server these are for, so they aren't used: {}. Add it with `akv edit ENTRY --host HOST`.",
+                lost.join(", ")
+            ));
+        }
+        reply(&lines.join(
+            "
+",
+        ))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn sign_for_ssh(
         &self,
@@ -206,8 +365,9 @@ impl Hub {
     ) -> Result<Vec<u8>> {
         let state = self.lock_state();
         let who = peer.agent(&state.settings().programs);
-        let found = state.entries().find(|(_, entry)| public(entry).is_some_and(|public| public == key));
-        let name = found.map(|(vault, entry)| format!("{}/{}", vault.name(), entry.name)).ok_or_else(|| Error("That key isn't in the vault.".into()))?;
+        // Whoever asks can hear about this later, so the names of the others stay out.
+        let found = state.ssh_keys(&who.name, None).into_iter().find(|(.., public)| public == key);
+        let name = found.map(|(key, ..)| format!("{}/{}", key.vault_name, key.name)).ok_or_else(|| Error("That key is in an entry you can't use.".into()))?;
         drop(state);
         let digest = purpose_digest(&who.name, &name, purpose);
         let check = |entry: &Entry| {
@@ -240,10 +400,7 @@ impl Hub {
             self.used(&caller, &[permit], &purpose.action, "Allowed");
             Ok(signature)
         });
-        result.map_err(|stop| match stop {
-            Stop::Error(error) => error,
-            Stop::Waiting { message, .. } => Error(message),
-        })
+        result.map_err(|stop| Error(text_of(stop)))
     }
 
     /// Keeps the person's SSH settings up to date with the entries, if they want Git and SSH to use them.
@@ -259,8 +416,7 @@ impl Hub {
         let mut hosts: Vec<String> = Vec::new();
         if is_wanted {
             for (_, entry) in state.entries().filter(|(_, e)| e.ssh_key().is_some()) {
-                let host = |host: &String| if host == "api.github.com" { "github.com" } else { host.split(':').next().unwrap_or_default() }.to_string();
-                hosts.extend(entry.hosts.iter().map(host));
+                hosts.extend(servers_of(entry).map(String::from));
             }
             hosts.sort();
             hosts.dedup();

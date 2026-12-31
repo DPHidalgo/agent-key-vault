@@ -70,6 +70,7 @@ fn instructions() -> String {
          - For web APIs use http_request with {{{{FIELD}}}} placeholders.\n\
          - To send or save files, or for answers that take more than a minute, run in your shell: '{tool}' http ENTRY METHOD URL -F file=@PATH -o FILE\n\
          - For command line tools that need a key, run in your shell: '{tool}' run -e ENTRY -- COMMAND\n\
+         - Git and SSH can take their keys from the app by themselves. Run them as always, without options or settings about keys. If one fails, '{tool}' why says what happened and what to do.
          - If you don't trust what a command does with a key, add --fake after run: it gets a made-up one, and the app puts the real one in its https requests.\n\
          - In .env files, write links instead of values: API_KEY=akv://Entry/FIELD, and run with '{tool}' run --env-file .env -- COMMAND\n\
          - If the user asks you to save the keys on this computer, call scan_credentials with save \"working\". It finds them, checks which still work and saves those, without showing them to you. Don't read the files yourself. Don't change or delete the originals unless the user asks.\n\
