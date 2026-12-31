@@ -57,6 +57,14 @@ const cards = {
     }, { class: 'primary' })],
   }),
 
+  careful: ({ vault, entry, name }) => {
+    const answer = (careful) => call('set_careful', { vault, entry, careful });
+    return {
+      drawing: 'guard', title: `Handle ${name} with care?`, text: 'A mistake with it can cost money, and agents can do more than read without asking you. With care, that always asks.',
+      controls: [button('Leave it as it is', () => answer(false)), button('Handle with care', () => answer(true), { class: 'primary' })],
+    };
+  },
+
   unused: ({ vault, entry, name, since, ...suggestion }, view, go) => ({
     drawing: 'trash', title: `Do you still need ${name}?`, text: `Nobody has used it since ${new Date(since).toLocaleDateString('en', { day: 'numeric', month: 'long' })}.`,
     controls: [dismiss('Keep it', suggestion), button('See it', () => go({ name: 'all', entry })), button('Delete…', () =>

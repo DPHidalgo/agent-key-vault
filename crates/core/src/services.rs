@@ -465,6 +465,57 @@ pub fn of_entry(entry: &Entry) -> Option<&'static Service> {
     SERVICES.iter().filter(goes_to).find(start).or_else(|| SERVICES.iter().find(goes_to)).or_else(|| named_after(entry))
 }
 
+/// Services that move money or run up bills, by name and by where they live. A sandbox is always somewhere else, except in
+/// Stripe, where the key tells.
+const COSTLY: &[(&str, &str)] = &[
+    ("stripe", "api.stripe.com"),
+    ("paddle", "api.paddle.com"),
+    ("mercury", "mercury.com"),
+    ("wise", "wise.com"),
+    ("transferwise", "transferwise.com"),
+    ("paypal", "paypal.com"),
+    ("braintree", "braintreegateway.com"),
+    ("revolut", "revolut.com"),
+    ("square", "squareup.com"),
+    ("adyen", "adyen.com"),
+    ("adyen", "adyenpayments.com"),
+    ("gocardless", "gocardless.com"),
+    ("mollie", "mollie.com"),
+    ("klarna", "klarna.com"),
+    ("sumup", "sumup.com"),
+    ("redsys", "redsys.es"),
+    ("qonto", "qonto.com"),
+    ("brex", "brex.com"),
+    ("airwallex", "airwallex.com"),
+    ("payoneer", "payoneer.com"),
+    ("coinbase", "coinbase.com"),
+    ("binance", "binance.com"),
+    ("kraken", "kraken.com"),
+    ("aws", "amazonaws.com"),
+];
+const COSTLY_STARTS: &[&str] = &["sk_live_", "rk_live_", "pdl_live_", "AKIA", "ASIA"];
+const TEST_STARTS: &[&str] = &["sk_test_", "rk_test_", "pdl_sdbx_"];
+const TEST_WORDS: &[&str] = &["test", "tests", "testing", "sandbox", "playground", "demo", "dev", "development", "staging"];
+
+/// Whether a mistake with it can cost money, so it's better to handle it with care.
+pub fn is_costly(entry: &Entry) -> bool {
+    let starts = |starts: &[&str]| entry.fields.iter().any(|f| starts.iter().any(|start| f.value.starts_with(start)));
+    let words = |text: &str| -> Vec<String> { text.split(|c: char| !c.is_alphanumeric()).map(str::to_lowercase).collect() };
+    let is_test = |text: &str| words(text).iter().any(|word| TEST_WORDS.contains(&word.as_str()));
+    let is_at = |host: &String, home: &str| host.strip_suffix(home).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'));
+    if starts(COSTLY_STARTS) {
+        return true;
+    }
+    if starts(TEST_STARTS) || is_test(&entry.name) || entry.fields.iter().all(|f| f.kind == FieldKind::Text) {
+        return false;
+    }
+    if entry.hosts.is_empty() {
+        let name = words(&entry.name);
+        return COSTLY.iter().any(|(word, _)| name.iter().any(|w| w == word));
+    }
+    entry.hosts.iter().any(|host| !is_test(host) && COSTLY.iter().any(|(_, home)| is_at(host, home)))
+}
+
 /// The keys that only sign are often saved without saying where they go. Those of Apple are easy to tell by their lines.
 fn named_after(entry: &Entry) -> Option<&'static Service> {
     let words = entry.name.to_lowercase().replace([' ', '-'], "_");
@@ -481,6 +532,34 @@ fn named_after(entry: &Entry) -> Option<&'static Service> {
 mod tests {
     use super::*;
     use crate::http;
+
+    #[test]
+    fn knows_what_can_cost_money() {
+        for (name, host, value, is_known) in [
+            ("Stripe", "api.stripe.com", "sk_live_0123", true),
+            ("Stripe", "api.stripe.com", "sk_test_0123", false),
+            ("Stripe", "", "whsec_0123", true),
+            ("Stripe test", "", "0123", false),
+            ("Shop", "", "rk_live_0123", true),
+            ("Shop", "", "AKIA0123456789", true),
+            ("Mercury", "", "0123", true),
+            ("Mercury", "api-sandbox.mercury.com", "0123", false),
+            ("Bank", "api.mercury.com", "0123", true),
+            ("PayPal", "api-m.paypal.com", "0123", true),
+            ("PayPal", "api-m.sandbox.paypal.com", "0123", false),
+            ("Paddle", "sandbox-api.paddle.com", "0123", false),
+            ("Mail", "*.amazonaws.com", "0123", true),
+            ("Likewise", "", "0123", false),
+            ("Wise", "otherwise.com", "0123", false),
+            ("GitHub", "api.github.com", "0123", false),
+        ] {
+            let mut entry = Entry::new(name);
+            entry.fields = vec![Field::new("KEY", value, FieldKind::Secret)];
+            entry.hosts = Some(host).filter(|h| !h.is_empty()).map(String::from).into_iter().collect();
+            assert_eq!(is_costly(&entry), is_known, "{name} {host} {value}");
+        }
+        assert!(!is_costly(&Entry::new("Stripe")), "it has no key yet");
+    }
 
     fn entry(service: &Service) -> Entry {
         let mut entry = Entry::new(service.name);

@@ -52,6 +52,13 @@ pub enum Suggestion {
         capabilities: Vec<Capability>,
         count: u32,
     },
+    /// A mistake with it can cost money, and some agent can use it without asking.
+    Careful {
+        id: String,
+        vault: String,
+        entry: String,
+        name: String,
+    },
     Unused {
         id: String,
         vault: String,
@@ -81,7 +88,18 @@ impl State {
         let allowed = self.notes().and_then(|n| n.allowed.get(&key(agent, entry)));
         let (Some(allowed), Some((vault, entry))) = (allowed, self.entry(entry)) else { return vec![] };
         let contents = &vault.open.as_ref().expect("it has entries").contents;
-        allowed.capabilities.iter().copied().filter(|c| self.decide(contents, entry, agent, Trust::Verified, *c) == Decision::Ask).collect()
+        let still_asks = |c: &Capability| self.decide(contents, entry, agent, Trust::Verified, *c) == Decision::Ask;
+        // What's handled with care would go on asking.
+        allowed.capabilities.iter().copied().filter(|c| !(entry.is_careful() && c.needs_care()) && still_asks(c)).collect()
+    }
+
+    /// Whether some agent can do harm with it without asking.
+    fn is_loose(&self, vault: &Vault, entry: &Entry) -> bool {
+        let contents = &vault.open.as_ref().expect("it has entries").contents;
+        let rules = self.settings().rules;
+        let mut agents = [&entry.agents, &contents.agents, &rules.agents].into_iter().flat_map(|a| a.keys().map(String::as_str)).chain([""]);
+        let is_free = |agent: &str, c: Capability| crate::policy::decide(&rules, contents, entry, agent, Trust::Verified, c) == Decision::Always;
+        agents.any(|agent| Capability::ALL.iter().any(|c| c.needs_care() && is_free(agent, *c)))
     }
 
     pub(super) fn allowed(&self, agent: &str, entry: &str) -> u32 {
@@ -169,6 +187,10 @@ impl Hub {
             }
         }
         for (vault, entry) in state.entries() {
+            if entry.careful.is_none() && services::is_costly(entry) && state.is_loose(vault, entry) {
+                let (id, vault, name) = (format!("careful:{}", entry.id), vault.file.id.clone(), entry.name.clone());
+                found.push(Suggestion::Careful { id, vault, entry: entry.id.clone(), name });
+            }
             let id = format!("unused:{}", entry.id);
             let last = notes.uses.get(&entry.id).and_then(|agents| agents.values().max()).copied().unwrap_or_default();
             let since = last.max(notes.since.get(&entry.id).copied().unwrap_or(u64::MAX - UNUSED));
@@ -211,13 +233,20 @@ impl Hub {
         if asks.is_empty() {
             bail!("It doesn't ask for anything there any more.");
         }
-        state.vault(vault)?.change(&self.backups(), |contents| {
-            let mut changed = contents.entries.iter().find(|e| e.id == entry).cloned().ok_or_else(|| Error("The entry was deleted.".into()))?;
-            changed.agents.entry(agent.into()).or_default().extend(asks.iter().map(|c| (*c, Decision::Always)));
-            contents.put(changed)
-        })?;
+        let rules = asks.iter().map(|c| (*c, Decision::Always));
+        state.vault(vault)?.change(&self.backups(), |contents| contents.edit(entry, |e| e.agents.entry(agent.into()).or_default().extend(rules)))?;
         state.forget_allowed(agent, Some(entry));
         self.save_keyring(&mut state)?;
+        drop(state);
+        self.announce();
+        Ok(())
+    }
+
+    /// Whether an entry is handled with care. Once they've said, it isn't suggested any more.
+    pub fn set_careful(&self, vault: &str, entry: &str, is_careful: bool) -> Result<()> {
+        let mut state = self.lock_state();
+        state.needs_confirmation()?;
+        state.vault(vault)?.change(&self.backups(), |contents| contents.edit(entry, |e| e.careful = Some(is_careful)))?;
         drop(state);
         self.announce();
         Ok(())

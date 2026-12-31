@@ -436,6 +436,7 @@ impl Hub {
                 return stop(message.clone());
             }
             let kind = RequestKind::Access {
+                is_careful: entry.is_careful() && to_ask.iter().any(|c| c.needs_care()),
                 vault_name: contents_name(&state, &vault),
                 allowed: state.allowed(agent, &entry.id),
                 vault,
@@ -548,6 +549,7 @@ impl Hub {
                     exceptions: entry.exceptions.clone(),
                     only: entry.only.iter().filter(|o| policy::allows_only(entry, caller.agent, trust, o.capability, &o.what)).cloned().collect(),
                     per_day: entry.per_day,
+                    careful: entry.is_careful(),
                     access: Capability::ALL.map(|c| (c, state.decide(contents, entry, caller.agent, trust, c))).into(),
                 });
             }
@@ -824,6 +826,9 @@ impl Hub {
         if changes == Changes::default() {
             return stop("There's nothing to change.");
         }
+        if changes.careful == Some(false) {
+            return stop("Only the user can stop handling an entry with care, in the app.");
+        }
         let mut lines = Vec::new();
         let mut line = |what: &str, value: Option<String>| lines.extend(value.map(|v| format!("{what}: {v}")));
         let request = |r: &WebRequest| {
@@ -840,12 +845,13 @@ impl Hub {
         line("Scopes", changes.scopes.as_ref().map(|s| s.text().join("; ")));
         line("Check it with", changes.test.as_ref().map(request));
         line("Renew it with", changes.renew.as_ref().map(|r| request(&r.request)));
+        line("Handle it with care", changes.careful.map(|_| "yes, so it asks before anything that could do harm".into()));
         line("Sign tokens with", changes.sign.as_ref().map(|s| format!("{}\n  {}", s.key, serde_json::json!({ "header": s.header, "claims": s.claims }))));
         let action = lines.join("\n");
         let digest = digest(&(caller.agent, "edit", name, &changes));
         let applied = |entry: &Entry| {
             let mut entry = entry.clone();
-            let Changes { description, instructions, docs, hosts, repos, expires, delete_expired, scopes, test, renew, sign } = changes.clone();
+            let Changes { description, instructions, docs, hosts, repos, expires, delete_expired, scopes, test, renew, sign, careful } = changes.clone();
             entry.description = description.unwrap_or(entry.description);
             entry.instructions = instructions.unwrap_or(entry.instructions);
             entry.docs = docs.unwrap_or(entry.docs);
@@ -857,6 +863,7 @@ impl Hub {
             entry.test = test.or(entry.test);
             entry.renew = renew.or(entry.renew);
             entry.sign = sign.or(entry.sign);
+            entry.careful = careful.or(entry.careful);
             entry
         };
         // An agent mustn't be able to choose new places for the values without the person noticing.

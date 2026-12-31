@@ -43,6 +43,8 @@ const PRESET_HINTS = {
   custom: 'Your own mix.',
 };
 const DECISIONS = { ask: 'Ask', always: 'Allow', never: 'Never' };
+/** What can go without asking in an entry that's handled with care. The app decides the same in `model.rs`. */
+const HARMLESS = ['fetch', 'pull', 'code', 'change'];
 
 /** What allowing something to an agent means, which depends on how it can prove who it is. */
 const meaning = (name, trust) => ({
@@ -90,21 +92,25 @@ export function accessEditor(id, item, base, sameLabel, known, save, hasGit = tr
     choices(id, options, current, (key) => key !== 'custom' && save(key === 'same' ? {} : PRESETS[key], agents)),
     h('p', { class: 'hint' }, hint),
     fold(`${id}-details`, 'Choose each permission, or make exceptions for one agent', [
-      matrix(id, columns, hasGit),
+      matrix(id, columns, hasGit, item.careful ? HARMLESS : Object.keys(CAPABILITIES)),
       Object.keys(agents).map((agent) => [agent, trustOf(known, agent)]).filter(([, trust]) => trust !== 'verified').map(([agent, trust]) => h('p', { class: 'hint' }, meaning(agent, trust))),
       button([glyph('plus'), 'Exception for one agent…'], () => addException(known.filter(({ name }) => !agents[name]), change), { class: 'quiet' }),
     ], columns.length > 1),
   ];
 }
 
-/** Permissions down, agents across. The ones for Git only take up room where there's something to use them with. */
-function matrix(id, columns, hasGit) {
+/**
+ * Permissions down, agents across. The ones for Git only take up room where there's something to use them with. What isn't
+ * in `free` goes on asking, whatever was chosen for it.
+ */
+function matrix(id, columns, hasGit, free) {
   const cell = ({ title, access, base, own, set }, key) => {
     const { [key]: _, ...rest } = access;
-    const value = filled({ ...base, ...access })[key];
-    const options = Object.entries(DECISIONS);
-    if (own) options.unshift(['', `Same: ${DECISIONS[filled({ ...base, ...rest })[key]].toLowerCase()}`]);
-    return select(options, own ? (access[key] ?? '') : value, (decision) => set(decision ? { ...rest, [key]: decision } : rest), { id: `${id}-${title.replace(/\W/g, '')}-${key}`, class: `decision ${value}${own && !access[key] ? ' same' : ''}`, 'aria-label': `${CAPABILITIES[key][0]}, ${title}` });
+    const real = (decision) => (decision === 'always' && !free.includes(key) ? 'ask' : decision);
+    const value = real(filled({ ...base, ...access })[key]);
+    const options = Object.entries(DECISIONS).filter(([decision]) => real(decision) === decision);
+    if (own) options.unshift(['', `Same: ${DECISIONS[real(filled({ ...base, ...rest })[key])].toLowerCase()}`]);
+    return select(options, own ? (real(access[key]) ?? '') : value, (decision) => set(decision ? { ...rest, [key]: decision } : rest), { id: `${id}-${title.replace(/\W/g, '')}-${key}`, class: `decision ${value}${own && !access[key] ? ' same' : ''}`, 'aria-label': `${CAPABILITIES[key][0]}, ${title}` });
   };
   const row = ([key, [name, hint]]) => h('tr', {}, h('th', { scope: 'row' }, name, h('small', {}, hint)), columns.map((column) => h('td', {}, cell(column, key))));
   return h('div', { class: 'scroll' }, h('table', { class: 'matrix' },

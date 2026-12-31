@@ -70,6 +70,9 @@ fn summary(entry: &Summary) -> Vec<String> {
         let way = if only.capability.is_web() { "http" } else { way(only.capability) };
         format!("allowed without asking, but only this: {way} {what}")
     }));
+    if entry.careful {
+        may.push("handled with care: the user can't allow more than reading for good, because a mistake is costly".into());
+    }
     if entry.per_day != 0 {
         may.push(format!("after {} uses in a day, it asks the user each time", entry.per_day));
     }

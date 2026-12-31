@@ -68,6 +68,7 @@ You don't have to learn any commands. That's what the agent is for.
 - **Where it can be sent**: one or more hosts, such as `api.stripe.com` or `*.example.com`.
 - **Rules by address**: `GET /v1/customers/*` without asking, `/v1/refunds` never, and the rest as always.
 - **A limit per day**: after 100 uses it asks you, even if it was allowed.
+- **Handle with care**: for keys that move money. Agents can read on their own if you let them, but anything else goes on asking you, no matter what you've allowed. The keys of Stripe, PayPal, AWS and others like them start this way.
 - **Help for agents**: a description to find the right one, instructions, and links to documentation.
 - **What it has access to**: an optional table of scopes, such as *Customers: read* and *Refunds: no access*.
 - **When it expires**: you're told in advance, and it can delete itself.
@@ -164,9 +165,10 @@ SAVE
 
   akv edit ENTRY [--description TEXT] [--instructions TEXT] [--docs LINK]... [--host HOST]...
            [--repo REPO]... [--scope 'NAME=read,write']... [--expires WHEN] [--delete-expired]
-           [--json TEXT|@FILE|@-]
+           [--careful] [--json TEXT|@FILE|@-]
       Describes an entry, or creates one. --repo says which code its SSH key is for: github.com/OWNER,
       or github.com/OWNER/CODE. Commits there use the text fields GIT_NAME and GIT_EMAIL, if it has them.
+      --careful is for keys that move money: anything but reading asks. Only the user can undo it.
       --json also takes how to check it, renew it and sign with it:
       {"test": {"url": "https://api.example.com/me", "headers": {"Authorization": "Bearer {{TOKEN}}"}},
        "renew": {"request": {"method": "POST", "url": ..., "body": "refresh_token={{REFRESH_TOKEN}}"},
@@ -232,7 +234,7 @@ To sign your commits too, open the entry and copy the commands in **Sign your co
 
 ### Go to sleep, it's got this
 
-- **Night mode.** Until 8:00, these keys, 200 uses at most, and don't wake me. The agent gets on with it, deleting things and anywhere new still wait for you, and in the morning there's a list of everything it got up to.
+- **Night mode.** Until 8:00, these keys, 200 uses at most, and don't wake me. The agent gets on with it, deleting things, anywhere new and the keys you handle with care still wait for you, and in the morning there's a list of everything it got up to.
 - **It has a brake.** If an agent uses the vault 120 times in a minute, or suddenly goes through keys it has never touched, it's stopped until you decide. It's probably just a loop. Probably.
 - **Commit your `.env`.** Write `STRIPE_KEY=akv://Stripe/API_KEY` instead of the key, and start with `akv run --env-file .env -- npm start`. It works on every computer that has the vault, even after you change the key or rename the entry.
 - **Answer when you can.** If you take too long, the agent gets an ID. It can leave `akv wait ID` running in the background and carry on with something else.

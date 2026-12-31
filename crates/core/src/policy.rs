@@ -9,6 +9,9 @@
 //!    may read the key can do anything with it, so it isn't asked, and neither is bringing code if it may read.
 //!
 //! What's always allowed to one agent is only for whoever is known to be that agent.
+//!
+//! In an entry that's handled with care, whatever could do harm asks where this says “always”. What the person allowed by
+//! its address or exactly as it is still goes through.
 
 use std::collections::BTreeMap;
 
@@ -29,6 +32,11 @@ pub struct Rules {
 }
 
 pub fn decide(rules: &Rules, vault: &Contents, entry: &Entry, agent: &str, trust: Trust, capability: Capability) -> Decision {
+    let decision = choice(rules, vault, entry, agent, trust, capability);
+    if entry.is_careful() && capability.needs_care() { stricter(decision, Decision::Ask) } else { decision }
+}
+
+fn choice(rules: &Rules, vault: &Contents, entry: &Entry, agent: &str, trust: Trust, capability: Capability) -> Decision {
     let all = |access: &Access| access.get(&capability).copied();
     let is_sure = is_sure(trust, capability);
     let one = |agents: &BTreeMap<String, Access>| {
@@ -161,5 +169,25 @@ mod tests {
         entry.access = [Fetch, Send, Run, Change, Code].map(|c| (c, Never)).into();
         assert_eq!([Delete, Push, Login, Sign].map(|c| now(&entry, c)), [Never; 4]);
         assert!(!is_visible(&Rules::default(), &vault, &entry, "Codex"));
+    }
+
+    #[test]
+    fn what_needs_care_always_asks() {
+        let vault = Contents::new("V");
+        let mut entry = Entry::new("E");
+        let decisions = |entry: &Entry| Capability::ALL.map(|c| decide(&Rules::default(), &vault, entry, "Codex", Trust::Verified, c));
+        for (is_careful, everything) in [(false, [Always; 12]), (true, [Always, Ask, Ask, Ask, Always, Ask, Ask, Ask, Ask, Always, Always, Ask])] {
+            entry.careful = Some(is_careful);
+            entry.access = Capability::ALL.map(|c| (c, Always)).into();
+            assert_eq!(decisions(&entry), everything);
+            // It doesn't allow anything that wasn't.
+            entry.access = Capability::ALL.map(|c| (c, Never)).into();
+            assert_eq!(decisions(&entry), [Never; 12]);
+        }
+        // Whoever may read the key can do anything with it, but here that asks too.
+        entry.access = [(See, Always)].into();
+        assert_eq!([Pull, Push, See].map(|c| decide(&Rules::default(), &vault, &entry, "Codex", Trust::Verified, c)), [Ask; 3]);
+        entry.agents = [("Codex".into(), [(Send, Always), (Fetch, Always)].into())].into();
+        assert_eq!([Fetch, Send, Delete].map(|c| decide(&Rules::default(), &vault, &entry, "Codex", Trust::Verified, c)), [Always, Ask, Ask]);
     }
 }

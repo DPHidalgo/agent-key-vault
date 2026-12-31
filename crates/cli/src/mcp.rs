@@ -222,6 +222,7 @@ fn tools() -> Value {
                     "repos": texts("Code its SSH key is for, to add: github.com/owner or github.com/owner/code. Commits there use the entry's text fields GIT_NAME and GIT_EMAIL, if it has them"),
                     "scopes": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } }, "description": "What the key can access: {\"Customers\": [\"Read\"], \"Refunds\": [\"Read\", \"Write\"]}" },
                     "expires": expires,
+                    "careful": { "type": "boolean", "description": "true for keys that move money or can do real damage, so anything but reading asks the user. Only they can undo it" },
                     "test": { "description": "A harmless request that shows it still works", "allOf": [request] },
                     "renew": {
                         "type": "object",

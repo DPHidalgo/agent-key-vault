@@ -4,9 +4,11 @@
   const log = (text) => invoke('test_log', { text });
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const until = async (what, find, seconds = 10) => {
-    for (let turn = 0; turn < seconds * 20; turn += 1) {
+    // By the clock, because a window that nobody sees takes much longer for each turn.
+    for (const end = Date.now() + seconds * 1000; ;) {
       const found = find();
       if (found) return found;
+      if (Date.now() > end) break;
       await pause(50);
     }
     throw new Error(`waited for ${what}. The page says: ${text().slice(0, 600).replace(/\s+/g, ' ')}`);
@@ -157,6 +159,37 @@
     await press('Ask again: GET http://localhost:PORT/first', document.querySelector('.rules.only'));
     await until('it to go', () => !document.querySelector('.rules.only'));
     await log('ok   Access changes with one click');
+
+    // With care
+    await press('New entry');
+    form = await box();
+    type(form.querySelector('input.big'), 'Mercury');
+    type(form.querySelector('.line .value'), 'a-made-up-token');
+    type(form.querySelector('.line .name'), 'TOKEN');
+    await press('Save', form);
+    await closed();
+    await title('Mercury');
+    const care = () => labeled('Handle with care').querySelector('input');
+    const running = () => document.querySelector('.matrix select[id$="-run"]');
+    const [bank, mercury] = await invoke('view').then(({ vaults: [vault] }) => [vault.id, vault.entries.find(({ name }) => name === 'Mercury').id]);
+    expect(care().checked, 'What moves money is handled with care from the start');
+    await press('No limits', document.querySelector('main .choices'));
+    await chosen('No limits');
+    expect(running().value === 'ask' && ![...running().options].some(({ value }) => value === 'always'), 'Commands go on asking');
+    expect(document.querySelector('.matrix select[id$="-fetch"]').value === 'always', 'Reading doesn’t');
+    care().click();
+    await until('commands to be allowed', () => !care().checked && running().value === 'always');
+    // As if it was there before the app could tell.
+    await invoke('save_entry', { vault: bank, entry: { ...(await invoke('reveal', { vault: bank, entry: mercury })), careful: null } });
+    document.querySelector('#go-suggestions').click();
+    await press('Handle with care', await until('the suggestion', () => [...document.querySelectorAll('.suggestion')].find((item) => item.textContent.includes('Handle Mercury with care?'))));
+    await until('it to go', () => !text().includes('Handle Mercury with care?'));
+    expect((await invoke('view')).vaults[0].entries.find(({ id }) => id === mercury).careful === true, 'It’s handled with care now');
+    await invoke('delete_entry', { vault: bank, entry: mercury });
+    document.querySelector('#go-all').click();
+    (await until('the entry in the list', () => [...document.querySelectorAll('.row-entry')].find((item) => item.textContent.includes('Echo')))).click();
+    await title('Echo');
+    await log('ok   What moves money goes on asking');
 
     // Everything else about an entry
     await press('Edit');
