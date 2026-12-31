@@ -407,6 +407,7 @@ input.big { min-height: 40px; font-size: 16px; font-weight: 600; }
 .part header { display: flex; align-items: center; justify-content: space-between; margin: -4px -4px 0 0; }
 .part > input { width: fit-content; }
 .part .toggle { width: 100%; }
+.part .row > input { flex: 1; width: auto; }
 .more { display: flex; flex-wrap: wrap; gap: 6px; }
 button.add { min-height: 28px; padding: 3px 11px 3px 8px; border-style: dashed; border-radius: 99px; background: none; box-shadow: none; color: var(--soft); font-weight: 400; }
 button.add:hover:not(:disabled) { border-style: solid; color: var(--text); }

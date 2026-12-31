@@ -11,8 +11,9 @@ use akv_core::{
     Error, Result,
     activity::Record,
     dotenv, git,
-    hub::{Answer, Changed, Hub, NightChoice, Settings, Sheet, Users, View, random_text},
-    model::{Access, Capability, Entry, Field, FieldKind, Icon, Tested},
+    hub::{Answer, Changed, Hub, NightChoice, Settings, Sheet, SignInPage, Users, View, random_text},
+    model::{Access, Capability, Entry, Field, FieldKind, Icon, OAuth, Tested},
+    oauth,
     otp::Otp,
     paths,
     programs::{self, Candidate, Proof},
@@ -117,6 +118,32 @@ commands! {
     add_agent(name: String, file: String) { hub => hub.add_agent(&name, &file) }
     remove_agent(name: String) { hub => hub.remove_agent(&name) }
     disconnect(agent: String) { hub => { hub.disconnect(&agent); Ok(()) } }
+    sign_in_services() -> Vec<oauth::About> { _hub => Ok(oauth::services()) }
+    find_sign_in(place: String) -> OAuth { _hub => oauth::discover(&place) }
+    start_sign_in(vault: String, entry: String, request: Option<String>) -> SignInPage { hub => hub.start_sign_in(&vault, &entry, request.as_deref()) }
+    paste_sign_in(address: String) { hub => hub.paste_sign_in(&address) }
+    stop_sign_in() { hub => { hub.stop_sign_in(); Ok(()) } }
+}
+
+/// Opens the page where the person says yes, in their browser.
+#[tauri::command(async)]
+fn open_sign_in(app: AppHandle, hub: App<'_>) -> Reply {
+    let page = plain(hub.sign_in_page())?;
+    // The test is the browser.
+    #[cfg(debug_assertions)]
+    if paths::overridden().is_some() {
+        println!("OPEN {page}");
+        return Ok(());
+    }
+    app.opener().open_url(page, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// The person can take minutes, so this waits in a thread of its own.
+#[tauri::command]
+async fn finish_sign_in(hub: App<'_>, page: String, vault: String, entry: String, request: Option<String>, message: String) -> Reply {
+    let hub = hub.inner().clone();
+    let wait = move || hub.finish_sign_in(&page, &vault, &entry, request.as_deref(), &message);
+    plain(tauri::async_runtime::spawn_blocking(wait).await.map_err(|e| e.to_string())?)
 }
 
 /// Doesn't count as someone using the app, because the window asks again every time the code changes.
@@ -502,6 +529,13 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         add_agent,
         remove_agent,
         disconnect,
+        sign_in_services,
+        find_sign_in,
+        start_sign_in,
+        open_sign_in,
+        finish_sign_in,
+        paste_sign_in,
+        stop_sign_in,
         pick_program,
         look_at_program,
         #[cfg(target_os = "macos")]

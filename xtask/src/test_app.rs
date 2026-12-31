@@ -3,7 +3,7 @@
 use std::{
     env, fs,
     io::{BufRead, BufReader, Read, Write},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc::{Receiver, channel},
@@ -14,6 +14,8 @@ use std::{
 use crate::{Result, cargo, prepare, root};
 
 const SECRET: &str = "sk-test-4f9a8b7c6d5e";
+/// What someone gets when they sign in.
+const TOKENS: &str = r#"{"access_token": "signed-in-token-1", "refresh_token": "signed-in-token-2", "expires_in": 3600}"#;
 const PATIENCE: Duration = Duration::from_secs(60);
 
 struct App {
@@ -112,6 +114,24 @@ pub fn run() -> Result {
     check(code == 0, "What's in it doesn't ask again", &text)?;
     until(&lines, "approved from one card")?;
 
+    until(&lines, "SIGN IN")?;
+    let host = format!("localhost:{port}");
+    let [page, token] = ["authorize", "token"].map(|path| format!("http://{host}/{path}"));
+    let place = ["--sign-in", &page, "--token", &token, "--scope", "read", "--host", &host];
+    thread::scope(|scope| -> Result {
+        let asked = scope.spawn(|| akv(&[&["--wait", "40", "request", "Music", "--reason", "For the playlist"], &place[..]].concat()));
+        let page = until(&lines, "OPEN ")?;
+        let answer = say_yes(&page)?;
+        check(answer.contains("You’re signed in"), "The browser says how it went", &answer)?;
+        let (code, text) = asked.join().expect("it ran")?;
+        check(code == 0 && text.contains("signed in") && !text.contains("signed-in-token"), "The agent hears when the person signs in", &text)?;
+        let (code, text) = akv(&["--wait", "0", "http", "Music", "GET", &format!("http://{host}/playlist")])?;
+        let sent = received.try_iter().find(|request| request.starts_with("GET /playlist")).unwrap_or_default();
+        let is_right = code == 0 && !text.contains("signed-in-token") && sent.contains("Bearer signed-in-token-1");
+        check(is_right, "Its requests carry the token, and it doesn't see it", &format!("{text}\n{sent}"))
+    })?;
+    until(&lines, "signs in with the browser")?;
+
     if cfg!(target_os = "macos") {
         until(&lines, "ONE BY ONE")?;
         thread::scope(|scope| -> Result {
@@ -193,7 +213,7 @@ pub fn run() -> Result {
 
     for file in files(&app.home).into_iter().filter(|f| !f.ends_with("ui.js")) {
         let bytes = fs::read(&file).unwrap_or_default();
-        let leaked = [SECRET, "sk-test-the-next-one", "another-secret-value", "filled-in-secret", "GEZDGNBVGY3TQOJQ", "left-in-plain-text"]
+        let leaked = [SECRET, "signed-in-token", "sk-test-the-next-one", "another-secret-value", "filled-in-secret", "GEZDGNBVGY3TQOJQ", "left-in-plain-text"]
             .iter()
             .any(|s| bytes.windows(s.len()).any(|w| w == s.as_bytes()));
         check(!leaked, &format!("{} has no secrets in plain text", file.strip_prefix(&app.home).unwrap_or(&file).display()), "It has one.")?;
@@ -261,8 +281,21 @@ fn check(is: bool, what: &str, otherwise: &str) -> Result {
     Ok(())
 }
 
-/// Prints what the window's script says until it says `wanted`.
-fn until(lines: &Receiver<String>, wanted: &str) -> Result {
+/// What the browser does once the person says yes on a page: it brings the app a code.
+fn say_yes(page: &str) -> Result<String> {
+    let state = page.split(['?', '&']).find_map(|pair| pair.strip_prefix("state=")).ok_or_else(|| format!("FAIL The page has no state: {page}"))?;
+    let visit = || -> std::io::Result<String> {
+        let mut browser = TcpStream::connect("localhost:25858")?;
+        write!(browser, "GET /callback?code=made-up&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n")?;
+        let mut answer = String::new();
+        browser.read_to_string(&mut answer)?;
+        Ok(answer)
+    };
+    visit().map_err(|e| format!("FAIL The browser can't come back: {e}"))
+}
+
+/// Prints what the window's script says until it says `wanted`, and returns that.
+fn until(lines: &Receiver<String>, wanted: &str) -> Result<String> {
     let deadline = Instant::now() + PATIENCE;
     loop {
         let line = lines.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|_| format!("FAIL The window never said “{wanted}”."))?;
@@ -273,7 +306,7 @@ fn until(lines: &Receiver<String>, wanted: &str) -> Result {
             println!("{line}");
         }
         if line.contains(wanted) {
-            return Ok(());
+            return Ok(line);
         }
     }
 }
@@ -284,7 +317,7 @@ fn lines(output: impl Read + Send + 'static) -> Receiver<String> {
     receiver
 }
 
-/// A web server that answers with whatever it was sent.
+/// A web server that answers with whatever it was sent. It also gives tokens to whoever signs in.
 fn echo() -> std::io::Result<(u16, Receiver<String>)> {
     let server = TcpListener::bind("127.0.0.1:0")?;
     let port = server.local_addr()?.port();
@@ -294,7 +327,11 @@ fn echo() -> std::io::Result<(u16, Receiver<String>)> {
             let mut request = String::new();
             let mut reader = BufReader::new(&stream);
             while !request.ends_with("\r\n\r\n") && reader.read_line(&mut request).unwrap_or(0) > 0 {}
-            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{request}", request.len());
+            let length = request.lines().find_map(|line| line.to_lowercase().strip_prefix("content-length: ")?.parse().ok()).unwrap_or(0);
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let answer = if request.starts_with("POST /token ") { TOKENS } else { &request };
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
             let _ = sender.send(request);
         }
     });

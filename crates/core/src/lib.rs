@@ -12,6 +12,7 @@ pub mod ipc;
 pub mod leaks;
 pub mod mcp;
 pub mod model;
+pub mod oauth;
 pub mod otp;
 pub mod paths;
 pub mod peer;

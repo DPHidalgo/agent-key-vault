@@ -142,6 +142,48 @@
     await until('it to go', () => !document.querySelector('.item.plan'));
     await log('ok   A whole task is approved from one card');
 
+    // An agent asks the person to sign in. Whoever started this is the browser and the service.
+    await log('SIGN IN');
+    (await until('the request to sign in', () => document.querySelector('#go-requests'))).click();
+    card = await until('its card', () => [...document.querySelectorAll('article')].find((item) => item.innerText.includes('needs you to sign in to Music')));
+    expect(['You’d say yes at localhost:PORT', 'For the playlist', 'http://localhost:25858/callback'].every((part) => card.innerText.includes(part)), 'It says where, what for and what to register');
+    expect(card.querySelector('.hosts').innerText.trim() === 'read', 'It says which scopes');
+    labeled('Let ', card).querySelector('input').click();
+    card.querySelector('form').requestSubmit();
+    await until('the app to miss the ID', () => document.querySelector('.toast')?.textContent.includes('Fill in CLIENT_ID first'));
+    type(card.querySelector('textarea.value'), 'app-7');
+    card.querySelector('form').requestSubmit();
+    expect((await box()).innerText.includes('Say yes on the page that’s open in your browser'), 'It waits for the person');
+    await closed();
+    await until('the card to go', () => !document.querySelector('article'));
+    const signedIn = (await invoke('view')).vaults[0].entries.filter(({ name }) => name === 'Music');
+    expect(signedIn.length === 1 && signedIn[0].isSignedIn && signedIn[0].renews && !JSON.stringify(signedIn).includes('signed-in-token'), `There’s one entry with the tokens, and the window isn’t given them: ${JSON.stringify(signedIn)}`);
+    // By hand, for a service that the app knows
+    await press('New entry');
+    form = await box();
+    type(form.querySelector('input.big'), 'Spotify');
+    await press('Sign in with the browser', form);
+    const goes = () => labeled('Where it can go', form).querySelector('textarea').value;
+    expect(goes() === 'api.spotify.com' && form.innerText.includes('http://127.0.0.1:25858/callback'), 'It knows the service by its name');
+    type(form.querySelector('[aria-label=Service]'), 'Google');
+    expect(goes() === '*.googleapis.com' && form.innerText.includes('Desktop app'), 'It says how each one is');
+    const ofGoogle = new DataTransfer();
+    ofGoogle.items.add(new File(['{"installed": {"client_id": "app-8", "client_secret": "made-up-secret-of-the-app"}}'], 'client_secret_8.json'));
+    form.dispatchEvent(new DragEvent('drop', { dataTransfer: ofGoogle, bubbles: true, cancelable: true }));
+    await until('what Google’s file says', () => [...form.querySelectorAll('.line')].map((line) => line.read()).some(({ name, value }) => name === 'CLIENT_ID' && value === 'app-8'));
+    await press('Save', form);
+    await closed();
+    await title('Spotify');
+    expect(text().includes('Agents can’t use it until you sign in.') && document.querySelector('.chip.warn')?.textContent === 'You’re not signed in', 'It says what’s missing');
+    await press('Sign in…');
+    await press('Cancel', await box());
+    await closed();
+    await button('Sign in…');
+    expect(!document.querySelector('.toast')?.textContent.includes('cancelled'), 'Nobody has to hear that they cancelled it');
+    const byHand = (await invoke('view')).vaults[0].entries.find(({ name }) => name === 'Spotify');
+    for (const command of ['delete_entry', 'forget_entry']) await invoke(command, { vault: (await invoke('view')).vaults[0].id, entry: byHand.id });
+    await log('ok   The person signs in with the browser');
+
     // One by one, in the notice of a Mac. It's another page, so a script of its own uses it.
     if ((await invoke('view')).platform === 'macos') {
       await log('ONE BY ONE');
@@ -313,6 +355,8 @@
     requestList({ requests: [] });
     card.remove();
     await log('ok   The person chooses which key is for some code');
+
+    for (const command of ['delete_entry', 'forget_entry']) await invoke(command, { vault: (await invoke('view')).vaults[0].id, entry: signedIn[0].id });
 
     // Credentials in plain text
     document.querySelector('#go-find').click();

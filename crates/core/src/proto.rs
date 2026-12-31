@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     leaks::Place,
-    model::{Capability, Decision, Exception, Field, FieldKind, Only, Renew, Scopes, Sign, Tested, Verdict, WebRequest},
+    model::{Capability, Decision, Exception, Field, FieldKind, OAuth, Only, Renew, Scopes, Sign, Tested, Verdict, WebRequest},
     scan::Found,
 };
 
@@ -449,6 +449,9 @@ pub struct CredentialRequest {
     pub reason: String,
     /// Where the person can get it.
     pub url: String,
+    /// The app gets the tokens by itself once the person signs in here. With nothing but scopes, where the entry says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<OAuth>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -528,6 +531,9 @@ pub struct Summary {
     pub expires: u64,
     pub tested: Option<Tested>,
     pub renews: bool,
+    /// Where the person signs in with the browser, if that's how it gets its tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<SignIn>,
     /// It signs tokens with `{{jwt}}`.
     #[serde(default)]
     pub signs: bool,
@@ -554,6 +560,15 @@ pub struct Summary {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outside: bool,
     pub access: BTreeMap<Capability, Decision>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct SignIn {
+    /// `Google`, or the host of the page.
+    pub place: String,
+    pub scopes: Vec<String>,
+    /// Someone has done it.
+    pub done: bool,
 }
 
 /// How a service takes its key, as far as the app knows.

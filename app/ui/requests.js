@@ -2,9 +2,10 @@
 
 import { CAPABILITIES, PRESETS } from './access.js';
 import { lineEditor, hostsBox, readHosts } from './editor.js';
-import { agentName, button, call, doubt, filler, h, icon, labeled, nameOf, numberButtons, passwordInput, plural, say, select, toggle, whyNumber } from './dom.js';
+import { agentName, button, call, doubt, filler, h, hostOf, icon, labeled, nameOf, numberButtons, passwordInput, plural, say, select, toggle, whyNumber } from './dom.js';
 import { glyph } from './glyphs.js';
 import { planParts, PLAN_ENDS } from './plan.js';
+import { clientIn, registering, signIn, signingIn } from './signin.js';
 import { unlockForm } from './vault.js';
 
 const SETTLES_AFTER = 800;
@@ -239,16 +240,16 @@ const cards = {
   },
 
   credentials(request, view) {
-    const { agent, request: wanted } = request;
+    const { agent, request: wanted, signIn: place } = request;
     const vaults = view.vaults.filter((vault) => vault.isOpen && (!request.vault || vault.id === request.vault));
     const existing = vaults.flatMap((vault) => vault.entries).find((entry) => entry.id === request.entry);
-    const title = [h('h2', {}, agentName(request), ' needs ', h('strong', {}, existing?.name ?? wanted.entry)), doubt(request), wanted.reason && h('p', { class: 'notes' }, wanted.reason)];
+    const title = [h('h2', {}, h('span', {}, agentName(request), place ? ' needs you to sign in to ' : ' needs ', h('strong', {}, existing?.name ?? wanted.entry))), doubt(request), wanted.reason && h('p', { class: 'notes' }, wanted.reason)];
     if (!vaults.length) return [title, h('p', { class: 'banner' }, 'Unlock or create a vault first. This will wait.'), h('menu', {}, button('Open Agent Key Vault', () => call('show_main')), refuse(request))];
 
     const fields = wanted.fields.map(({ name, kind, hint }) => {
-      const { nodes, read } = filler(kind, hint ? { placeholder: hint } : {});
+      const { nodes, read, set } = filler(kind, hint ? { placeholder: hint } : {});
       // A label would press the button of a file when it's clicked.
-      return { name, read, row: h(kind === 'file' ? 'div' : 'label', { class: 'labeled' }, h('span', {}, h('code', {}, name)), h('div', { class: 'row' }, nodes, kind === 'file' && hint && h('small', {}, hint))) };
+      return { name, read, set, row: h(kind === 'file' ? 'div' : 'label', { class: 'labeled' }, h('span', {}, h('code', {}, name)), h('div', { class: 'row' }, nodes, kind === 'file' && hint && h('small', {}, hint))) };
     });
     const extra = lineEditor([]);
     const target = select(vaults.map(({ id, name }) => [id, name]), vaults[0].id);
@@ -256,44 +257,59 @@ const cards = {
     const hosts = hostsBox([...new Set([...(existing?.hosts ?? []), ...wanted.hosts])]);
     const free = toggle(`Let ${agent} use it without asking`, false);
     const message = messageBox();
-    const submit = h('button', { type: 'submit', class: 'primary' }, 'Save and Continue');
-    return h('form', { onsubmit: async (event) => {
+    const submit = h('button', { type: 'submit', class: 'primary' }, !place ? 'Save and Continue' : fields.length ? 'Save and sign in' : 'Sign in');
+    const isNew = place && fields.some((field) => field.name.endsWith('CLIENT_ID'));
+    /** The entry, once it's saved. If signing in fails, the next try is for the same one. */
+    let saved = existing;
+    const form = h('form', { onsubmit: async (event) => {
       event.preventDefault();
       submit.disabled = true;
       try {
         const filled = [...fields.map(({ name, read }) => ({ name, ...read() })), ...extra.read()];
-        await fillIn(request, target.value, existing, filled, { name: name.value, hosts: readHosts(hosts), message: message.value, agents: free.input.checked ? { [agent]: PRESETS.free } : {} });
+        const about = { name: name.value, hosts: readHosts(hosts), agents: free.input.checked ? { [agent]: PRESETS.free } : {} };
+        if (!place) return await fillIn(request, target.value, existing, filled, { ...about, message: message.value });
+        const entry = { ...(await filledWith(target.value, saved, filled, about)), oauth: wanted.oauth };
+        if (!existing) entry.name = name.value;
+        saved = { id: await call('save_entry', { vault: target.value, entry }), name: entry.name };
+        target.disabled = true;
+        await signIn(target.value, saved, request.id, message.value);
       } catch (error) {
         if (error !== 'cancelled') say(error);
       } finally {
         submit.disabled = false;
       }
-    } }, title,
-      wanted.url && h('p', {}, button(`Get it at ${hostOf(wanted.url)}`, () => call('open_link', { url: wanted.url }), { class: 'link' })),
+    } }, title, place && signingIn(place),
+      isNew ? registering({ ...place, apps: wanted.url }) : wanted.url && h('p', {}, button(`Get it at ${hostOf(wanted.url)}`, () => call('open_link', { url: wanted.url }), { class: 'link' })),
       fields.map(({ row }) => row), extra.node,
-      h('div', {}, button([glyph('plus'), 'Line'], () => extra.add().focus(), { class: 'quiet' })),
+      !place && h('div', {}, button([glyph('plus'), 'Line'], () => extra.add().focus(), { class: 'quiet' })),
       !existing && h('div', { class: 'row' }, labeled('Save as', name), vaults.length > 1 && labeled('Vault', target)),
       labeled('Where it can go', hosts, 'Suggested by the agent. Leave only places you recognize.'),
       free.row, message, h('menu', {}, refuse(request, message), submit));
+    if (isNew) {
+      form.addEventListener('drop', async ({ dataTransfer: { files: [file] } }) => {
+        if (!file) return;
+        const client = await clientIn(file);
+        if (!client) say('There’s no ID of an app in that file.');
+        else for (const { name, set } of fields) if (client[name]) set(client[name]);
+      });
+    }
+    return form;
   },
 };
 
-/** Saves what the person typed for an agent, next to what the entry already had. */
-export async function fillIn(request, vault, existing, typed, { name, hosts, message = '', agents = {} }) {
+/** An entry with what the person typed for an agent, next to what it already had. */
+async function filledWith(vault, existing, typed, { name, hosts, agents = {} }) {
   const filled = typed.filter(({ value }) => value);
-  if (!filled.length) throw 'Fill in at least one line.';
   const entry = existing ? await call('reveal', { vault, entry: existing.id }) : { name, icon: {}, fields: [], agents: {}, docs: [], scopes: { columns: [], rows: [] } };
   const names = new Set(filled.map((field) => field.name.toUpperCase()));
   const fields = [...entry.fields.filter((field) => !names.has(field.name.toUpperCase())), ...filled];
-  await call('fill', { request: request.id, vault, message, entry: { ...entry, fields, hosts, agents: { ...entry.agents, ...agents } } });
+  return { ...entry, fields, hosts, agents: { ...entry.agents, ...agents } };
 }
 
-export function hostOf(url) {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
+/** Saves what the person typed, and tells the agent. */
+export async function fillIn(request, vault, existing, typed, { message = '', ...about }) {
+  if (!typed.some(({ value }) => value)) throw 'Fill in at least one line.';
+  await call('fill', { request: request.id, vault, message, entry: await filledWith(vault, existing, typed, about) });
 }
 
 export function mainUnlockForm(autofocus = true, ...others) {

@@ -4,6 +4,7 @@ mod organize;
 mod plan;
 mod projects;
 mod review;
+mod sign_in;
 mod ways;
 mod who;
 
@@ -319,10 +320,11 @@ fn a_person_fills_in_what_an_agent_needs() {
             hosts: vec!["https://graph.example.com/v1".into()],
             reason: "To publish".into(),
             url: "https://example.com/keys".into(),
+            oauth: None,
         })
     };
     let (call, request) = app.call_and_ask(wanted("Meta"));
-    let RequestKind::Credentials { request: form, vault, entry } = &request.kind else { panic!() };
+    let RequestKind::Credentials { request: form, vault, entry, .. } = &request.kind else { panic!() };
     assert_eq!((form.fields[0].name.as_str(), form.hosts[0].as_str()), ("APP_ID", "graph.example.com"));
     assert_eq!((vault.as_deref(), entry), (Some(app.vault.as_str()), &None));
     let mut filled = Entry { name: "Meta".into(), hosts: form.hosts.clone(), ..Default::default() };

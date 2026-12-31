@@ -166,7 +166,7 @@ fn tools() -> Value {
         },
         {
             "name": "request_credentials",
-            "description": "Ask the user to fill in credentials you need, in the app instead of the chat. Waits for them and tells you when it's done, without the values.",
+            "description": "Ask the user to fill in credentials you need, or to sign in to a service with the browser, in the app instead of the chat. Waits for them and tells you when it's done, without the values.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -185,9 +185,18 @@ fn tools() -> Value {
                     },
                     "hosts": { "type": "array", "items": { "type": "string" }, "description": "API hosts it will be sent to, like api.example.com" },
                     "reason": text("Why you need it, in one sentence"),
-                    "url": text("The https page where the user can get it")
+                    "url": text("The https page where the user can get it"),
+                    "sign_in": {
+                        "type": "object",
+                        "description": "Instead of fields, if the service has OAuth: the user signs in with the browser, and the app keeps the tokens and renews them. Leave it empty to sign in again where the entry says.",
+                        "properties": {
+                            "place": text("A service the app knows, such as google, microsoft, github or spotify, or an address that says how to sign in, such as an MCP server"),
+                            "token_url": text("Only if the app doesn't know the service: the address that gives the tokens. Then place is the page where people say yes"),
+                            "scopes": { "type": "array", "items": { "type": "string" } }
+                        }
+                    }
                 },
-                "required": ["entry", "fields", "reason"]
+                "required": ["entry", "reason"]
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }
         },
@@ -385,10 +394,20 @@ fn use_tool(name: &str, arguments: &Value) -> Result<String> {
         }
         "request_credentials" => Op::Request(CredentialRequest {
             entry: text("entry"),
-            fields: serde_json::from_value::<Vec<WantedField>>(arguments["fields"].clone()).map_err(|e| Error(format!("fields isn't valid: {e}")))?,
+            fields: serde_json::from_value::<Option<Vec<WantedField>>>(arguments["fields"].clone())
+                .map_err(|e| Error(format!("fields isn't valid: {e}")))?
+                .unwrap_or_default(),
             hosts: list("hosts"),
             reason: text("reason"),
             url: text("url"),
+            oauth: Some(&arguments["sign_in"])
+                .filter(|sign_in| sign_in.is_object())
+                .map(|sign_in| {
+                    let text = |name: &str| sign_in[name].as_str().unwrap_or_default();
+                    let scopes = sign_in["scopes"].as_array().into_iter().flatten().filter_map(|scope| scope.as_str().map(String::from)).collect();
+                    crate::sign_in(text("place"), text("token_url"), scopes)
+                })
+                .transpose()?,
         }),
         "wait_for_user" => Op::Wait { id: text("id") },
         "generate_secret" => Op::Set {
