@@ -270,6 +270,8 @@ pub enum RequestKind {
         used: Option<u64>,
         /// The entry is handled with care, so this goes on asking.
         is_careful: bool,
+        /// The project's folder, if it says what it needs and this isn't there. It goes on asking too.
+        outside: Option<String>,
     },
     /// The person says which number the agent shows, so the app knows it's the one they're looking at.
     Number {
@@ -455,6 +457,11 @@ enum Found {
     LockedVault { id: String, name: String },
 }
 
+/// The vault and the entry in `Vault/Entry`, or only the entry.
+fn parts(name: &str) -> (Option<&str>, &str) {
+    name.rsplit_once('/').map_or((None, name.trim()), |(vault, entry)| (Some(vault.trim()), entry.trim()))
+}
+
 impl State {
     fn vault(&mut self, id: &str) -> Result<&mut Vault> {
         self.vaults.iter_mut().find(|v| v.file.id == id).ok_or_else(|| Error("That vault isn't here any more.".into()))
@@ -517,12 +524,10 @@ impl State {
         Error(format!("There's no vault named “{name}”. Vaults: {}.", names.join(", ")))
     }
 
-    /// `name` is `Entry` or `Vault/Entry`.
-    fn find(&self, name: &str, agent: &str) -> Result<Found> {
-        let (vault_name, entry_name) = name.rsplit_once('/').map_or((None, name), |(v, e)| (Some(v.trim()), e));
-        let entry_name = entry_name.trim();
-        let vaults = vault_name.map_or_else(|| self.vaults.iter().collect(), |name| self.vaults_named(name));
-        let named = |vaults: &[&'_ Vault], is_it: &dyn Fn(&Entry) -> bool| {
+    /// The entries with this name. If there are none, the ones that had it. `name` is `Entry` or `Vault/Entry`.
+    fn named(&self, name: &str, agent: &str) -> Vec<(&Vault, &Entry)> {
+        let (vault, entry_name) = parts(name);
+        let among = |vaults: &[&Vault], is_it: &dyn Fn(&Entry) -> bool| {
             let is_now = |e: &Entry| e.name.eq_ignore_ascii_case(entry_name);
             let was = |e: &Entry| e.former.iter().any(|f| f.eq_ignore_ascii_case(entry_name));
             let ids: BTreeSet<_> = vaults.iter().map(|v| &v.file.id).collect();
@@ -533,17 +538,24 @@ impl State {
             let found: Vec<_> = all().filter(|(_, e)| is_now(e)).collect();
             if found.is_empty() { all().filter(|(_, e)| was(e)).collect() } else { found }
         };
-        let mut found = named(&vaults, &|_| true);
-        if let (Some(vault), true) = (vault_name, found.is_empty()) {
-            // It may have moved to another one.
-            found = named(&self.vaults.iter().collect::<Vec<_>>(), &|e| e.was_in(vault));
-            if vaults.is_empty() && found.is_empty() {
-                return Err(self.no_vault(vault));
-            }
-        }
+        let everywhere: Vec<_> = self.vaults.iter().collect();
+        let Some(vault) = vault else { return among(&everywhere, &|_| true) };
+        let found = among(&self.vaults_named(vault), &|_| true);
+        // It may have moved to another one.
+        if found.is_empty() { among(&everywhere, &|e| e.was_in(vault)) } else { found }
+    }
+
+    /// `name` is `Entry` or `Vault/Entry`.
+    fn find(&self, name: &str, agent: &str) -> Result<Found> {
+        let (vault_name, entry_name) = parts(name);
+        let found = self.named(name, agent);
         match found[..] {
             [(vault, entry)] => Ok(Found::Entry { vault: vault.file.id.clone(), entry: Box::new(completed(entry)) }),
             [] => {
+                let vaults = vault_name.map_or_else(|| self.vaults.iter().collect(), |name| self.vaults_named(name));
+                if let (Some(vault), true) = (vault_name, vaults.is_empty()) {
+                    return Err(self.no_vault(vault));
+                }
                 let locked = vaults.iter().find(|v| v.open.is_none());
                 if let (Some(locked), Some(_)) = (locked, vault_name) {
                     return Ok(Found::LockedVault { id: locked.file.id.clone(), name: locked.name().into() });
@@ -581,12 +593,12 @@ impl State {
     }
 
     fn has_grant(&self, agent: &str, vault: &str, entry: &Entry, capability: Capability, digest: &str) -> bool {
-        self.grants_for(agent, vault, entry, capability, digest).any(|g| g.plan.is_none())
+        self.grants_for(agent, vault, entry, capability, digest, false).any(|g| g.plan.is_none())
     }
 
-    fn grants_for(&self, agent: &str, vault: &str, entry: &Entry, capability: Capability, digest: &str) -> impl Iterator<Item = &Grant> {
-        // Nobody thinks of these when they allow the whole vault for an hour.
-        let is_apart = entry.is_careful() && capability.needs_care();
+    /// Nobody thinks of what's `is_apart` when they allow the whole vault for an hour, or of what they handle with care.
+    fn grants_for(&self, agent: &str, vault: &str, entry: &Entry, capability: Capability, digest: &str, is_apart: bool) -> impl Iterator<Item = &Grant> {
+        let is_apart = is_apart || entry.is_careful() && capability.needs_care();
         self.grants.iter().filter(move |g| {
             g.agent == agent
                 && g.vault == vault
@@ -1540,11 +1552,14 @@ impl Hub {
             self.settle(state, id, RequestState::Approved, format!("The user said yes to the whole plan. Repeat the same request now.{note}"));
             return Ok(());
         }
-        let RequestKind::Access { vault, entry, entry_name, capabilities, new_host, is_once, same, is_careful, .. } = &request.kind else {
+        let RequestKind::Access { vault, entry, entry_name, capabilities, new_host, is_once, same, is_careful, outside, .. } = &request.kind else {
             bail!("Choose or fill it in instead.");
         };
         if *is_careful && (answer.lasts == Lasts::Always || answer.whole_vault) {
             bail!("“{entry_name}” is handled with care, so it goes on asking. Allow it for less.");
+        }
+        if outside.is_some() && (answer.lasts == Lasts::Always || answer.whole_vault) {
+            bail!("This project doesn’t say it needs “{entry_name}”, so it goes on asking. Allow it for less.");
         }
         let answer = if *is_once { Answer { lasts: Lasts::Once, whole_vault: false, ..answer } } else { answer };
         let only = same.as_ref().zip(entry.as_ref()).filter(|_| answer.lasts == Lasts::Same);
@@ -1558,7 +1573,7 @@ impl Hub {
             state.vault(vault)?.change(&self.backups(), |contents| contents.edit(id, |entry| entry.only.extend(only)))?;
         } else if answer.lasts == Lasts::Always || answer.whole_vault {
             state.forget_allowed(&agent, entry.as_deref());
-        } else if new_host.is_none() && !is_once {
+        } else if new_host.is_none() && !is_once && outside.is_none() {
             state.note_allowed(&agent, entry.as_deref(), capabilities);
         }
         if answer.lasts == Lasts::Always {
@@ -1881,7 +1896,7 @@ pub fn random_text(length: usize) -> String {
 }
 
 /// Writes an argument the way a shell would need it, so spaces and quotes are easy to see.
-fn quoted(argument: &str) -> String {
+pub fn quoted(argument: &str) -> String {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || "_./:=@%+,-".contains(c);
     if !argument.is_empty() && argument.chars().all(is_plain) { argument.into() } else { format!("'{}'", argument.replace('\'', r"'\''")) }
 }

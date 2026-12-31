@@ -430,7 +430,16 @@
     await closed();
     await until('nothing to put back', () => !waiting());
 
-    // The plan of an agent. Nobody is waiting for this one, so it's made up.
+    // Something that the project doesn't need. Nobody is waiting for these, so they're made up.
+    card = requestList({ requests: [{ id: 'elsewhere', kind: 'access', agent: 'Codex', trust: 'verified', file: '', vault: personal, vaultName: 'Personal', entry: 'bank', entryName: 'Bank', icon: {},
+      capabilities: ['run'], action: 'pay', directory: null, newHost: null, allowed: 0, isOnce: false, same: 'pay', used: null, isCareful: false, outside: '/code/shop' }] });
+    document.body.append(card);
+    expect(card.innerText.includes('The project in /code/shop doesn’t say it needs this one'), 'It says where it’s from');
+    expect([...card.querySelector('select').options].map(({ value }) => value).join() === 'once,hour,session,same', 'It can’t be for good');
+    requestList({ requests: [] });
+    card.remove();
+
+    // The plan of an agent.
     const planned = (action, entryName, to) => ({ action, vault: personal, vaultName: 'Personal', entry: entryName, entryName, icon: {}, to, toName: to });
     card = requestList({ requests: [{ id: 'a-plan', kind: 'organize', agent: 'Codex', trust: 'verified', file: '',
       steps: [planned('rename', 'key1', 'Stripe test'), planned('move', 'key1', 'Client'), planned('rename', 'Other', 'Another'), planned('delete', 'Old', '')] }] });

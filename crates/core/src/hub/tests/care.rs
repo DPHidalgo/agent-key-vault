@@ -43,9 +43,9 @@ fn the_brake_stops_a_loop() {
     app.hub.answer(&request.id, answer(false, Lasts::Once, false)).unwrap();
     assert!(call.join().unwrap().error.unwrap().contains("stopped you"));
     assert!(app.run("A", 0).error.unwrap().contains("let you go on"), "it stays stopped, without asking again");
-    assert!(app.call(Op::Test { entries: vec![] }, 0).error.is_some());
-    assert!(app.call(Op::List { search: String::new() }, 0).entries.is_some());
-    let other = app.hub.handle(Call { op: run_op(&["A"]), wait: 0 }, &signed("Claude Code"), &|| true);
+    assert!(app.call(Op::Test { entries: vec![], all: false }, 0).error.is_some());
+    assert!(app.call(Op::List { search: String::new(), all: false }, 0).entries.is_some());
+    let other = app.hub.handle(Call::new(run_op(&["A"]), 0), &signed("Claude Code"), &|| true);
     assert_eq!(value(&other), Some("secret-A"), "only the one that's in a loop");
     assert!(app.suggestions().contains(&"stopped".to_string()));
 
@@ -614,7 +614,7 @@ fn what_is_handled_with_care_goes_on_asking() {
         app.call_and_ask(op)
     };
     assert!(is_free("Shop", "pay"));
-    let list = app.call(Op::List { search: "Mercury".into() }, 0).entries.unwrap();
+    let list = app.call(Op::List { search: "Mercury".into(), all: false }, 0).entries.unwrap();
     assert!(list[0].careful);
     assert_eq!([Capability::Fetch, Capability::Send, Capability::See].map(|c| list[0].access[&c]), [Decision::Always, Decision::Ask, Decision::Ask]);
 

@@ -321,6 +321,7 @@ fn speaks_mcp() {
         r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"review_entries","arguments":{}}}"#,
         r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"plan_task","arguments":{"reason":"A report","needs":[{"entry":"Open","for":["edit","run"]}],"minutes":5}}}"#,
         r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"plan_task","arguments":{"reason":"A report","needs":[{"entry":"Open","for":["delete"]}]}}}"#,
+        r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"check_project","arguments":{}}}"#,
     ];
     let mut child = app.command(&["mcp"]).stdin(Stdio::piped()).spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
@@ -332,8 +333,8 @@ fn speaks_mcp() {
     let (_, text) = finish(child.wait_with_output().unwrap());
     let replies: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let reply = |id: u64| replies.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no reply {id}: {text}"));
-    assert_eq!(replies.len(), 12);
-    assert_eq!(reply(2)["result"]["tools"].as_array().unwrap().len(), 16);
+    assert_eq!(replies.len(), 13);
+    assert_eq!(reply(2)["result"]["tools"].as_array().unwrap().len(), 17);
     assert!(reply(3)["result"]["content"][0]["text"].as_str().unwrap().contains("Careful"));
     assert!(reply(4)["result"]["content"][0]["text"].as_str().unwrap().contains("Saved NEW"));
     assert_eq!(reply(5)["result"]["isError"], true);
@@ -344,6 +345,7 @@ fn speaks_mcp() {
     assert!(reply(10)["result"]["content"][0]["text"].as_str().unwrap().contains("The same key in more than one entry"), "{text}");
     assert_eq!(reply(11)["result"]["content"][0]["text"], "You can already do all of that without asking.", "{text}");
     assert!(reply(12)["result"]["isError"] == true && reply(12).to_string().contains("“delete” can't be in a plan"), "{text}");
+    assert!(reply(13)["result"]["isError"] == true && reply(13).to_string().contains("Nothing says what this project needs"), "{text}");
     assert!(!text.contains(SECRET));
 }
 
@@ -409,6 +411,52 @@ fn asks_for_a_whole_task_at_once() {
         let (code, text) = app.akv(arguments);
         assert!(code == 1 && text.contains(wanted), "{arguments:?}: {text}");
     }
+}
+
+#[test]
+fn a_project_says_what_it_needs() {
+    let app = app(tool());
+    let shop = app.folder.path().join("shop");
+    std::fs::create_dir_all(shop.join("web")).unwrap();
+    std::fs::create_dir(shop.join(".git")).unwrap();
+    let here = |arguments: &[&str]| finish(app.command(arguments).current_dir(shop.join("web")).output().unwrap());
+    let (code, text) = here(&["project"]);
+    assert!(code == 1 && text.contains("Nothing says what this project needs"), "{text}");
+    let (code, text) = here(&["project", "add", "main/open"]);
+    assert!(code == 0 && text.contains("Added Open to ") && text.contains("From now on"), "{text}");
+    assert!(here(&["project", "add", "Open"]).1.contains("already had that"));
+    let file = shop.join("akv.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\"ACCOUNT:text\"") && !text.contains(SECRET), "{text}");
+    let (code, text) = here(&["project"]);
+    assert!(code == 0 && text.contains("  Open: ready (Main/Open)\nIt's all there."), "{text}");
+    let (_, text) = here(&["list"]);
+    assert!(
+        text.contains("  Open [") && !text.contains("Careful") && text.contains("There's 1 more that this project doesn't need. `akv list --all`"),
+        "{text}"
+    );
+    assert!(here(&["list", "--all"]).1.contains("Careful [API_KEY] (this project doesn't need it)"));
+    assert!(here(&["list", "careful"]).1.contains("Nothing that this project needs matches “careful”"));
+    assert!(here(&["show", "Careful"]).1.contains("run `akv project add Careful`"));
+
+    // On another computer, where something is missing.
+    let needs = r#"{"entries": {"Open": {"fields": ["API_KEY", "HOOK=Developers › Webhooks"]}, "Mail server": {"fields": ["PASSWORD"], "reason": "To send receipts"}}}"#;
+    std::fs::write(&file, needs).unwrap();
+    let (code, text) = here(&["project"]);
+    let parts = [
+        "  Mail server: isn't there. Ask the user for it:\n    akv request 'Mail server' --field PASSWORD --reason 'To send receipts'\n",
+        "  Open: has no HOOK. Ask the user for it:\n    akv request Open --field 'HOOK=Developers › Webhooks'\n",
+    ];
+    assert!(code == 1 && parts.iter().all(|part| text.contains(part)), "{text}");
+    assert!(here(&["list"]).1.contains("It also needs Mail server. `akv project` says how to ask for it."));
+    let new = ["request", "Other", "--field", "KEY", "--reason", "Why", "--wait", "0"];
+    assert!(here(&new).1.contains("run `akv project add Other`") && !here(&[&["request", "Mail server"], &new[2..]].concat()).1.contains("akv project add"));
+
+    std::fs::write(&file, "{").unwrap();
+    let (code, text) = here(&["list"]);
+    assert!(code == 1 && text.contains("akv.json isn't right"), "{text}");
+    // Nobody has to fix it to use the vault from somewhere else.
+    assert_eq!(app.akv(&["list"]).0, 0);
 }
 
 #[test]
@@ -639,7 +687,7 @@ fn turns_other_programs_away() {
     let stream = ipc::connect(&paths::endpoint(app.folder.path())).unwrap();
     let op = Op::Run { entries: vec!["Open".into()], references: vec![], command: vec!["x".into()], directory: "/far".repeat(300_000) };
     // Large enough that both sides would wait for each other if the app didn't read it.
-    ipc::write(&stream, &Call { op, wait: 0 }).unwrap();
+    ipc::write(&stream, &Call::new(op, 0)).unwrap();
     let reply: Reply = ipc::read(&stream).unwrap();
     assert!(reply.values.is_none() && reply.error.unwrap().contains("Only the akv tool"));
 }

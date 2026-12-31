@@ -216,8 +216,14 @@ impl Hub {
         Ok(Review::new(&state, None).findings())
     }
 
-    pub(super) fn review_for(&self, caller: &Caller) -> Result<Reply, Stop> {
+    pub(super) fn review_for(&self, caller: &Caller, all: bool) -> Result<Reply, Stop> {
         let state = self.wait_for_unlock(self.lock_state(), caller, None)?;
-        Ok(Reply { findings: Some(Review::new(&state, Some(caller.who)).findings()), locked: state.locked(), ..Default::default() })
+        let mut review = Review::new(&state, Some(caller.who));
+        let seen = review.seen.len();
+        if let Some(needed) = state.needed_by(caller).filter(|_| !all) {
+            review.seen.retain(|(_, entry)| needed.contains(entry.id.as_str()));
+        }
+        let outside = seen - review.seen.len();
+        Ok(Reply { findings: Some(review.findings()), locked: state.locked(), outside, ..Default::default() })
     }
 }

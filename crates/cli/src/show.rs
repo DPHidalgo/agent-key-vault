@@ -1,6 +1,7 @@
 //! What agents read about entries. Never values.
 
 use akv_core::{
+    hub::quoted,
     leaks::Place,
     model::{Capability, Decision, Exception, FieldKind, Verdict},
     now,
@@ -12,10 +13,12 @@ use akv_core::{
 const LONGEST: usize = 100;
 const DAY: u64 = 24 * 60 * 60 * 1000;
 
-/// What there is, with a line for each one. `more` is how to know everything about one.
-pub fn entries(reply: &Reply, search: &str, more: &str) -> String {
+/// What there is, with a line for each one. `more` is how to know everything about one, and `all` how to see them all.
+pub fn entries(reply: &Reply, search: &str, more: &str, all: &str) -> String {
     let entries = reply.entries.as_deref().unwrap_or_default();
     let text = match entries {
+        [] if reply.outside > 0 && search.is_empty() => "Nothing that this project needs is in the vault.\n".into(),
+        [] if reply.outside > 0 => format!("Nothing that this project needs matches “{search}”.\n"),
         [] if search.is_empty() => "No entries are available to you. Ask for one with `akv request`.\n".into(),
         [] => format!("Nothing matches “{search}”. Run `akv list` to see everything.\n"),
         // Whoever looks for one wants to use it.
@@ -26,7 +29,20 @@ pub fn entries(reply: &Reply, search: &str, more: &str) -> String {
             lines.collect::<String>() + &format!("Before you use one, {more}: what you may do, the user's instructions and examples.\n")
         }
     };
-    text + &locked(reply)
+    let missing = reply.project.iter().flatten().filter(|(_, found)| found.is_empty()).map(|(name, _)| name.as_str()).collect::<Vec<_>>();
+    let missing = if missing.is_empty() { String::new() } else { format!("It also needs {}. `akv project` says how to ask for it.\n", missing.join(", ")) };
+    let more = left_out(reply, all);
+    let more = if search.is_empty() { more } else { more.replace(" more that", " more with those words that") };
+    text + &more + &missing + &locked(reply)
+}
+
+/// What the project doesn't need, which agents still can.
+pub fn left_out(reply: &Reply, all: &str) -> String {
+    match reply.outside {
+        0 => String::new(),
+        1 => format!("There's 1 more that this project doesn't need. {all} has it, and using it always asks the user.\n"),
+        count => format!("There are {count} more that this project doesn't need. {all} has them, and using them always asks the user.\n"),
+    }
 }
 
 /// Enough to choose it: `Stripe: Payments of the shop. api.stripe.com [API_KEY]`.
@@ -54,10 +70,13 @@ fn line(entry: &Summary) -> String {
     if entry.expires != 0 && entry.expires < now() + 30 * DAY {
         text += &format!(" {} {}", if entry.expires <= now() { "EXPIRED" } else { "expires" }, when::date(entry.expires));
     }
+    if entry.outside {
+        text += " (this project doesn't need it)";
+    }
     text
 }
 
-fn locked(reply: &Reply) -> String {
+pub fn locked(reply: &Reply) -> String {
     if reply.locked.is_empty() {
         return String::new();
     }
@@ -93,6 +112,12 @@ fn summary(entry: &Summary) -> Vec<String> {
         let way = if only.capability.is_web() { "http" } else { way(only.capability) };
         format!("allowed without asking, but only this: {way} {what}")
     }));
+    if entry.outside {
+        may.push(format!(
+            "its akv.json doesn't say this project needs it, so each use asks the user. If it does, run `akv project add {}`",
+            quoted(&entry.name)
+        ));
+    }
     if entry.careful {
         may.push("handled with care: the user can't allow more than reading for good, because a mistake is costly".into());
     }

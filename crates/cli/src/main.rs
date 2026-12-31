@@ -2,6 +2,7 @@
 
 mod http;
 mod mcp;
+mod project;
 mod run;
 mod show;
 
@@ -18,7 +19,8 @@ use akv_core::{
     model::{Capability, Field, FieldKind, LARGEST_FILE, Scopes, Verdict},
     otp::Otp,
     paths,
-    proto::{Action, Call, Changes, CredentialRequest, Op, Outcome, Reply, Save, Step, Summary, Task, TaskItem, WantedField},
+    project::wanted_field,
+    proto::{Action, Call, Changes, CredentialRequest, Op, Outcome, Reply, Save, Step, Summary, Task, TaskItem},
     scan, when,
 };
 
@@ -26,12 +28,18 @@ const USAGE: &str = "\
 akv: use the credentials in Agent Key Vault without seeing them.
 
 FIND
-  akv list [WORDS]... [--json]
+  akv list [WORDS]... [--all] [--json]
       Entries you can use, one line each: what they're for, where they go and their fields. If only one
-      has those words, it shows everything about it. Never shows values.
+      has those words, it shows everything about it. Never shows values. In a project with an akv.json,
+      only the ones it needs. --all shows the rest too.
 
   akv show ENTRY
       Everything about one entry: instructions, what you may do, documentation, scopes and examples.
+
+  akv project [add ENTRY...]
+      What the project in this folder needs from the vault, and how to ask for what's missing. It's in
+      its akv.json, which has names and no values, so it can go with the code. Agents there only see
+      those entries, and using any other always asks. add writes entries in it, or starts one.
 
 USE
   akv plan --reason TEXT [--for 1h] [--uses 100] ENTRY=WHAT[,WHAT]...
@@ -102,12 +110,12 @@ SAVE
       Moves the keys of a .env file to the vault and leaves links in their place. The user can undo it.
 
 CHECK
-  akv review [--json]
+  akv review [--all] [--json]
       What could be better in the entries you can use: refused by their service, expired, repeated, unused, without
       a host or a description, or with more permissions than you need. Changes nothing.
 
-  akv test [ENTRY]... [--json]
-      Checks that entries still work. All of them, if you name none.
+  akv test [ENTRY]... [--all] [--json]
+      Checks that entries still work. If you name none, all of them, or the ones this project needs.
 
   akv renew ENTRY
       Gets a new temporary token now. It also happens by itself when the old one is about to expire.
@@ -157,6 +165,7 @@ fn main() -> ExitCode {
             Ok(0)
         }),
         "plan" => plan(rest, wait),
+        "project" => project(rest, wait),
         "http" => http::http(rest, wait),
         "run" => run::run(rest, wait),
         "request" => request(rest, wait),
@@ -258,7 +267,7 @@ pub fn call(op: Op, wait: u64) -> Result<Reply> {
 /// `file` is what the request takes with it. The connection is for what comes after the reply.
 pub fn call_with(op: Op, wait: u64, mut file: Option<&mut File>) -> Result<(Reply, ipc::Stream)> {
     let stream = connect()?;
-    let call = Call { op, wait };
+    let call = Call { project: project::here()?, ..Call::new(op, wait) };
     let _ = ipc::write(&stream, &call); // If the app turned us away, its reply says why.
     let mut reply: Reply = ipc::read(&stream)?;
     if reply.is_ready {
@@ -327,15 +336,30 @@ fn start_app() -> Option<()> {
 }
 
 fn review(mut arguments: Arguments, wait: u64) -> Result<u8> {
-    let json = arguments.take("--json");
-    let [] = arguments.exactly("akv review [--json]")?;
-    let reply = ask(Op::Review, wait)?;
+    let (json, all) = (arguments.take("--json"), arguments.take("--all"));
+    let [] = arguments.exactly("akv review [--all] [--json]")?;
+    let reply = ask(Op::Review { all }, wait)?;
     if json {
         println!("{}", serde_json::json!({ "findings": reply.findings, "lockedVaults": reply.locked }));
     } else {
-        print!("{}", show::findings(&reply));
+        print!("{}{}", show::findings(&reply), show::left_out(&reply, "`akv review --all`"));
     }
     Ok(0)
+}
+
+fn project(arguments: Arguments, wait: u64) -> Result<u8> {
+    match &arguments.rest()?[..] {
+        [] => {
+            let (text, is_ready) = project::state(wait)?;
+            print!("{text}");
+            Ok(u8::from(!is_ready))
+        }
+        [first, names @ ..] if first == "add" && !names.is_empty() => {
+            println!("{}", project::add(names, wait)?);
+            Ok(0)
+        }
+        _ => bail!("Usage: akv project [add ENTRY...]"),
+    }
 }
 
 fn message(reply: &Reply) -> Result<u8> {
@@ -344,22 +368,25 @@ fn message(reply: &Reply) -> Result<u8> {
 }
 
 fn list(mut arguments: Arguments, wait: u64) -> Result<u8> {
-    let json = arguments.take("--json");
+    let (json, all) = (arguments.take("--json"), arguments.take("--all"));
     let search = arguments.rest()?.join(" ");
-    let reply = ask(Op::List { search: search.clone() }, wait)?;
+    let reply = ask(Op::List { search: search.clone(), all }, wait)?;
     if json {
         println!("{}", serde_json::json!({ "entries": reply.entries, "lockedVaults": reply.locked }));
     } else {
-        print!("{}", show::entries(&reply, &search, "read `akv show ENTRY`"));
+        print!("{}", show::entries(&reply, &search, "read `akv show ENTRY`", "`akv list --all`"));
     }
     Ok(0)
 }
 
 /// Everything agents may know about one entry.
 pub fn find(name: &str, wait: u64) -> Result<Summary> {
-    let reply = ask(Op::List { search: String::new() }, wait)?;
-    let is_it = |e: &Summary| e.name.eq_ignore_ascii_case(name.trim()) || format!("{}/{}", e.vault, e.name).eq_ignore_ascii_case(name.trim());
-    let mut found: Vec<_> = reply.entries.unwrap_or_default().into_iter().filter(is_it).collect();
+    one_of(&ask(Op::List { search: String::new(), all: true }, wait)?, name)
+}
+
+fn one_of(reply: &Reply, name: &str) -> Result<Summary> {
+    let is_it = |e: &&Summary| e.name.eq_ignore_ascii_case(name.trim()) || format!("{}/{}", e.vault, e.name).eq_ignore_ascii_case(name.trim());
+    let mut found: Vec<_> = reply.entries.iter().flatten().filter(is_it).cloned().collect();
     match found.len() {
         1 => Ok(found.remove(0)),
         0 if reply.locked.is_empty() => bail!("There's no entry named “{name}”. Run `akv list`."),
@@ -369,9 +396,11 @@ pub fn find(name: &str, wait: u64) -> Result<Summary> {
 }
 
 fn test(mut arguments: Arguments, wait: u64) -> Result<u8> {
-    let json = arguments.take("--json");
-    let outcomes = ask(Op::Test { entries: arguments.rest()? }, wait)?.outcomes.unwrap_or_default();
+    let (json, all) = (arguments.take("--json"), arguments.take("--all"));
+    let mut reply = ask(Op::Test { entries: arguments.rest()?, all }, wait)?;
+    let outcomes = reply.outcomes.take().unwrap_or_default();
     report_outcomes(&outcomes, json);
+    eprint!("{}", show::left_out(&reply, "`akv test --all`"));
     Ok(if outcomes.iter().any(|o| o.verdict == Verdict::Fails) { 1 } else { 0 })
 }
 
@@ -493,7 +522,7 @@ fn check_commit() -> u8 {
     let (sender, answer) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let reply = ipc::connect(&paths::endpoint(&paths::home())).ok().and_then(|stream| {
-            ipc::write(&stream, &Call { op: Op::Leaks { paths: vec![], pieces, is_commit: true }, wait: 0 }).ok()?;
+            ipc::write(&stream, &Call::new(Op::Leaks { paths: vec![], pieces, is_commit: true }, 0)).ok()?;
             ipc::read::<Reply>(&stream).ok()?.leaks
         });
         let _ = sender.send(reply);
@@ -665,20 +694,6 @@ fn read_input() -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// `NAME`, `NAME:text`, `NAME=hint` or `NAME:otp=hint`.
-fn wanted_field(text: &str) -> Result<WantedField> {
-    let (name, hint) = text.split_once('=').unwrap_or((text, ""));
-    let (name, kind) = name.split_once(':').unwrap_or((name, "secret"));
-    let kind = match kind {
-        "secret" => FieldKind::Secret,
-        "text" => FieldKind::Text,
-        "otp" => FieldKind::Otp,
-        "file" => FieldKind::File,
-        other => bail!("“{other}” isn't a kind of field. Use secret, text, otp or file."),
-    };
-    Ok(WantedField { name: name.into(), kind, hint: hint.into() })
-}
-
 fn request(mut arguments: Arguments, wait: u64) -> Result<u8> {
     let mut wanted = CredentialRequest::default();
     while let Some(argument) = arguments.next() {
@@ -692,11 +707,12 @@ fn request(mut arguments: Arguments, wait: u64) -> Result<u8> {
             _ => bail!("Name one entry at a time."),
         }
     }
+    let reminder = project::reminder(&wanted.entry);
     let reply = call(Op::Request(wanted), wait)?;
     if let Some(id) = reply.pending {
-        bail!("The user hasn't filled it in yet. Run `akv wait {id}` to keep waiting.");
+        bail!("The user hasn't filled it in yet. Run `akv wait {id}` to keep waiting.{reminder}");
     }
-    message(&reply)
+    message(&Reply { message: reply.message.map(|message| message + &reminder), ..Default::default() })
 }
 
 fn set(mut arguments: Arguments, wait: u64) -> Result<u8> {

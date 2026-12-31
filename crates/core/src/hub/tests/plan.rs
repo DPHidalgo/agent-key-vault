@@ -55,7 +55,7 @@ fn a_plan_needs_one_yes_and_ends_by_itself() {
     let plans = app.hub.view().plans;
     assert_eq!((plans.len(), plans[0].used, plans[0].most), (1, 2, 3));
     // It's only for this agent, and only for this.
-    assert!(app.hub.handle(Call { op: run_op(&["A"]), wait: 0 }, &signed("Claude Code"), &|| true).pending.is_some());
+    assert!(app.hub.handle(Call::new(run_op(&["A"]), 0), &signed("Claude Code"), &|| true).pending.is_some());
     assert!(!app.asks(run_op(&["Bank"])));
     assert!(app.asks(run_op(&["B"])) && app.hub.view().plans.is_empty());
     // It's over, so the same plan needs another yes.

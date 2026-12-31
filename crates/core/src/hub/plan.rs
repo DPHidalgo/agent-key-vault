@@ -24,6 +24,8 @@ pub struct Needed {
     pub capabilities: Vec<Capability>,
     /// The ones to think about twice, because the person handles this entry with care.
     pub careful: Vec<Capability>,
+    /// Its project says what it needs, and this isn't there.
+    pub outside: bool,
 }
 
 /// What has to be asked, and what's already allowed.
@@ -97,9 +99,9 @@ impl State {
     }
 
     /// What covers a use, if something does. A plan only counts when nothing else would do.
-    pub(super) fn covered(&self, agent: &str, vault: &str, entry: &Entry, capability: Capability, digest: &str) -> Option<&Grant> {
+    pub(super) fn covered(&self, agent: &str, vault: &str, entry: &Entry, capability: Capability, digest: &str, is_apart: bool) -> Option<&Grant> {
         let is_on = |g: &&Grant| g.plan.as_ref().is_none_or(|id| self.plans.iter().any(|p| p.id == *id && p.is_on()));
-        self.grants_for(agent, vault, entry, capability, digest).filter(is_on).min_by_key(|g| g.plan.is_some())
+        self.grants_for(agent, vault, entry, capability, digest, is_apart).filter(is_on).min_by_key(|g| g.plan.is_some())
     }
 
     /// True if any is over.
@@ -180,6 +182,7 @@ impl Hub {
             };
             let contents = state.contents(&vault)?;
             let trust = state.trust(caller.who);
+            let outside = state.is_outside(caller, &entry);
             let (mut asks, mut is_free) = (Vec::new(), Vec::new());
             for capability in &item.capabilities {
                 if capability.word().is_none() {
@@ -188,8 +191,8 @@ impl Hub {
                 match state.decide(contents, &entry, caller.agent, trust, *capability) {
                     // Better now than halfway.
                     Decision::Never => return stop(refusal(*capability, &entry.name)),
-                    Decision::Ask => asks.push(*capability),
-                    Decision::Always => is_free.push(*capability),
+                    Decision::Always if !outside => is_free.push(*capability),
+                    Decision::Always | Decision::Ask => asks.push(*capability),
                 }
             }
             let need = |capabilities: Vec<Capability>| Needed {
@@ -200,6 +203,7 @@ impl Hub {
                 icon: entry.icon.clone(),
                 careful: capabilities.iter().filter(|c| entry.is_careful() && c.needs_care()).copied().collect(),
                 capabilities,
+                outside,
             };
             add(&mut needs, need(asks));
             add(&mut free, need(is_free));

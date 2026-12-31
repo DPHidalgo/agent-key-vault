@@ -13,7 +13,7 @@ const howLong = (minutes) => (minutes % 60 ? plural(minutes, 'minute') : plural(
 export const PLAN_ENDS = 'It ends by itself. Deleting things and new places still ask you.';
 
 const needed = (needs, chips) => h('ul', { class: 'needs' }, needs.map((need) => h('li', {}, icon(need.icon, need.entryName, 'medium'),
-  h('div', {}, h('strong', {}, need.entryName), ' ', h('small', {}, need.vaultName), h('div', { class: 'chips' }, chips(need))))));
+  h('div', {}, h('strong', {}, need.entryName), ' ', h('small', {}, need.outside ? `${need.vaultName}, and its project doesn’t need it` : need.vaultName), h('div', { class: 'chips' }, chips(need))))));
 
 /** Everything the task needs, to take out what the person doesn't like. What they handle with care starts out. */
 export function planParts({ needs, minutes, uses }, submit) {

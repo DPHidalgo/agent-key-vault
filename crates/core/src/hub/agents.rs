@@ -7,7 +7,7 @@ use super::*;
 use crate::{
     peer::Peer,
     policy,
-    proto::{Call, Changes, FieldSummary, HttpRequest, Op, Outcome, Piece, Reference, Reply, Save, Sighting, Summary},
+    proto::{Call, Changes, FieldSummary, HttpRequest, Op, Outcome, Piece, Project, Reference, Reply, Save, Sighting, Summary},
     proxy::Running,
     repos, scan, when,
 };
@@ -136,33 +136,54 @@ pub(super) struct Caller<'a> {
     pub line: &'a dyn Line,
     /// There's no way to tell it a number, so the person decides each time.
     pub is_mute: bool,
+    /// The project it's in, if it says what it needs.
+    pub project: Option<&'a Project>,
+}
+
+impl State {
+    /// What each name in the project of an agent is for.
+    fn project_of<'a>(&'a self, caller: &Caller<'a>) -> Option<BTreeMap<&'a str, Vec<(&'a Vault, &'a Entry)>>> {
+        let names = caller.project?.entries.iter();
+        Some(names.map(|name| (name.as_str(), self.named(name, caller.agent))).collect())
+    }
+
+    /// The entries that the project of an agent needs, by their ID. Nil if it doesn't say.
+    pub(super) fn needed_by<'a>(&'a self, caller: &Caller<'a>) -> Option<BTreeSet<&'a str>> {
+        Some(self.project_of(caller)?.values().flatten().map(|(_, entry)| entry.id.as_str()).collect())
+    }
+
+    /// Whether the project of an agent says what it needs, and it isn't this.
+    pub(super) fn is_outside(&self, caller: &Caller, entry: &Entry) -> bool {
+        self.needed_by(caller).is_some_and(|needed| !needed.contains(entry.id.as_str()))
+    }
 }
 
 impl Hub {
     pub fn handle(self: &Arc<Self>, call: Call, peer: &Peer, line: &dyn Line) -> Reply {
         self.touch();
         let deadline = Instant::now() + Duration::from_secs(call.wait.min(LONGEST_WAIT));
-        self.result(call.op, peer, deadline, line).unwrap_or_else(|stop| match stop {
+        self.result(call, peer, deadline, line).unwrap_or_else(|stop| match stop {
             Stop::Error(error) => Reply { error: Some(error.0), ..Default::default() },
             Stop::Waiting { id, message, number } => Reply { pending: Some(id), message: Some(message), number, ..Default::default() },
         })
     }
 
-    fn result(self: &Arc<Self>, op: Op, peer: &Peer, deadline: Instant, line: &dyn Line) -> Result<Reply, Stop> {
+    fn result(self: &Arc<Self>, call: Call, peer: &Peer, deadline: Instant, line: &dyn Line) -> Result<Reply, Stop> {
+        let op = call.op;
         let mut state = self.lock_state();
         let mut who = peer.agent(&state.settings().programs);
         // A commit can't wait for anyone.
         if state.keyring.is_none() && !matches!(op, Op::Wait { .. } | Op::Why | Op::Leaks { is_commit: true, .. }) {
-            state = self.wait_for_unlock(state, &Caller { who: &who, agent: &who.name, deadline, line, is_mute: false }, None)?;
+            state = self.wait_for_unlock(state, &Caller { who: &who, agent: &who.name, deadline, line, is_mute: false, project: None }, None)?;
             // The names the person gives to programs are locked away too.
             who = peer.agent(&state.settings().programs);
         }
         state.note_stranger(&who);
         drop(state);
-        let caller = Caller { who: &who, agent: &who.name, deadline, line, is_mute: false };
+        let caller = Caller { who: &who, agent: &who.name, deadline, line, is_mute: false, project: call.project.as_ref() };
         match op {
-            Op::List { search } => self.list(&caller, &search),
-            Op::Review => self.review_for(&caller),
+            Op::List { search, all } => self.list(&caller, &search, all),
+            Op::Review { all } => self.review_for(&caller, all),
             Op::Http { entry, request, save, stream } => self.http(&caller, &entry, request, save, stream),
             Op::Run { entries, references, command, directory } => self.run(&caller, &entries, &references, &command, &directory),
             Op::Fake { entries, references, command, directory } => self.fake(&caller, &entries, &references, &command, &directory),
@@ -178,7 +199,7 @@ impl Hub {
             Op::Edit { entry, changes } => self.edit(&caller, &entry, *changes),
             Op::Organize { steps } => self.organize_for(&caller, &steps),
             Op::Plan(task) => self.plan(&caller, task),
-            Op::Test { entries } => self.test_for(&caller, &entries),
+            Op::Test { entries, all } => self.test_for(&caller, &entries, all),
             Op::Renew { entry } => self.renew_for(&caller, &entry),
             Op::Import { vault, found, save } => self.import(&caller, vault.as_deref(), found, save),
             Op::Leaks { paths, pieces, is_commit } => self.leaks_for(&caller, paths, &pieces, is_commit),
@@ -381,6 +402,7 @@ impl Hub {
             };
             let trust = state.trust(caller.who);
             let contents = state.contents(&vault)?;
+            let is_outside = exists && state.is_outside(caller, &entry);
             let Look { new_host, exception, is_nameless, is_free } = (need.check)(&entry)?;
             let has_address = need.capabilities.iter().any(|c| c.has_address());
             if exception == Some(Decision::Never) {
@@ -410,6 +432,8 @@ impl Hub {
                     Decision::Ask if exception.is_none() && new_host.is_none() && used.is_none() && (is_free || is_allowed(*capability)) => {}
                     Decision::Ask => to_ask.push(*capability),
                     Decision::Always if new_host.is_some() || used.is_some() => to_ask.push(*capability),
+                    // The person allowed it for the projects that need it.
+                    Decision::Always if is_outside && !is_free && !is_allowed(*capability) => to_ask.push(*capability),
                     Decision::Always => {}
                 }
             }
@@ -431,13 +455,13 @@ impl Hub {
             to_ask.retain(|c| match new_host {
                 _ if can_show_number => true,
                 None if !must_show_number && !is_once => {
-                    let grant = state.covered(agent, &vault, &entry, *c, need.digest);
+                    let grant = state.covered(agent, &vault, &entry, *c, need.digest, is_outside);
                     by_plan = by_plan.take().or(grant.and_then(|g| g.plan.clone()));
                     grant.is_none()
                 }
                 _ => !state.grants.iter().filter(exact).any(|g| g.capabilities.contains(c)),
             });
-            let by_night = !to_ask.is_empty() && new_host.is_none() && !is_once && to_ask.iter().all(|c| state.night_covers(&entry, *c));
+            let by_night = !to_ask.is_empty() && new_host.is_none() && !is_once && !is_outside && to_ask.iter().all(|c| state.night_covers(&entry, *c));
             if to_ask.is_empty() || by_night {
                 if !caller.line.is_connected() {
                     return stop("The agent stopped waiting.");
@@ -469,6 +493,7 @@ impl Hub {
                 new_host,
                 is_once,
                 used,
+                outside: caller.project.filter(|_| is_outside).map(|project| project.folder.clone()),
             };
             let id = self.ask(&mut state, caller.who, kind, need.digest.into())?;
             asked = Some(id.clone());
@@ -529,11 +554,12 @@ impl Hub {
         self.emit(Event::Changed);
     }
 
-    fn list(&self, caller: &Caller, search: &str) -> Result<Reply, Stop> {
+    fn list(&self, caller: &Caller, search: &str, all: bool) -> Result<Reply, Stop> {
         let state = self.wait_for_unlock(self.lock_state(), caller, None)?;
         let trust = state.trust(caller.who);
         let words: Vec<_> = search.to_lowercase().split_whitespace().map(String::from).collect();
-        let mut entries = Vec::new();
+        let needed = state.needed_by(caller);
+        let (mut entries, mut left_out) = (Vec::new(), 0);
         for contents in state.vaults.iter().filter_map(|v| v.open.as_ref()).map(|o| &o.contents) {
             for entry in contents.entries.iter().filter(|e| state.is_visible(contents, e, caller.agent)) {
                 let scopes = entry.scopes.text();
@@ -543,6 +569,15 @@ impl Hub {
                 if !words.iter().all(|w| text.contains(w)) {
                     continue;
                 }
+                let outside = needed.as_ref().is_some_and(|needed| !needed.contains(entry.id.as_str()));
+                if outside && !all {
+                    left_out += 1;
+                    continue;
+                }
+                let decide = |capability| match state.decide(contents, entry, caller.agent, trust, capability) {
+                    Decision::Always if outside => Decision::Ask,
+                    decision => decision,
+                };
                 let whole = completed(entry);
                 entries.push(Summary {
                     vault: contents.name.clone(),
@@ -568,11 +603,14 @@ impl Hub {
                     only: entry.only.iter().filter(|o| policy::allows_only(entry, caller.agent, trust, o.capability, &o.what)).cloned().collect(),
                     per_day: entry.per_day,
                     careful: entry.is_careful(),
-                    access: Capability::ALL.map(|c| (c, state.decide(contents, entry, caller.agent, trust, c))).into(),
+                    outside,
+                    access: Capability::ALL.map(|c| (c, decide(c))).into(),
                 });
             }
         }
-        Ok(Reply { entries: Some(entries), locked: state.locked(), ..Default::default() })
+        let places = |found: Vec<(&Vault, &Entry)>| found.iter().map(|(v, e)| format!("{}/{}", v.name(), e.name)).collect();
+        let project = state.project_of(caller).map(|names| names.into_iter().map(|(name, found)| (name.into(), places(found))).collect());
+        Ok(Reply { entries: Some(entries), locked: state.locked(), project, outside: left_out, ..Default::default() })
     }
 
     fn http(&self, caller: &Caller, name: &str, mut request: HttpRequest, save: BTreeMap<String, String>, stream: bool) -> Result<Reply, Stop> {
@@ -935,8 +973,8 @@ impl Hub {
     }
 
     /// Needs no permission: the requests are ones the person or the app chose, and the agent only hears if they worked.
-    fn test_for(&self, caller: &Caller, names: &[String]) -> Result<Reply, Stop> {
-        let mut entries = Vec::new();
+    fn test_for(&self, caller: &Caller, names: &[String], all: bool) -> Result<Reply, Stop> {
+        let (mut entries, mut left_out) = (Vec::new(), 0);
         {
             let state = self.wait_for_unlock(self.lock_state(), caller, None)?;
             let mut state = self.begin_freely(state, caller, &digest(&("test", names)))?;
@@ -952,6 +990,11 @@ impl Hub {
                     let visible = contents.entries.iter().filter(|e| state.is_visible(contents, e, caller.agent));
                     entries.extend(visible.map(|e| (vault.file.id.clone(), e.clone())));
                 }
+                if let Some(needed) = state.needed_by(caller).filter(|_| !all) {
+                    let seen = entries.len();
+                    entries.retain(|(_, e)| needed.contains(e.id.as_str()));
+                    left_out = seen - entries.len();
+                }
             }
             let what = if names.is_empty() { "Checked that everything still works" } else { "Checked that it still works" };
             let (vault, entry) = if let [(vault, entry)] = &entries[..] { (vault.clone(), entry.name.clone()) } else { Default::default() };
@@ -964,7 +1007,7 @@ impl Hub {
             let (verdict, detail) = result.map_or_else(|e| (Verdict::Unsure, e.0), |t| (t.verdict, t.detail));
             Outcome { name: format!("{}/{}", contents_name(&state, &vault), entry.name), verdict, detail, fields: vec![], sources: vec![], saved: None }
         });
-        Ok(Reply { outcomes: Some(outcomes.collect()), ..Default::default() })
+        Ok(Reply { outcomes: Some(outcomes.collect()), outside: left_out, ..Default::default() })
     }
 
     fn renew_for(&self, caller: &Caller, name: &str) -> Result<Reply, Stop> {

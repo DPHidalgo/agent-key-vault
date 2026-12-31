@@ -125,7 +125,7 @@ fn once_is_only_once() {
         let (hub, start, op) = (&app.hub, &start, &op);
         let call = move || {
             start.wait();
-            hub.handle(Call { op: op(path), wait: 0 }, &signed("Codex"), &|| true).http.is_some()
+            hub.handle(Call::new(op(path), 0), &signed("Codex"), &|| true).http.is_some()
         };
         thread::scope(|scope| {
             let calls: Vec<_> = (0..8).map(|_| scope.spawn(call)).collect();
@@ -149,7 +149,7 @@ fn what_was_allowed_counts_when_it_happens() {
     let app = app();
     let id = app.add("Api", |e| e.access = [(Capability::Send, Decision::Ask)].into());
     let who = signed("Codex").agent(&app.hub.settings().programs);
-    let caller = Caller { who: &who, agent: &who.name, deadline: std::time::Instant::now(), line: &|| true, is_mute: false };
+    let caller = Caller { who: &who, agent: &who.name, deadline: std::time::Instant::now(), line: &|| true, is_mute: false, project: None };
     let allow = || {
         let (capabilities, check) = (vec![Capability::Send], |_: &Entry| Ok(Look::default()));
         let need = Need { entry: "Api", capabilities, action: "Send", directory: None, may_create: false, digest: "one", same: None, check: &check };
@@ -315,7 +315,7 @@ fn files_go_through_without_being_kept() {
         let upload = Upload { name: "photo.png".into(), size: promised.len() as u64, hash: http::hex(&Sha256::digest(promised)), deletes: false };
         let request = HttpRequest { method: "POST".into(), url: format!("http://localhost:{port}/files"), headers, upload: Some(upload), ..Default::default() };
         let op = Op::Http { entry: "Api".into(), request, save: BTreeMap::new(), stream: true };
-        let reply = app.hub.handle(Call { op, wait: 0 }, &signed("Codex"), &files);
+        let reply = app.hub.handle(Call::new(op, 0), &signed("Codex"), &files);
         (reply, String::from_utf8(files.received.into_inner()).unwrap())
     };
     let (reply, received) = send("what's {{KEY}} inside", "what's {{KEY}} inside");
@@ -369,7 +369,7 @@ fn puts_the_key_where_its_service_wants_it() {
         let (text, _) = said(ask("/things", &[(name, value)]));
         assert!(!text.contains("x-version") && text.matches("hidden").count() == usize::from(name == "X-Other"), "{name}: {text}");
     }
-    let auth = app.call(Op::List { search: String::new() }, 0).entries.unwrap().remove(0).auth.unwrap();
+    let auth = app.call(Op::List { search: String::new(), all: false }, 0).entries.unwrap().remove(0).auth.unwrap();
     assert_eq!((auth.automatic, auth.parts().join(", "), auth.host), (true, "X-Key: {{KEY}}, X-Version: 3".into(), format!("localhost:{port}")));
 
     // The person reads what the app adds.
@@ -409,7 +409,7 @@ fn signs_tokens_with_a_key_nobody_sees() {
     let reply = app.call(Op::Http { entry: "Api".into(), request, save: BTreeMap::new(), stream: false }, 0);
     let text = String::from_utf8(reply.http.unwrap().body).unwrap();
     assert!(text.contains("Bearer [SECRET hidden]"), "{text}");
-    let list = app.call(Op::List { search: String::new() }, 0).entries.unwrap();
+    let list = app.call(Op::List { search: String::new(), all: false }, 0).entries.unwrap();
     assert!(list[0].signs && !list[0].renews);
 }
 
@@ -438,7 +438,7 @@ fn fake_op() -> Op {
 /// Starts a command with fake values.
 fn start(app: &App, peer: &Peer) -> (Files, Reply) {
     let files = Files::default();
-    let reply = app.hub.handle(Call { op: fake_op(), wait: 0 }, peer, &files);
+    let reply = app.hub.handle(Call::new(fake_op(), 0), peer, &files);
     (files, reply)
 }
 
@@ -699,7 +699,7 @@ fn signs_for_git_with_permission() {
         assert!(nobody.join().unwrap().is_ok());
         assert_eq!(app.entry("GitHub").hosts, ["api.github.com"]);
     }
-    let list = app.call(Op::List { search: "GitHub".into() }, 0).entries.unwrap();
+    let list = app.call(Op::List { search: "GitHub".into(), all: false }, 0).entries.unwrap();
     assert!(list[0].ssh.starts_with("ssh-ed25519 ") && list[0].ssh.ends_with(" GitHub"));
 
     // The person's SSH settings follow what's in the vault.
@@ -866,7 +866,7 @@ fn asks_once_which_key_is_for_some_code() {
 #[test]
 fn says_what_happened_with_git_and_ssh() {
     let app = app();
-    let why_as = |who: &str| app.hub.handle(Call { op: Op::Why, wait: 0 }, &signed(who), &|| true).message.unwrap();
+    let why_as = |who: &str| app.hub.handle(Call::new(Op::Why, 0), &signed(who), &|| true).message.unwrap();
     let why = || why_as("Codex");
     assert!(why().contains("that's off in the app's settings"));
     app.hub.set_settings(Settings { ssh: true, ..app.hub.settings() }).unwrap();

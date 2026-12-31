@@ -16,6 +16,7 @@ pub mod paths;
 pub mod peer;
 pub mod policy;
 pub mod programs;
+pub mod project;
 mod proof;
 pub mod proto;
 pub mod proxy;

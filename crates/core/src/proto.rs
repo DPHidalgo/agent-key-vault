@@ -17,6 +17,24 @@ pub struct Call {
     /// How many seconds to wait for the person before answering “still waiting”.
     #[serde(default)]
     pub wait: u64,
+    /// The project the agent is in, if it says what it needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Project>,
+}
+
+impl Call {
+    pub fn new(op: Op, wait: u64) -> Self {
+        Self { op, wait, project: None }
+    }
+}
+
+/// What a project says it needs, in its `akv.json`. Agents there only see these, and anything else always asks.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Project {
+    /// The folder with that file.
+    pub folder: String,
+    /// `Entry` or `Vault/Entry`.
+    pub entries: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -26,9 +44,15 @@ pub enum Op {
         /// Words to look for in names, descriptions, hosts and fields.
         #[serde(default)]
         search: String,
+        /// Also the ones the project doesn't need.
+        #[serde(default)]
+        all: bool,
     },
     /// What could be better in the vaults: copies, what has expired, what nobody uses…
-    Review,
+    Review {
+        #[serde(default)]
+        all: bool,
+    },
     Http {
         entry: String,
         request: HttpRequest,
@@ -89,6 +113,9 @@ pub enum Op {
     Test {
         #[serde(default)]
         entries: Vec<String>,
+        /// Also the ones the project doesn't need, if none are named.
+        #[serde(default)]
+        all: bool,
     },
     /// Gets a new temporary token now.
     Renew {
@@ -411,6 +438,12 @@ pub struct Reply {
     /// Vaults that exist but are locked.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub locked: Vec<String>,
+    /// The `Vault/Entry` that each name of the project is for. None if it's missing, or several if it could be any of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<BTreeMap<String, Vec<String>>>,
+    /// How many were left out because the project doesn't need them.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub outside: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub values: Option<Vec<Field>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -440,7 +473,7 @@ pub struct Proxy {
 }
 
 /// What agents are told about an entry. Never includes values.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Summary {
     pub vault: String,
     pub name: String,
@@ -476,6 +509,9 @@ pub struct Summary {
     /// Whatever could do harm goes on asking, even if the person always allows it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub careful: bool,
+    /// The project doesn't say it needs it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside: bool,
     pub access: BTreeMap<Capability, Decision>,
 }
 
@@ -509,7 +545,7 @@ impl Auth {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct FieldSummary {
     pub name: String,
     pub kind: FieldKind,
@@ -517,6 +553,10 @@ pub struct FieldSummary {
     /// What a file is called.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub file: String,
+}
+
+fn is_zero(number: &usize) -> bool {
+    *number == 0
 }
 
 mod base64_bytes {

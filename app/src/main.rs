@@ -167,7 +167,8 @@ fn react(app: &AppHandle, event: Event) {
             // A new host and what can't be undone deserve a proper look, and so does someone the app doesn't know.
             // Confirming needs the window.
             let is_known = matches!(request.trust, Trust::Verified | Trust::Confirmed);
-            let is_plain = matches!(&request.kind, RequestKind::Access { new_host: None, capabilities, .. } if !capabilities.contains(&Capability::Delete));
+            let is_plain =
+                matches!(&request.kind, RequestKind::Access { new_host: None, outside: None, capabilities, .. } if !capabilities.contains(&Capability::Delete));
             let is_simple = is_known && is_plain && !settings.confirm;
             // Whoever is asleep will see it on the icon.
             if hub.is_quiet() {

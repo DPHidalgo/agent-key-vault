@@ -10,7 +10,7 @@ use super::{
     *,
 };
 use crate::{
-    proto::{HttpRequest, Reference, Reply},
+    proto::{HttpRequest, Project, Reference, Reply},
     proxy::{self, Answer, LARGEST_BODY, Service},
 };
 
@@ -49,6 +49,7 @@ struct Faked {
     fakes: Vec<Fake>,
     command: String,
     directory: String,
+    project: Option<Project>,
 }
 
 impl Hub {
@@ -75,6 +76,7 @@ impl Hub {
             fakes: vec![],
             command: action.clone(),
             directory: directory.into(),
+            project: caller.project.cloned(),
         };
         let mut values: Vec<Field> = Vec::new();
         let mut left_out = Vec::new();
@@ -200,7 +202,7 @@ impl Faked {
         let digest = digest(&(&self.who.name, entry, "fake", capability, &shown.url, &shown.method, &shown.headers, &shown.body, size));
         let deadline = std::time::Instant::now() + PATIENCE;
         let line = is_connected;
-        let caller = Caller { who: &self.who, agent: &self.who.name, deadline, line: &line, is_mute: true };
+        let caller = Caller { who: &self.who, agent: &self.who.name, deadline, line: &line, is_mute: true, project: self.project.as_ref() };
         let mut upload = upload;
         let mut file =
             || -> Result<Box<dyn Read + '_>> { Ok(Box::new(upload.take().map(|u| u as &mut dyn Read).ok_or_else(|| Error("There's no body.".into()))?)) };
