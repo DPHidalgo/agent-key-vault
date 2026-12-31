@@ -1,7 +1,10 @@
 //! The main window, and what shows the requests without taking the keyboard: a notice on a Mac, and a small window elsewhere.
 
 use akv_core::paths;
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    utils::config::BackgroundThrottlingPolicy::Disabled,
+};
 
 const MAIN_SIZE: (f64, f64) = (1080.0, 720.0);
 #[cfg(not(target_os = "macos"))]
@@ -114,10 +117,15 @@ pub fn hide_from_dock(app: &AppHandle) {
     let _ = app;
 }
 
+/// A page that nobody sees goes to sleep after a while. That's good for the battery, but the test would stop with it.
+pub fn awake<'a>(builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    if is_test() { builder.background_throttling(Disabled) } else { builder }
+}
+
 /// A window whose size nobody can change. It's only smaller on a screen where it wouldn't fit.
 fn fixed<'a>(app: &'a AppHandle, label: &str, page: &str, (width, height): (f64, f64)) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     let (width, height) = desk(app).map_or((width, height), |(_, desk)| (width.min(desk.width), height.min(desk.height - TITLE_BAR)));
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
+    awake(WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into())))
         .inner_size(width, height)
         // Without it, Linux shrinks a window that can't be resized.
         .min_inner_size(width, height)

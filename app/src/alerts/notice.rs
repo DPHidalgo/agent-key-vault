@@ -22,7 +22,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, window::Color};
 
 use super::{About, Notice};
-use crate::windows::{FAR_AWAY, REQUESTS, is_ours, is_test};
+use crate::windows::{FAR_AWAY, REQUESTS, awake, is_ours, is_test};
 
 const WIDTH: f64 = 348.0;
 const ROUND: f64 = 24.0;
@@ -113,7 +113,7 @@ pub fn open(app: &AppHandle, focus: bool) {
             let _ = app.emit_to(REQUESTS, "notice", ());
             return;
         }
-        let page = WebviewWindowBuilder::new(&app, REQUESTS, WebviewUrl::App("notice.html".into()))
+        let page = awake(WebviewWindowBuilder::new(&app, REQUESTS, WebviewUrl::App("notice.html".into())))
             .inner_size(WIDTH, WIDTH)
             .background_color(Color(0, 0, 0, 0))
             .accept_first_mouse(true)
