@@ -210,7 +210,9 @@ Prefer `akv http`: the value never leaves the app. Don't print or copy values.
 
 Turn on *Git and SSH use the keys in the vault* in Settings. From then on they ask the app, which signs without letting go of the key. It knows what each signature is for, so you can let your agent pull all day, and still be asked before it pushes, logs in to your server or signs something as you.
 
-It adds a few lines to `~/.ssh/config`, only for the servers of those entries, and takes them away if you turn it off. The other keys you use keep working.
+It adds a few lines to `~/.ssh/config`, only for the servers of those entries and the other names you've given them there, and takes them away if you turn it off. The other keys you use keep working.
+
+The app brings the keys that GitHub, GitLab, Bitbucket and Codeberg publish for their servers. Nobody has to trust one of them the first time, and no other can pass as it.
 
 To sign your commits too, open the entry and copy the commands in **Sign your commits with it**. Your agent can write the commit, but it only gets your name on it if you say so.
 
@@ -306,7 +308,7 @@ What it can't do:
 - **Fake values don't work everywhere.** They're for `https` requests that carry the key as it is. A program that signs with the key, such as the one for AWS, needs the real one. So does one with its own list of certificates: on a Mac, the ones written in Go, such as `gh`, and the Ruby that comes with it. Those requests fail, and nothing gets out. Files, private keys and one-time codes have no fake version.
 - **Uploads from Xcode need the real key file.** `akv run` gives it a temporary one.
 - **A key that's still in `~/.ssh` can be used without asking.** The app only looks after the ones it has. Once it works from the vault, it's up to you to delete the file.
-- **An SSH signature doesn't say what it's for.** The app trusts what the `ssh` of your system says, so a program written to fool it could ask to get code and then push some, or make a server look like another by touching your SSH settings. For what you can't afford to lose, use a key that can only read. Agents that can't prove who they are need a yes every single time, because there's no way to show a number there.
+- **An SSH signature doesn't say what it's for.** The app trusts what the `ssh` of your system says, so a program written to fool it could ask to get code and then push some, or make a server look like another by touching your SSH settings. The second doesn't work with GitHub, GitLab, Bitbucket and Codeberg if your `ssh` is from 2022 or later, because the app knows their keys. For what you can't afford to lose, use a key that can only read. Agents that can't prove who they are need a yes every single time, because there's no way to show a number there.
 - **It recognizes the usual ways of deleting**, not all the ones a service could invent. If something can't be undone, use a key that can't do it.
 - **It checks who the agent is, not who gives it orders.** A script can start the real Claude Code and make it ask, unless you turn on the number for all of them in *Settings › Agents*. Whatever an agent runs counts as the agent, and that includes the terminal of an editor once you've chosen its number. The number says you're looking at the right one, not that nothing else has got inside it. On Windows and Linux, a program written to fool the check can do it. *Always* still means “anything running as me” to someone determined.
 - **Scopes are notes.** They tell agents what a credential should be able to do. Only the service can limit it.

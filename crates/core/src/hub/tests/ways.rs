@@ -602,7 +602,8 @@ fn signs_for_git_with_permission() {
     assert_eq!(keys.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(), ["GitHub"]);
     assert_eq!(app.hub.ssh_keys(&codex, Some("example.com"), &connected).len(), 2, "maybe it's for one of them");
     let public = keys[0].0.clone();
-    let purpose = |capability, host: &str| Purpose { capability, host: host.into(), action: format!("{capability:?}"), path: "/me/code.git/x".into() };
+    let purpose =
+        |capability, host: &str| Purpose { capability, host: host.into(), action: format!("{capability:?}"), path: "/me/code.git/x".into(), is_fake: false };
     let ask = |purpose: Purpose| {
         let (hub, public) = (app.hub.clone(), public.clone());
         thread::spawn(move || hub.sign_for_ssh(&public, b"data", 0, &purpose, "/code", &signed("Codex"), &|| true))
@@ -624,6 +625,15 @@ fn signs_for_git_with_permission() {
     assert!(matches!(&request.kind, RequestKind::Access { new_host: Some(host), .. } if host == "evil.example.com"));
     app.hub.answer(&request.id, answer(false, Lasts::Once, false)).unwrap();
     assert!(elsewhere.join().unwrap().is_err());
+    // Nor does the person say yes for good to a server that nobody can recognize later.
+    for (host, is_fake, expected) in [("github.com", true, "a server that says it’s github.com but has another key"), ("", false, "an unknown server")] {
+        let nobody = ask(Purpose { is_fake, ..purpose(Capability::Pull, host) });
+        let request = app.asked();
+        assert!(matches!(&request.kind, RequestKind::Access { new_host: Some(host), is_once: true, .. } if host == expected), "{request:?}");
+        app.hub.answer(&request.id, answer(true, Lasts::Always, true)).unwrap();
+        assert!(nobody.join().unwrap().is_ok());
+        assert_eq!(app.entry("GitHub").hosts, ["api.github.com"]);
+    }
     let list = app.call(Op::List { search: "GitHub".into() }, 0).entries.unwrap();
     assert!(list[0].ssh.starts_with("ssh-ed25519 ") && list[0].ssh.ends_with(" GitHub"));
 
@@ -632,7 +642,14 @@ fn signs_for_git_with_permission() {
     app.hub.refresh();
     assert_eq!(config(), "");
     app.hub.set_settings(Settings { ssh: true, ..app.hub.settings() }).unwrap();
-    assert!(config().contains("Host api.github.com github.com\n"), "{}", config());
+    assert!(config().contains("\nHost github.com\n"), "{}", config());
+    // Also when the person changes them.
+    let file = app.folder.path().join("home/user/.ssh/config");
+    fs::write(&file, config() + "Host work\n  HostName github.com\n").unwrap();
+    fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() + Duration::from_secs(9)).unwrap();
+    app.hub.refresh();
+    assert!(config().contains("\nHost github.com work\n"), "{}", config());
+    fs::write(&file, config().replace("Host work\n  HostName github.com\n", "")).unwrap();
     app.hub.set_settings(Settings { ssh: false, ..app.hub.settings() }).unwrap();
     assert_eq!(config(), "");
 }

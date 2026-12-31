@@ -46,6 +46,8 @@ pub(super) struct Look {
     pub new_host: Option<String>,
     /// What the entry decided for requests like this one.
     pub exception: Option<Decision>,
+    /// Nobody knows which host that is, so the person can only say yes to this request.
+    pub is_nameless: bool,
 }
 
 const TOO_LATE: &str = "Another use got there first. Repeat the same request to ask the user.";
@@ -362,7 +364,7 @@ impl Hub {
             };
             let trust = state.trust(caller.who);
             let contents = state.contents(&vault)?;
-            let Look { new_host, exception } = (need.check)(&entry)?;
+            let Look { new_host, exception, is_nameless } = (need.check)(&entry)?;
             let has_address = need.capabilities.iter().any(|c| c.has_address());
             if exception == Some(Decision::Never) {
                 return stop(format!("The user's settings say “{}” can't be used in requests like this one.", entry.name));
@@ -404,7 +406,8 @@ impl Hub {
             };
             let can_show_number = must_show_number && caller.who.program.is_some() && !caller.is_mute;
             // The person wants to hear about each one of these.
-            let is_once = used.is_some() || has_address && exception == Some(Decision::Ask) || must_show_number && caller.is_mute;
+            let is_once =
+                used.is_some() || is_nameless && new_host.is_some() || has_address && exception == Some(Decision::Ask) || must_show_number && caller.is_mute;
             to_ask.retain(|c| match new_host {
                 _ if can_show_number => true,
                 None if !must_show_number && !is_once => !state.has_grant(agent, &vault, &entry, *c, need.digest),
@@ -602,7 +605,7 @@ impl Hub {
             if Some(ready.capability) != expected {
                 bail!("A value of “{}” changes what this request does. Write that part in the request itself.", entry.name);
             }
-            Ok(Look { new_host: (!ready.host_allowed).then_some(ready.host), exception: ready.exception })
+            Ok(Look { new_host: (!ready.host_allowed).then_some(ready.host), exception: ready.exception, ..Default::default() })
         };
         let need = Need { entry: name, capabilities, action, directory, may_create: false, digest, check: &check };
         let mut permit = loop {
@@ -836,7 +839,7 @@ impl Hub {
             if after.delete_expired && is_new_date && !entry.fields.is_empty() {
                 bail!("Only the user can choose when “{}” gets deleted. Set when it expires without deleting it.", entry.name);
             }
-            Ok(Look { new_host: (!new.is_empty()).then(|| new.join(", ")), exception: None })
+            Ok(Look { new_host: (!new.is_empty()).then(|| new.join(", ")), ..Default::default() })
         };
         // These requests will be sent later without asking, so they need the same permission as sending them now.
         let requests = [changes.test.as_ref(), changes.renew.as_ref().map(|r| &r.request)];

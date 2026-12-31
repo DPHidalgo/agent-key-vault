@@ -9,7 +9,7 @@ use super::{
 use crate::{
     peer::Peer,
     sign::{self, Key as PrivateKey},
-    ssh::{Purpose, set_config},
+    ssh::{self, Purpose},
 };
 
 /// Servers close the door after two minutes. If the person says yes later, it counts for when Git tries again.
@@ -83,10 +83,15 @@ impl Hub {
         let check = |entry: &Entry| {
             let (host, _) = purpose.host.rsplit_once(':').unwrap_or((&purpose.host, ""));
             let is_known = purpose.capability == Capability::Sign || http::is_for(entry, host) || http::is_for(entry, &purpose.host);
-            let new_host = (!is_known).then(|| if host.is_empty() { "an unknown server".into() } else { purpose.host.clone() });
+            let new_host = match host {
+                _ if purpose.is_fake => Some(format!("a server that says it’s {host} but has another key")),
+                _ if is_known => None,
+                "" => Some("an unknown server".into()),
+                _ => Some(purpose.host.clone()),
+            };
             let has_rules = purpose.capability.has_address();
             let exception = has_rules.then(|| http::exception(entry, "POST", host, &purpose.path, purpose.capability)).flatten();
-            Ok(Look { new_host, exception })
+            Ok(Look { new_host, exception, is_nameless: purpose.is_fake || host.is_empty() })
         };
         let need = Need {
             entry: &name,
@@ -124,18 +129,18 @@ impl Hub {
         let mut hosts: Vec<String> = Vec::new();
         if is_wanted {
             for (_, entry) in state.entries().filter(|(_, e)| e.ssh_key().is_some()) {
-                hosts.extend(entry.hosts.iter().map(|h| h.split(':').next().unwrap_or_default().to_string()));
-                if entry.hosts.iter().any(|h| h == "api.github.com") {
-                    hosts.push("github.com".into());
-                }
+                let host = |host: &String| if host == "api.github.com" { "github.com" } else { host.split(':').next().unwrap_or_default() }.to_string();
+                hosts.extend(entry.hosts.iter().map(host));
             }
             hosts.sort();
             hosts.dedup();
         }
-        if state.ssh_hosts.as_ref() == Some(&hosts) {
+        // The person can give a server another name at any time.
+        let now = Some((hosts.clone(), ssh::changed(&self.user)));
+        if state.ssh == now {
             return Ok(());
         }
-        state.ssh_hosts = Some(hosts.clone());
-        set_config(&self.user, &paths::ssh_endpoint(&self.home), &hosts)
+        state.ssh = now;
+        ssh::set_config(&self.user, &self.home, &hosts)
     }
 }
