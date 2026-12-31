@@ -7,7 +7,7 @@ use super::*;
 use crate::{
     peer::Peer,
     policy,
-    proto::{Call, Changes, FieldSummary, HttpRequest, Op, Outcome, Piece, Project, Reference, Reply, Save, Sighting, Summary},
+    proto::{Call, Changes, FieldSummary, HttpRequest, Op, Outcome, Piece, Project, Reference, Reply, Save, Sighting, SignIn, Summary},
     proxy::Running,
     repos, scan, when,
 };
@@ -53,6 +53,14 @@ pub(super) struct Look {
     pub is_nameless: bool,
     /// Anyone can do it without the entry, so there's nothing to ask.
     pub is_free: bool,
+}
+
+/// If a service doesn't give an entry its tokens any more, only the person can do something about it.
+fn sign_in_again(error: Error, entry: &Entry) -> Error {
+    if entry.oauth.is_none() || !error.0.contains(": the service ") {
+        return error;
+    }
+    Error(format!("{}. The user may have to sign in again. Ask them with {}.", error.0.trim_end_matches('.'), oauth::how_to_ask(entry)))
 }
 
 const TOO_LATE: &str = "Another use got there first. Repeat the same request to ask the user.";
@@ -596,6 +604,7 @@ impl Hub {
                     expires: entry.expires,
                     tested: entry.tested.clone(),
                     renews: whole.renew.is_some(),
+                    sign_in: entry.oauth.as_ref().map(|o| SignIn { place: o.about().name, scopes: o.scopes.clone(), done: oauth::is_signed_in(entry) }),
                     signs: services::sign_of(entry, "").is_some(),
                     auth: services::auth_for(&whole),
                     ssh: super::ssh::public_line(entry).unwrap_or_default(),
@@ -683,6 +692,7 @@ impl Hub {
         // Expired tokens are renewed later, so an empty one is fine for now.
         let expected = capabilities.first().copied();
         let check = |entry: &Entry| {
+            oauth::check_signed_in(entry, |field| http::mentions(request, field))?;
             let ready = http::prepare(request, entry, false)?;
             // The person would decide about something else.
             if Some(ready.capability) != expected {
@@ -701,7 +711,7 @@ impl Hub {
                 Err(stop) => return Err(stop),
             }
         };
-        permit.entry = self.fresh(&permit.vault, permit.entry, &|field| http::mentions(request, field))?;
+        self.freshen(&mut permit, &|field| http::mentions(request, field))?;
         let ready = http::prepare(request, &permit.entry, false)?;
         let mut file = upload.map(|get| get()).transpose()?;
         let result = http::open(&ready, file.as_mut().map(|f| &mut **f as &mut dyn Read));
@@ -712,6 +722,12 @@ impl Hub {
         };
         self.used(caller, std::slice::from_ref(&permit), action, &outcome);
         Ok(Sent { opened: result?, ready, permit })
+    }
+
+    /// Gets a new token if this use needs one. If the service doesn't want to give it, only the person can do something.
+    fn freshen(&self, permit: &mut Permit, uses: &dyn Fn(&str) -> bool) -> Result<()> {
+        permit.entry = self.fresh(&permit.vault, permit.entry.clone(), uses).map_err(|error| sign_in_again(error, &permit.entry))?;
+        Ok(())
     }
 
     fn store(&self, permit: &Permit, fields: &[Field]) -> Result<()> {
@@ -750,7 +766,10 @@ impl Hub {
             Ok(())
         };
         let mut authorize = |name: &str, field: Option<&str>| -> Result<Entry, Stop> {
-            let check = |entry: &Entry| field.map_or(Ok(()), |field| entry.field(field).map(|_| ())).map(|_| Look::default());
+            let check = |entry: &Entry| {
+                oauth::check_signed_in(entry, |name| field.is_none_or(|field| field == name))?;
+                field.map_or(Ok(()), |field| entry.field(field).map(|_| ())).map(|_| Look::default())
+            };
             let need = Need {
                 entry: name,
                 capabilities: vec![Capability::Run],
@@ -762,7 +781,7 @@ impl Hub {
                 check: &check,
             };
             let mut permit = self.authorize(caller, &need)?;
-            permit.entry = self.fresh(&permit.vault, permit.entry, &|name| field == Some(name))?;
+            self.freshen(&mut permit, &|name| field == Some(name))?;
             let mut entry = permit.entry.clone();
             // A token the app could get isn't there until someone needs it.
             entry.fields.retain(|f| !(entry.is_completed && f.value.is_empty() && field != Some(&f.name)));
@@ -816,7 +835,7 @@ impl Hub {
             if is_code { (Capability::Code, "Read the current one-time code".into()) } else { (Capability::See, format!("Read {field}")) };
         let digest = digest(&(caller.agent, "get", name, field, is_code));
         let check = |entry: &Entry| match find(entry)?.kind == FieldKind::Otp {
-            same if same == is_code => Ok(Look::default()),
+            same if same == is_code => oauth::check_signed_in(entry, |name| name == field).map(|()| Look::default()),
             _ => bail!("“{}” just changed. Try again.", entry.name),
         };
         let need = Need {
@@ -831,7 +850,7 @@ impl Hub {
         };
         let mut permit = self.authorize(caller, &need)?;
         self.begin(caller, std::slice::from_ref(&permit), &digest)?;
-        permit.entry = self.fresh(&permit.vault, permit.entry, &|name| name == field)?;
+        self.freshen(&mut permit, &|name| name == field)?;
         let field = find(&permit.entry)?;
         let mut reply = Reply { values: Some(vec![field.usable()?]), ..Default::default() };
         if is_code && let Some(left) = Otp::parse(&field.value)?.code(now() / 1000).remaining {
@@ -1027,7 +1046,7 @@ impl Hub {
         };
         let permit = self.authorize(caller, &need)?;
         self.begin(caller, std::slice::from_ref(&permit), &digest)?;
-        self.renew(&permit.vault, &permit.entry.id)?;
+        self.renew(&permit.vault, &permit.entry.id).map_err(|error| sign_in_again(error, &permit.entry))?;
         let message = format!("“{}” has a new token.", permit.entry.name);
         self.used(caller, &[permit], action, "Allowed");
         Ok(Reply { message: Some(message), ..Default::default() })
@@ -1216,7 +1235,7 @@ impl Hub {
 
     fn request(&self, caller: &Caller, mut wanted: CredentialRequest) -> Result<Reply, Stop> {
         let name = wanted.entry.rsplit('/').next().unwrap_or_default().trim().to_string();
-        if name.is_empty() || wanted.fields.is_empty() || wanted.fields.len() > 50 {
+        if name.is_empty() || wanted.fields.is_empty() && wanted.oauth.is_none() || wanted.fields.len() > 50 {
             return stop("Name an entry and the fields you need.");
         }
         for field in &mut wanted.fields {
@@ -1226,12 +1245,12 @@ impl Hub {
         if !wanted.url.is_empty() && !url::Url::parse(&wanted.url).is_ok_and(|u| u.scheme() == "https") {
             return stop("The link must start with https://.");
         }
-        let digest = digest(&(caller.agent, "request", &wanted.entry, &wanted.fields));
+        let digest = digest(&(caller.agent, "request", &wanted.entry, &wanted.fields, &wanted.oauth));
         let state = self.wait_for_unlock(self.lock_state(), caller, None)?;
         let mut state = self.wait_while_stopped(state, caller)?;
         let (vault, entry) = loop {
             match state.find(&wanted.entry, caller.agent)? {
-                Found::Entry { vault, entry } => break (Some(vault), Some(entry.id)),
+                Found::Entry { vault, entry } => break (Some(vault), Some(entry)),
                 Found::Missing { vault } => break (vault, None),
                 Found::LockedVault { id, name } => state = self.wait_for_unlock(state, caller, Some((id, name)))?,
             }
@@ -1240,7 +1259,8 @@ impl Hub {
             return stop(message.clone());
         }
         wanted.entry = name;
-        let id = self.ask(&mut state, caller.who, RequestKind::Credentials { request: wanted, vault, entry }, digest)?;
+        let sign_in = sign_in::prepare_request(&mut wanted, entry.as_deref())?;
+        let id = self.ask(&mut state, caller.who, RequestKind::Credentials { request: wanted, vault, entry: entry.map(|e| e.id), sign_in }, digest)?;
         drop(state);
         self.wait(caller, &id)
     }

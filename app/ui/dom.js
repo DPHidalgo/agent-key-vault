@@ -59,6 +59,14 @@ export function whyNumber({ agent, trust }, known) {
   return h('p', { class: 'hint' }, `${reason} If you don’t see a number in its chat, another program could be ${trust === 'verified' ? 'using it' : 'using its name'}.`);
 }
 
+export function hostOf(url) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
 export const plural = (count, word, words = `${word}s`) => `${count.toLocaleString()} ${count === 1 ? word : words}`;
 
 const relative = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
@@ -264,8 +272,8 @@ export function filler(kind, props) {
     const { input, read } = fileInput();
     return { nodes: input, read: () => ({ kind, value: read().value, file: read().file }) };
   }
-  const { input, show } = valueInput(kind, '', props);
-  return { nodes: [input, show], read: () => ({ kind, value: input.value }) };
+  const { input, show, set } = valueInput(kind, '', props);
+  return { nodes: [input, show], set, read: () => ({ kind, value: input.value }) };
 }
 
 /** Without `cancel` it only has one button, for something that's already done. */

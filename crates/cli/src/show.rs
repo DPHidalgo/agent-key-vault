@@ -5,7 +5,7 @@ use akv_core::{
     leaks::Place,
     model::{Capability, Decision, Exception, FieldKind, Verdict},
     now,
-    proto::{Check, FieldSummary, Flagged, Health, Outcome, Problem, Reply, Sighting, Summary},
+    proto::{Check, FieldSummary, Flagged, Health, Outcome, Problem, Reply, Sighting, SignIn, Summary},
     ssh, when,
 };
 
@@ -70,6 +70,9 @@ fn line(entry: &Summary) -> String {
     if entry.expires != 0 && entry.expires < now() + 30 * DAY {
         text += &format!(" {} {}", if entry.expires <= now() { "EXPIRED" } else { "expires" }, when::date(entry.expires));
     }
+    if entry.sign_in.as_ref().is_some_and(|sign_in| !sign_in.done) {
+        text += " (the user isn't signed in)";
+    }
     if entry.outside {
         text += " (this project doesn't need it)";
     }
@@ -99,6 +102,16 @@ fn summary(entry: &Summary) -> Vec<String> {
     }
     if entry.expires != 0 {
         lines.push(format!("{} {}", if entry.expires <= now() { "EXPIRED" } else { "expires" }, when::date(entry.expires)));
+    }
+    if let Some(SignIn { place, scopes, done }) = &entry.sign_in {
+        let scopes = if scopes.is_empty() { String::new() } else { format!(", for {}", scopes.join(" ")) };
+        lines.push(format!("the user signs in with the browser at {place}{scopes}"));
+        let ask = format!("`akv request {} --sign-in", quoted(&entry.name));
+        lines.push(if *done {
+            format!("for more, ask them again: {ask} --scope SCOPE`")
+        } else {
+            format!("they aren't signed in, so there's no token. Ask them: {ask}`")
+        });
     }
     if entry.renews {
         lines.push("gets a new token by itself".into());

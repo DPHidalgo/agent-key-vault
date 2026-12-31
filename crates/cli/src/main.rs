@@ -17,7 +17,8 @@ use std::{
 
 use akv_core::{
     Error, Result, bail, git, ipc,
-    model::{Capability, Field, FieldKind, LARGEST_FILE, Scopes, Verdict},
+    model::{Capability, Field, FieldKind, LARGEST_FILE, OAuth, Scopes, Verdict},
+    oauth,
     otp::Otp,
     paths,
     project::wanted_field,
@@ -78,6 +79,12 @@ USE
 SAVE
   akv request ENTRY --field NAME[:text|:otp|:file][=HINT]... [--host HOST]... [--reason TEXT] [--url LINK]
       Asks the user to fill in credentials, and waits. Use it instead of asking for keys in the chat.
+
+  akv request ENTRY --sign-in [SERVICE|ADDRESS] [--scope SCOPE]... [--host HOST]... [--reason TEXT]
+      Asks the user to sign in with the browser (OAuth). The app keeps the tokens and renews them, and requests
+      carry the one that works. SERVICE is google, microsoft, github, spotify and others. ADDRESS is for the ones
+      that say how to sign in, such as MCP servers. For any other: --sign-in PAGE_WHERE_THEY_SAY_YES --token TOKEN_URL.
+      With nothing after --sign-in, the user signs in again where the entry says, also to allow more scopes.
 
   akv set ENTRY FIELD [--generate [LENGTH]] [--text|--otp] [--file PATH] [--otp-image FILE]
            [--expires WHEN]
@@ -236,6 +243,11 @@ impl Arguments {
 
     fn value(&mut self, option: &str) -> Result<String> {
         self.next().ok_or_else(|| Error(format!("{option} needs a value.")))
+    }
+
+    /// What comes next, unless it's another option.
+    fn optional(&mut self) -> String {
+        if self.0.as_slice().first().is_some_and(|next| !next.starts_with('-')) { self.next().unwrap_or_default() } else { String::new() }
     }
 
     /// Whatever comes after the options.
@@ -719,8 +731,12 @@ fn read_input() -> Result<Vec<u8>> {
 
 fn request(mut arguments: Arguments, wait: u64) -> Result<u8> {
     let mut wanted = CredentialRequest::default();
+    let (mut place, mut token, mut scopes) = (None, String::new(), Vec::new());
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
+            "--sign-in" => place = Some(arguments.optional()),
+            "--token" => token = arguments.value("--token")?,
+            "--scope" => scopes.push(arguments.value("--scope")?),
             "--field" => wanted.fields.push(wanted_field(&arguments.value("--field")?)?),
             "--host" => wanted.hosts.push(arguments.value("--host")?),
             "--reason" => wanted.reason = arguments.value("--reason")?,
@@ -730,12 +746,32 @@ fn request(mut arguments: Arguments, wait: u64) -> Result<u8> {
             _ => bail!("Name one entry at a time."),
         }
     }
+    if place.is_none() && !(token.is_empty() && scopes.is_empty()) {
+        bail!("--scope and --token go with --sign-in.");
+    }
+    wanted.oauth = place.map(|place| sign_in(&place, &token, scopes)).transpose()?;
+    if let Some(service) = wanted.oauth.as_ref().map(|oauth| &oauth.service).filter(|_| wanted.entry.is_empty()) {
+        wanted.entry = service.clone();
+    }
     let reminder = project::reminder(&wanted.entry);
+    let what = if wanted.oauth.is_some() { "signed in" } else { "filled it in" };
     let reply = call(Op::Request(wanted), wait)?;
     if let Some(id) = reply.pending {
-        bail!("The user hasn't filled it in yet. Run `akv wait {id}` to keep waiting.{reminder}");
+        bail!("The user hasn't {what} yet. Run `akv wait {id}` to keep waiting.{reminder}");
     }
     message(&Reply { message: reply.message.map(|message| message + &reminder), ..Default::default() })
+}
+
+/// Where the user signs in: a service that the app knows, the page where they say yes, or an address that says how. Nothing
+/// if it's where the entry says.
+pub fn sign_in(place: &str, token: &str, scopes: Vec<String>) -> Result<OAuth> {
+    let oauth = match place {
+        _ if !token.is_empty() => OAuth { authorize: place.into(), token: token.into(), ..Default::default() },
+        place if place.contains(['.', ':']) => oauth::discover(place)?,
+        // The app has its own way to write its name.
+        name => OAuth { service: oauth::named(name).map_or(name, |provider| provider.name).into(), ..Default::default() },
+    };
+    Ok(if scopes.is_empty() { oauth } else { OAuth { scopes, ..oauth } })
 }
 
 fn set(mut arguments: Arguments, wait: u64) -> Result<u8> {

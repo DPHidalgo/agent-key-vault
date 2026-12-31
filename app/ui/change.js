@@ -4,12 +4,14 @@ import { button, call, dialog, filler, h, iconButton, plural, say, some } from '
 import { glyph } from './glyphs.js';
 
 const isKey = ({ kind }) => kind === 'secret' || kind === 'file';
-export const canChange = (entry) => entry.fields.some(isKey);
+/** The tokens of an entry where the person signs in come from the browser, so nobody has to paste them. */
+const keysOf = ({ fields, signIn }) => fields.filter((field) => isKey(field) && !(signIn && /(ACCESS|REFRESH)_TOKEN$/.test(field.name)));
+export const canChange = (entry) => keysOf(entry).length > 0;
 const link = (url) => button([glyph('link'), url.replace(/^https?:\/\//, '')], () => call('open_link', { url }), { class: 'link with-glyph' });
 
 export function changeKey(vault, entry) {
   const target = { vault: vault.id, entry: entry.id };
-  const fields = entry.fields.filter(isKey);
+  const fields = keysOf(entry);
   const others = fields.filter(({ name }) => !entry.sshFields.includes(name)).map((field, index) => line(field, { autofocus: index === 0 }));
   const ssh = entry.sshFields.length > 0 && sshKey(entry, entry.sshFields.map((name) => fields.find((field) => field.name === name)));
   const lines = [...others, ...(ssh ? ssh.lines : [])];

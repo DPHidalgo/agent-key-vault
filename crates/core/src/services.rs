@@ -1,12 +1,15 @@
 //! Services this app knows: where their keys go, how to recognize them and how to check they still work
 //! with a request that changes nothing and costs nothing.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 use serde_json::json;
 
 use crate::{
     http,
     model::{Entry, Field, FieldKind, Icon, Renew, Sign, Verdict, WebRequest},
+    oauth::{self, ACCESS_TOKEN},
     proto::{Auth, HttpAnswer},
 };
 
@@ -383,6 +386,9 @@ pub fn start_of(value: &str) -> &'static str {
 
 /// The line with the key or the token that an entry sends.
 pub fn key_of(entry: &Entry) -> Option<String> {
+    if entry.oauth.is_some() {
+        return token_of(entry);
+    }
     let renewed = entry.renew.as_ref().filter(|_| entry.is_completed).and_then(|r| r.save.keys().next().cloned());
     renewed.or_else(|| of_entry(entry).or_else(|| named("GitHub")).and_then(|s| s.key(&entry.fields)).map(String::from))
 }
@@ -401,11 +407,27 @@ pub fn auth_of(entry: &Entry, host: &str) -> Option<Auth> {
     let lives = |s: &&'static Service| s.hosts.iter().any(|rule| http::allows(rule, host));
     let known = of_entry(entry).filter(lives).into_iter().chain(SERVICES.iter().filter(lives)).find_map(|s| s.auth(entry, host));
     let Some(token) = token_of(entry).or_else(|| sign_of(entry, host).map(|_| "jwt".into())) else { return known };
-    // A service can take tokens and keys in different ways, but all of them take tokens like this.
-    let mut headers = known.map(|auth| auth.headers).unwrap_or_default();
+    let headers = with_token(known.map(|auth| auth.headers).unwrap_or_default(), &token, entry);
+    Some(Auth { host: host.into(), automatic: true, headers, ..Default::default() })
+}
+
+/// A service can take tokens and keys in different ways, but all of them take tokens like this.
+fn with_token(mut headers: BTreeMap<String, String>, token: &str, entry: &Entry) -> BTreeMap<String, String> {
     headers.retain(|_, value| !http::has_proof(value, entry));
     headers.insert("Authorization".into(), format!("Bearer {{{{{token}}}}}"));
-    Some(Auth { host: host.into(), automatic: true, headers, ..Default::default() })
+    headers
+}
+
+/// How to check an entry: its own way, or the one of the service it's for.
+pub fn test_of(entry: &Entry) -> Option<WebRequest> {
+    if entry.test.is_some() || entry.oauth.is_some() && !oauth::is_signed_in(entry) {
+        return entry.test.clone();
+    }
+    let mut test = of_entry(entry)?.test_for(&entry.fields)?;
+    if let Some(token) = token_of(entry) {
+        test.headers = with_token(test.headers, &token, entry);
+    }
+    Some(test)
 }
 
 /// What to tell an agent about an entry: the first of its hosts where the app does it, or where it knows how. If there's
@@ -446,6 +468,9 @@ fn auth_in(request: &WebRequest, entry: &Entry, host: &str) -> Option<Auth> {
 
 /// The token an entry gets by itself, which is what its service wants.
 fn token_of(entry: &Entry) -> Option<String> {
+    if entry.oauth.is_some() {
+        return Some(oauth::line(entry, ACCESS_TOKEN)).filter(|name| has(entry, name));
+    }
     let names: Vec<_> = entry.renew.as_ref()?.save.keys().filter(|name| !name.contains("REFRESH") && has(entry, name)).collect();
     let name = if let [one] = names[..] { Some(one) } else { names.into_iter().find(|name| name.contains("ACCESS")) };
     name.cloned()
@@ -515,6 +540,10 @@ fn renew_of(entry: &Entry) -> Option<Renew> {
 
 /// Fills in what the app knows about an entry and nobody has written, such as how it gets a token. It's never saved.
 pub fn complete(entry: &mut Entry) {
+    let token = oauth::line(entry, ACCESS_TOKEN);
+    if entry.oauth.is_some() && !has(entry, &token) {
+        entry.fields.push(Field::new(&token, "", FieldKind::Secret));
+    }
     if entry.renew.is_some() {
         return;
     }

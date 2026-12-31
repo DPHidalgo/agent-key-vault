@@ -2,10 +2,10 @@
 // and stays in its place until all of them are, so nothing moves under the pointer.
 
 import { CAPABILITIES } from './access.js';
-import { agentName, button, call, doubt, filler, h, icon, iconButton, nameOf, numberButtons, passwordInput, place, plural, say, toggle, whyNumber } from './dom.js';
+import { agentName, button, call, doubt, filler, h, hostOf, icon, iconButton, nameOf, numberButtons, passwordInput, place, plural, say, toggle, whyNumber } from './dom.js';
 import { emblem, glyph } from './glyphs.js';
 import { planParts, PLAN_ENDS } from './plan.js';
-import { codeName, fillIn, hostOf, keyButtons, notNeeded, plannedFor, planNotes, waysToLast, whyOnce, WITH_CARE } from './requests.js';
+import { codeName, fillIn, keyButtons, notNeeded, plannedFor, planNotes, waysToLast, whyOnce, WITH_CARE } from './requests.js';
 
 const SETTLES_AFTER = 800;
 const SAYS_SO_FOR = 1300;
@@ -281,12 +281,17 @@ const cards = {
   unlock: (row) => unlockCard([row], view.vaults.find(({ id }) => id === row.request.vault)),
 
   credentials(row) {
-    const { agent, request: wanted } = row.request;
+    const { agent, request: wanted, signIn } = row.request;
     const vaults = view.vaults.filter((vault) => vault.isOpen && (!row.request.vault || vault.id === row.request.vault));
     const existing = vaults.flatMap((vault) => vault.entries).find(({ id }) => id === row.request.entry);
     const name = existing?.name ?? wanted.entry.split('/').pop();
-    const top = head(badge(existing?.icon, name), [agentName(row.request), ` needs ${name}`], wanted.reason);
+    const top = head(badge(existing?.icon, name), [agentName(row.request), signIn ? ` needs you to sign in to ${name}` : ` needs ${name}`], wanted.reason);
     const later = button('Not now', () => refuse([row]));
+    // The browser covers this notice, and there's more to read than what fits in it.
+    if (signIn) {
+      return [top, doubt(row.request), hint(`You say yes in your browser, at ${signIn.page}. The app keeps what it gets, and ${agent} never sees it.`),
+        actions(later, button('See it in the app', openApp, { class: 'primary' }))];
+    }
     if (!vaults.length) return [top, hint('It needs an open vault to keep it in.'), actions(later, button('Open the app', openApp, { class: 'primary' }))];
 
     const vault = vaults.find((item) => item.entries.includes(existing)) ?? vaults[0];
@@ -346,7 +351,7 @@ function listCard() {
       const vault = view.vaults.find(({ id }) => id === request.vault);
       const { name, image, line, isRisky, tag, drawing, step } = {
         access: () => ({ name: request.entryName, image: request.icon, ...describe(request) }),
-        credentials: () => ({ name: request.request.entry.split('/').pop(), line: 'Needs you to fill it in', drawing: 'edit', step: 'Fill in' }),
+        credentials: () => ({ name: request.request.entry.split('/').pop(), ...(request.signIn ? { line: 'Needs you to sign in', drawing: 'open', step: 'Sign in to' } : { line: 'Needs you to fill it in', drawing: 'edit', step: 'Fill in' }) }),
         number: () => ({ name: request.agent, line: 'Choose the number it shows you', drawing: 'show', step: 'Confirm' }),
         key: () => ({ name: codeName(request.code), line: 'Which key is for it?', drawing: 'key', step: 'Choose' }),
         organize: () => ({ name: `Tidy up ${plural(plannedFor(request.steps).length, 'entry', 'entries')}`, image: { symbol: '✦' }, line: `${request.agent} has a plan`, drawing: 'show', step: 'See', isRisky: request.steps.some(({ action }) => action === 'delete'), tag: 'Delete' }),

@@ -52,6 +52,7 @@ You don't have to learn any commands. That's what the agent is for.
 - *"Git won't let me push. It worked yesterday, and I swear I didn't touch anything."*
 - *"Go over my vault and tell me what I'd be ashamed of."*
 - *"I need a RevenueCat key in the vault. Send me the form."*
+- *"Sort out my Drive. Ask me to sign in, and I'll click yes like I always do."*
 - *"Make a new webhook secret, and don't show it to anyone. Not even me."*
 - *"What did last week's downloads look like? Sign in to App Store Connect with my key."*
 - *"Run that script, but give it fake keys. I don't like its face."*
@@ -76,7 +77,8 @@ You don't have to learn any commands. That's what the agent is for.
 - **What it has access to**: an optional table of scopes, such as *Customers: read* and *Refunds: no access*.
 - **When it expires**: you're told in advance, and it can delete itself.
 - **How to check it**: a harmless request that says if it still works. It's filled in for more than 40 known services, and you can write your own. The app learns from it where the key goes, so agents don't have to guess. An SSH key is checked by logging in, and you hear whose it is.
-- **How to renew it**: for temporary tokens. The app gets a new one with the refresh token when the old one is about to expire.
+- **How to sign in**: for services that work with your account instead of a key, such as Google, Microsoft, Spotify or GitHub. You say yes in your browser, and the app keeps the token and gets a new one when it expires. You register an app of your own there once, and it tells you where and what to write.
+- **How to renew it**: for the temporary tokens you got some other way. The app gets a new one with the refresh token when the old one is about to expire.
 - **How to sign with it**: for services that want a token signed with a private key. App Store Connect, in-app purchases, Apple Ads, Google service accounts and GitHub Apps are filled in, and you can write others.
 
 One-time codes can be based on time or on a counter, and Steam's work too. Paste the setup key or the `otpauth://` link, or drop a picture of the QR code. Exports from Google Authenticator are read as well.
@@ -114,6 +116,7 @@ It looks once a day without getting in the way, and nothing it reads leaves your
 | **Move big files** | `akv http Storage PUT https://files.example.com/video.mp4 -d @video.mp4`<br>Any size, and up to an hour. `-o` saves the answer in a file. |
 | **Log in with two factors** | `akv code GitHub`<br>The current code, never the setup key. |
 | **Ask you for credentials** | `akv request RevenueCat --field SECRET_KEY --reason 'For the weekly report'`<br>You get a form. The agent waits and hears when you've filled it in. |
+| **Ask you to sign in** | `akv request Drive --sign-in google --scope https://www.googleapis.com/auth/drive.readonly`<br>Your browser opens and you say yes. The app keeps the token and renews it, so the agent never sees it. |
 | **Save a new one** | `akv set Webhook SECRET --generate`<br>A random value nobody sees. Earlier values are kept. |
 | **Describe it** | `akv edit Stripe --description 'Live account' --scope 'Customers=read' --expires 90d` |
 | **Set up a project** | `akv project`<br>What it needs from the vault, and what's missing on this computer. |
@@ -182,6 +185,12 @@ USE
 SAVE
   akv request ENTRY --field NAME[:text|:otp|:file][=HINT]... [--host HOST]... [--reason TEXT] [--url LINK]
       Asks the user to fill in credentials, and waits. Use it instead of asking for keys in the chat.
+
+  akv request ENTRY --sign-in [SERVICE|ADDRESS] [--scope SCOPE]... [--host HOST]... [--reason TEXT]
+      Asks the user to sign in with the browser (OAuth). The app keeps the tokens and renews them, and requests
+      carry the one that works. SERVICE is google, microsoft, github, spotify and others. ADDRESS is for the ones
+      that say how to sign in, such as MCP servers. For any other: --sign-in PAGE_WHERE_THEY_SAY_YES --token TOKEN_URL.
+      With nothing after --sign-in, the user signs in again where the entry says, also to allow more scopes.
 
   akv set ENTRY FIELD [--generate [LENGTH]] [--text|--otp] [--file PATH] [--otp-image FILE]
            [--expires WHEN]
@@ -357,10 +366,11 @@ On another computer, install the app, choose **Open…**, pick the folder, and t
 A stranger on the internet wants you to put your keys in their app. Be suspicious. It's young, nobody has audited it, and all the code is here. No jokes in this part.
 
 - Files use XChaCha20-Poly1305, with the key wrapped by your password through Argon2id (128 MiB). Names and values are encrypted. A vault's own name and icon aren't, so you can tell which one is locked.
-- There's no server, no account and no telemetry. The app connects to what your agents ask for, and to a credential's own service to check or renew it. Once a day it asks GitHub if there's a new version. It only tells you, never installs anything, and you can turn it off. On Linux it also asks Anthropic and OpenAI which programs they've published, to check that an agent is the real one.
+- There's no server, no account and no telemetry. The app connects to what your agents ask for, and to a credential's own service to check it, renew it or sign in. Once a day it asks GitHub if there's a new version. It only tells you, never installs anything, and you can turn it off. On Linux it also asks Anthropic and OpenAI which programs they've published, to check that an agent is the real one.
 - Only the `akv` that came with the app can talk to it, and only as your user. On macOS that's checked by its code signature. On Linux and Windows it's checked by its file, which is weaker.
 - If you turn on Git and SSH, there's a second door that any program of yours can knock on, as with `ssh-agent`. It gives out public keys and signatures, never a private key, and each signature needs its permission. What it's for is read from the `ssh` program that asks. If that isn't the one that came with your system, or it does more than get or push code, it counts as logging in. If the app can't tell where it goes, it says so and asks.
 - With `--fake`, the requests of the command go through the app, on your computer. It opens the ones to the services of its entries, with a certificate made for that command and forgotten when it ends, and checks the permission of each one. The rest pass through closed. Lines that aren't secret, such as a user name, go as they are.
+- When you sign in with the browser, the page is the service's own, in your own browser, and the app never sees your password. It listens for the answer on port 25858 of your computer, only while you're at it. What comes back is a code that works once, and only for whoever started it (PKCE), so it's no use to another program.
 - Claude Code, Codex and Zed have to prove who they are. On macOS and Windows, their program has to be signed by the company that makes it. On Linux, where Zed can't do it, it has to be one that only the administrator could install, or one its company says it published. Anything else using their name appears as “unverified” and is treated like the rest.
 - The other agents can't prove it. Some aren't signed, and others are but let other programs get inside, which makes the signature worth little. They show you a number, and until you choose it they get none of the permissions you gave to that name. It counts for the one that's open, until it closes, you lock the app or 12 hours go by. Even then, you can't let one of them see the values for good.
 - A program the app doesn't know appears as “unknown”, with its file. *Always* is then for anything with that name, so add it in *Settings › Agents* if it's an agent of yours.

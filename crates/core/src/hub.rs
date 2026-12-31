@@ -15,6 +15,7 @@ mod organize;
 mod plan;
 mod rescue;
 mod review;
+mod sign_in;
 mod ssh;
 mod who;
 
@@ -36,7 +37,7 @@ use crate::{
     crypto::{Key, LockedFile},
     http, leaks,
     model::{Access, Capability, Contents, Decision, Entry, Field, FieldKind, Icon, Only, Tested, Verdict, WebRequest, field_name},
-    new_id, now,
+    new_id, now, oauth,
     otp::{Code, Otp},
     paths::{self, suggested_folders},
     peer::{Added, Agent, Trust},
@@ -57,6 +58,7 @@ pub use night::{NightChoice, NightReport};
 pub use organize::Planned;
 pub use plan::{Needed, Plan};
 pub use rescue::Sheet;
+pub use sign_in::SignInPage;
 pub(crate) use ssh::{Offer, Story};
 pub use who::{Connected, Known};
 
@@ -245,10 +247,7 @@ pub enum RequestState {
 #[serde(tag = "kind", rename_all = "lowercase", rename_all_fields = "camelCase")]
 pub enum RequestKind {
     /// A vault, or the whole app, is locked.
-    Unlock {
-        vault: Option<String>,
-        name: String,
-    },
+    Unlock { vault: Option<String>, name: String },
     Access {
         vault: String,
         vault_name: String,
@@ -283,18 +282,16 @@ pub enum RequestKind {
         program: Option<Program>,
     },
     /// The app stopped the agent because it seems out of control.
-    Brake {
-        reason: String,
-    },
+    Brake { reason: String },
     Credentials {
         request: CredentialRequest,
         vault: Option<String>,
         entry: Option<String>,
+        /// Where the person signs in, if that's how the app gets them.
+        sign_in: Option<oauth::About>,
     },
     /// Other names, other vaults and what can go. All of it or nothing.
-    Organize {
-        steps: Vec<Planned>,
-    },
+    Organize { steps: Vec<Planned> },
     /// Everything a task needs, before it starts.
     Plan {
         reason: String,
@@ -450,6 +447,8 @@ pub struct Hub {
     events: Mutex<Sender<Event>>,
     /// Held while getting a new token, because an old refresh token often works only once.
     renewing: Mutex<()>,
+    /// The page where the person is about to say yes, in the browser.
+    signing: Mutex<Option<Arc<oauth::Attempt>>>,
 }
 
 enum Found {
@@ -705,6 +704,7 @@ impl Hub {
             changed: Condvar::new(),
             events: Mutex::new(events),
             renewing: Mutex::new(()),
+            signing: Mutex::new(None),
         };
         hub.refresh();
         Ok(hub)
@@ -789,6 +789,7 @@ impl Hub {
         // Whoever leaves agents working at night doesn't want to find them locked out in the morning.
         let is_idle =
             state.keyring.is_some() && state.night().is_none() && state.settings().lock_minutes.is_some_and(|m| state.last_used + m as u64 * MINUTE < time);
+        let is_idle = is_idle && !self.is_signing_in();
         drop(state);
         for request in &expired {
             self.emit(Event::Settled(request.id.clone()));
@@ -980,6 +981,7 @@ impl Hub {
 
     /// Forgets every key.
     pub fn lock(&self) {
+        self.stop_sign_in();
         let mut state = self.lock_state();
         self.end_night(&mut state);
         if state.has_new_notes && state.keyring.is_some() {
@@ -1288,7 +1290,7 @@ impl Hub {
     fn keep(&self, vault: &str, id: &str, fields: &[Field]) -> Result<()> {
         let mut state = self.lock_state();
         let vault = state.home_of(vault, id);
-        state.vault(&vault)?.change(&self.backups(), |contents| contents.refresh(id, fields))?;
+        state.vault(&vault)?.change(&self.backups(), |contents| contents.refresh(id, fields).map(|_| ()))?;
         drop(state);
         self.announce();
         Ok(())
@@ -1325,16 +1327,8 @@ impl Hub {
 
     fn renew_now(&self, vault: &str, entry: &Entry) -> Result<Entry> {
         let renew = entry.renew.as_ref().ok_or_else(|| Error(format!("“{}” has no way to renew itself.", entry.name)))?;
-        let result = http::prepare(&renew.request.http(), entry, true).and_then(|ready| http::send(&ready)).and_then(|answer| {
-            if answer.status >= 300 {
-                bail!("the service answered {}", answer.status);
-            }
-            let lasts = if renew.lasts.is_empty() { None } else { http::pick(&answer.body, &renew.lasts).ok() };
-            // Most say how many seconds it lasts, and some say when it ends.
-            let expires = lasts.map_or(0, |text| match text.parse::<f64>() {
-                Ok(seconds) => now() + (seconds.clamp(0.0, 1e10) * 1000.0) as u64,
-                Err(_) => crate::when::moment(&text).unwrap_or(0),
-            });
+        let result = sign_in::ask_for_tokens(&renew.request, entry).and_then(|answer| {
+            let expires = sign_in::until(&answer, &renew.lasts);
             let mut fields = Vec::new();
             for (name, path) in &renew.save {
                 // A service that doesn't send a new refresh token means the old one still works.
@@ -1362,13 +1356,16 @@ impl Hub {
     /// Checks that an entry still works, and remembers the answer.
     pub fn test(&self, vault: &str, id: &str) -> Result<Tested> {
         let entry = self.entry(vault, id)?;
-        let request = test_of(&entry);
+        let request = services::test_of(&entry);
         let fresh = self.fresh(vault, entry.clone(), &|field| request.as_ref().is_some_and(|r| Entry::mentions(r, field)));
+        // Without an answer, nobody knows.
+        let failed = |error: Error| Tested::new(if error.0.contains(": the service ") { Verdict::Fails } else { Verdict::Unsure }, error.0);
         let result = match fresh {
-            Err(error) if request.is_some() => Tested::new(Verdict::Fails, error.0),
+            Err(error) if request.is_some() => failed(error),
             fresh => match check(fresh.as_ref().unwrap_or(&entry), &self.user) {
                 Some(tested) => tested,
                 None if entry.is_expired(now()) => Tested::new(Verdict::Fails, "Expired"),
+                None if is_renewable(&entry) => self.renew(vault, id).map_or_else(failed, |()| Tested::new(Verdict::Works, "Works, and it has a new token")),
                 None => return Ok(Tested::unknown()),
             },
         };
@@ -1620,7 +1617,9 @@ impl Hub {
     pub fn fill(&self, id: &str, vault: &str, entry: Entry, message: &str) -> Result<()> {
         let mut state = self.lock_state();
         let request = Self::waiting(&mut state, id)?;
-        let RequestKind::Credentials { request: wanted, .. } = &request.kind else { bail!("There's nothing to fill in.") };
+        if !matches!(request.kind, RequestKind::Credentials { .. }) {
+            bail!("There's nothing to fill in.");
+        }
         state.needs_confirmation()?;
         let mut entry = entry;
         if entry.id.is_empty() {
@@ -1628,12 +1627,21 @@ impl Hub {
         }
         let entry_id = entry.id.clone();
         state.vault(vault)?.change(&self.backups(), |contents| contents.put(entry))?;
+        self.filled(state, &request, vault, &entry_id, message)
+    }
+
+    /// Tells the agent what the entry it asked for has now.
+    fn filled(&self, mut state: MutexGuard<'_, State>, request: &Request, vault: &str, entry: &str, message: &str) -> Result<()> {
+        let RequestKind::Credentials { request: wanted, sign_in, .. } = &request.kind else { bail!("There's nothing to fill in.") };
         let contents = state.contents(vault)?;
-        let saved = contents.entries.iter().find(|e| e.id == entry_id).expect("just saved");
+        let saved = contents.entries.iter().find(|e| e.id == entry).ok_or_else(|| Error("That entry isn't here any more.".into()))?;
         let filled: Vec<_> = saved.fields.iter().filter(|f| !f.value.is_empty()).map(|f| f.name.clone()).collect();
-        let missing: Vec<_> = wanted.fields.iter().map(|f| field_name(&f.name)).filter(|n| !filled.contains(n)).collect();
+        // Not every service gives a secret to the apps of its users.
+        let is_optional = |name: &str| sign_in.is_some() && name.ends_with(oauth::CLIENT_SECRET);
+        let missing: Vec<_> = wanted.fields.iter().map(|f| field_name(&f.name)).filter(|n| !filled.contains(n) && !is_optional(n)).collect();
         let name = format!("{}/{}", contents.name, saved.name);
-        let mut text = format!("The user filled in “{name}”. It has: {}.", filled.join(", "));
+        let did = if sign_in.is_some() { format!("signed in to “{name}”, so its requests carry the token") } else { format!("filled in “{name}”") };
+        let mut text = format!("The user {did}. It has: {}.", filled.join(", "));
         if !missing.is_empty() {
             text += &format!(" They left out: {}.", missing.join(", "));
         }
@@ -1641,8 +1649,9 @@ impl Hub {
             text += &format!(" They said: {}", message.trim());
         }
         let entry_name = saved.name.clone();
-        state.record(&request.agent, vault, &entry_name, "Asked for it to be filled in", "Filled in");
-        self.settle(state, id, RequestState::Approved, text);
+        let (asked, outcome) = if sign_in.is_some() { ("Asked them to sign in", "Signed in") } else { ("Asked for it to be filled in", "Filled in") };
+        state.record(&request.agent, vault, &entry_name, asked, outcome);
+        self.settle(state, &request.id, RequestState::Approved, text);
         Ok(())
     }
 
@@ -1776,6 +1785,11 @@ pub struct EntryView {
     pub signs: bool,
     /// The public half of its SSH key, for the services that ask for it.
     pub public_key: Option<String>,
+    /// Where the person signs in with the browser, and whether they have.
+    pub sign_in: Option<oauth::About>,
+    pub is_signed_in: bool,
+    /// They have to register an app of their own first.
+    pub lacks_client: bool,
 }
 
 impl EntryView {
@@ -1793,13 +1807,16 @@ impl EntryView {
             renews: completed(entry).renew.is_some(),
             signs: services::sign_of(entry, "").is_some(),
             public_key: ssh::public_line(entry),
+            sign_in: entry.oauth.as_ref().map(|oauth| oauth.about()),
+            is_signed_in: oauth::is_signed_in(entry),
+            lacks_client: entry.oauth.as_ref().is_some_and(|oauth| oauth.register.is_empty()) && !oauth::has_client(entry),
         }
     }
 }
 
-/// How to check an entry: its own way, or the one of the service it's for.
-fn test_of(entry: &Entry) -> Option<WebRequest> {
-    entry.test.clone().or_else(|| services::of_entry(entry)?.test_for(&entry.fields))
+/// A service only gives new tokens to someone who's still welcome there, so that's a way to check it too.
+fn is_renewable(entry: &Entry) -> bool {
+    entry.oauth.is_some() && entry.renew.is_some() && oauth::is_signed_in(entry)
 }
 
 /// Where its SSH key logs in, unless the entry has its own way to check it.
@@ -1808,11 +1825,11 @@ fn login_of(entry: &Entry) -> Option<Login> {
 }
 
 fn can_check(entry: &Entry) -> bool {
-    test_of(entry).is_some() || login_of(entry).is_some()
+    services::test_of(entry).is_some() || login_of(entry).is_some() || is_renewable(entry)
 }
 
 fn ask_web(entry: &Entry) -> Option<Tested> {
-    test_of(entry).map(|request| match http::prepare(&request.http(), entry, true).and_then(|ready| http::send(&ready)) {
+    services::test_of(entry).map(|request| match http::prepare(&request.http(), entry, true).and_then(|ready| http::send(&ready)) {
         Ok(answer) => {
             let service = services::of_entry(entry).filter(|_| entry.test.is_none());
             let (verdict, detail) = service.map_or_else(|| services::judge(answer.status), |s| s.judge(&answer));

@@ -192,6 +192,50 @@ fn saves_and_waits() {
 }
 
 #[test]
+fn asks_the_person_to_sign_in() {
+    let app = app(tool());
+    let ask = |arguments: &[&str]| {
+        let (code, text) = app.akv(&[&["--wait", "0", "request"], arguments].concat());
+        assert!(code == 3 && text.contains("akv wait "), "{text}");
+        loop {
+            if let Event::Asked(request) = app.events.recv_timeout(Duration::from_secs(10)).unwrap() {
+                let RequestKind::Credentials { request: form, sign_in: Some(place), .. } = request.kind else { panic!() };
+                break (form, place);
+            }
+        }
+    };
+    // Without a name, it's called like the service.
+    let (form, place) = ask(&["--sign-in", "google", "--scope", "drive.readonly", "--scope", "calendar"]);
+    assert_eq!((form.entry.as_str(), place.name.as_str(), place.scopes.join(" ")), ("Google", "Google", "drive.readonly calendar".into()));
+    assert!(
+        place.is_known && form.hosts == ["*.googleapis.com"] && form.fields[0].name == "CLIENT_ID" && form.url.starts_with("https://console.cloud.google.com/")
+    );
+    let (form, place) = ask(&[
+        "Notes",
+        "--sign-in",
+        "https://login.example.com/yes",
+        "--token",
+        "https://example.com/token",
+        "--host",
+        "api.example.com",
+        "--reason",
+        "To write",
+    ]);
+    assert_eq!(
+        (form.entry.as_str(), form.reason.as_str(), place.is_known, place.page.as_str(), place.token.as_str()),
+        ("Notes", "To write", false, "login.example.com", "example.com")
+    );
+    for (arguments, expected) in [
+        (&["Mine", "--sign-in"][..], "Say where the user signs in"),
+        (&["Mine", "--sign-in", "nowhere"], "The app doesn't know how to sign in to “nowhere”"),
+        (&["Mine", "--sign-in", "http://example.com/yes", "--token", "https://example.com/token"], "isn't a good address"),
+    ] {
+        let (code, text) = app.akv(&[&["request"], arguments].concat());
+        assert!(code == 1 && text.contains(expected), "{text}");
+    }
+}
+
+#[test]
 fn describes_checks_and_gives_codes() {
     let app = app(tool());
     let done = |arguments: &[&str]| {

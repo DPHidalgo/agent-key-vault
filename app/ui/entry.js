@@ -5,6 +5,7 @@ import { ask, button, call, day, fold, fromNow, h, icon, iconButton, menuButton,
 import { canChange, changeKey } from './change.js';
 import { DECISIONS, edit } from './editor.js';
 import { glyph, ring } from './glyphs.js';
+import { signIn } from './signin.js';
 import { COMES_BACK } from './vault.js';
 
 const DAY = 86_400_000;
@@ -13,6 +14,7 @@ const DAY = 86_400_000;
 export function statusOf(entry, settings) {
   const list = [];
   const { expires, tested } = entry;
+  if (entry.signIn && !entry.isSignedIn) list.push({ tone: 'warn', glyph: 'open', text: 'You’re not signed in', short: 'Sign in' });
   if (expires && expires <= Date.now()) list.push({ tone: 'bad', glyph: 'clock', text: `Expired ${fromNow(expires)}`, short: 'Expired' });
   if (tested?.verdict === 'fails') list.push({ tone: 'bad', glyph: 'warning', text: `${tested.detail} ${fromNow(tested.time)}`, short: 'Doesn’t work' });
   if (expires > Date.now()) {
@@ -45,6 +47,7 @@ export function entryPage(view, vault, entry, go) {
       button([glyph('edit'), 'Edit'], () => edit(view, vault, entry)),
       menuButton('More', [
         canChange(entry) && ['key', 'Change the key…', () => changeKey(vault, entry)],
+        entry.signIn && entry.isSignedIn && ['open', 'Sign in again…', () => signIn(vault.id, entry)],
         entry.renews && ['renew', 'Get a new token now', async () => {
           await call('renew_entry', target);
           say('It has a new token.');
@@ -56,6 +59,9 @@ export function entryPage(view, vault, entry, go) {
       entry.signs && h('span', { class: 'chip plain', title: 'The app signs a token for each request, and only sends that.' }, glyph('key'), 'Its key never leaves the app'),
       entry.renews && h('span', { class: 'chip plain' }, glyph('renew'), 'Renews itself')),
     entry.description && h('p', { class: 'description' }, entry.description),
+    entry.signIn && !entry.isSignedIn && (entry.lacksClient
+      ? h('div', { class: 'banner row' }, h('span', {}, `Before you sign in, ${entry.signIn.name} has to know your app. Edit the entry to see how.`), button('Edit…', () => edit(view, vault, entry)))
+      : h('div', { class: 'banner row' }, h('span', {}, 'Agents can’t use it until you sign in.'), button('Sign in…', () => signIn(vault.id, entry)))),
     old && h('div', { class: 'banner row' }, h('span', {}, `The key it had until ${fromNow(old.since)} may still work.`),
       old.pages.map((url) => button('Revoke it…', () => call('open_link', { url }), { title: url })), button('It’s revoked', () => call('dismiss', { id: old.id }))),
 
@@ -63,6 +69,10 @@ export function entryPage(view, vault, entry, go) {
       : h('p', { class: 'hint' }, 'Nothing here yet. An agent can ask you for its values, or add them with Edit.'),
 
     entry.publicKey && publicKey(view, entry),
+
+    entry.signIn && h('section', {}, h('h2', {}, 'How you sign in'),
+      h('p', { class: 'hint' }, `With your browser, at ${entry.signIn.page}${entry.signIn.scopes.length ? ', for these scopes:' : '.'}`),
+      entry.signIn.scopes.length > 0 && h('p', { class: 'hosts' }, entry.signIn.scopes.map((scope) => h('code', {}, scope)))),
 
     (entry.instructions || entry.docs.length > 0) && h('section', {}, h('h2', {}, 'For agents'),
       entry.instructions && h('p', { class: 'notes' }, entry.instructions),

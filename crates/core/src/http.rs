@@ -570,7 +570,9 @@ pub fn prepare(request: &HttpRequest, entry: &Entry, in_body: bool) -> Result<Pr
     }
     let mut body = request.body.clone();
     if let Ok(text) = std::str::from_utf8(&body).map(|text| if request.is_literal { "" } else { text }) {
-        let filled = fill(text, &fields, sign.as_ref(), true, str::to_string)?;
+        // A `+` or a `&` would be something else in a form.
+        let is_form = |(name, value): &(String, String)| name.eq_ignore_ascii_case("content-type") && value.to_lowercase().contains("x-www-form-urlencoded");
+        let filled = fill(text, &fields, sign.as_ref(), true, if headers.iter().any(is_form) { percent_encoded } else { str::to_string })?;
         if filled.changed {
             if !(entry.in_body || in_body) {
                 bail!("“{}” doesn't allow values in the body of a request. Use a header, or ask the user to turn it on.", entry.name);
@@ -654,7 +656,8 @@ pub fn open(request: &Prepared, upload: Option<&mut dyn Read>) -> Result<Opened>
         .timeout_recv_body(longest)
         // Something that stops halfway isn't worth waiting an hour for.
         .timeout_per_read(Some(request.timeout.max(Duration::from_secs(TIMEOUT))))
-        .user_agent("agent-key-vault")
+        // The tests that ask real services about made-up keys don't have to say who they are.
+        .user_agent(if cfg!(test) { "curl/8.7.1" } else { "agent-key-vault" })
         .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
         .build();
     let hide = |text: String| Error(redact_text(&format!("The request failed: {text}"), &request.fields, &request.derived));

@@ -323,6 +323,33 @@ pub struct Sign {
     pub lasts: u32,
 }
 
+/// Where the person signs in with the browser, so the app gets the tokens by itself.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct OAuth {
+    /// One that the app knows, such as `Google`. Otherwise, the two addresses say where it is.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub service: String,
+    /// The page where the person says yes.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub authorize: String,
+    /// The address that gives the tokens.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub token: String,
+    /// Where the app registers itself, in the services that let anyone do it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub register: String,
+    /// What it asks for.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    /// What else the address of that page says: `access_type` to `offline`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, String>,
+    /// Where the browser comes back to, if the usual place isn't good.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub redirect: String,
+}
+
 /// One thing that an agent can do without asking.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Only {
@@ -405,6 +432,8 @@ pub struct Entry {
     pub test: Option<WebRequest>,
     pub tested: Option<Tested>,
     pub renew: Option<Renew>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<OAuth>,
     /// How to sign a token with its private key. Known services have their own way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign: Option<Sign>,
@@ -541,6 +570,9 @@ impl Entry {
         }
         if self.renew.as_ref().is_some_and(|r| r.save.is_empty()) {
             bail!("Say which line gets the new token.");
+        }
+        if let Some(oauth) = &mut self.oauth {
+            oauth.clean()?;
         }
         if self.sign.as_ref().is_some_and(|s| s.key.trim().is_empty()) {
             bail!("Say which line has the private key.");
@@ -802,13 +834,13 @@ impl Contents {
     }
 
     /// Replaces values that change by themselves, such as a renewed token. They aren't worth keeping as earlier versions.
-    pub fn refresh(&mut self, id: &str, fields: &[Field]) -> Result<()> {
+    pub fn refresh(&mut self, id: &str, fields: &[Field]) -> Result<&mut Entry> {
         let entry = self.entries.iter_mut().find(|e| e.id == id).ok_or_else(|| Error("The entry was deleted, so nothing was saved.".into()))?;
         for field in fields {
             entry.set_field(field);
         }
         entry.changed = now().max(entry.changed + 1);
-        Ok(())
+        Ok(entry)
     }
 
     /// It can be put back for a while.

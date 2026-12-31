@@ -843,7 +843,7 @@ mod tests {
             let edit = |c: &mut Contents| {
                 let mut entry = c.entries.iter().find(|e| e.id == id).unwrap().clone();
                 entry.set("TOKEN", &format!("token {hour}"), FieldKind::Secret, 0);
-                if hour % 2 == 0 { c.refresh(&id, &entry.fields) } else { c.put(entry) }
+                if hour % 2 == 0 { c.refresh(&id, &entry.fields).map(|_| ()) } else { c.put(entry) }
             };
             vault.change(&backups, edit).unwrap();
         }
