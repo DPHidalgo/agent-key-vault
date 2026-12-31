@@ -77,7 +77,7 @@ SAVE
        \"sign\": {\"key\": \"PRIVATE_KEY\", \"header\": {\"kid\": \"{{KEY_ID}}\"}, \"claims\": {\"iss\": \"{{TEAM_ID}}\"}}}
 
   akv scan [PATH]... [--save|--save-all] [--only NAME]... [--vault VAULT] [--json]
-      Looks for credentials in plain text on this computer (.env files, shell profiles, ~/.config, tools)
+      Looks for credentials in plain text on this computer (.env files, shell profiles, ~/.config, ~/.ssh, tools)
       and checks them with their own services. Shows names and places, never values.
       --save keeps the ones that still work. --save-all also keeps the ones that can't be checked.
 

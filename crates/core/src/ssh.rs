@@ -27,9 +27,10 @@ use crate::{
     sign::{Reader, put},
 };
 
+pub(crate) use config::uses;
 pub use config::{changed, set_config};
 pub(crate) use login::Login;
-pub(crate) use servers::is_known as knows;
+pub(crate) use servers::{is_known as knows, page_of, visited};
 
 const LARGEST_MESSAGE: usize = 256 * 1024;
 /// The `ssh` that came with the system. Any other could say one thing and do another.
@@ -541,7 +542,7 @@ fn sign(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn login(user: &str) -> Vec<u8> {
@@ -694,7 +695,7 @@ mod tests {
 
     /// A real SSH server that lets this person in with some keys, for as long as it's kept.
     #[cfg(unix)]
-    pub(super) struct Server {
+    pub(crate) struct Server {
         process: std::process::Child,
         pub port: u16,
         pub user: String,

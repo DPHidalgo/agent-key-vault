@@ -9,6 +9,8 @@ use crate::{
     dotenv,
     leaks::{Finder, Progress, Search, Secret},
     scan,
+    sign::Key as PrivateKey,
+    ssh::page_of as ssh_page,
 };
 
 /// Replaced values that the service may still accept. The vault forgets an entry's earlier versions after a while, so
@@ -33,9 +35,9 @@ pub struct Changed {
     pub tested: Tested,
     /// Nothing changes if the service refuses the new one.
     pub saved: bool,
-    /// The old one still has to be revoked, on this page.
+    /// The old one still has to be revoked, on these pages.
     pub revoke: bool,
-    pub url: String,
+    pub pages: Vec<String>,
 }
 
 /// Who still uses the old key, and who doesn't need anything because it has a link.
@@ -45,11 +47,55 @@ pub struct Users {
     pub linked: Vec<String>,
 }
 
-/// Where the person makes a new key and revokes the old one.
+/// Whether a line is only there for the SSH key of its entry: the key itself, or its password if it needs one.
+fn is_for_ssh(entry: &Entry, field: &Field) -> bool {
+    let Some((key, password)) = entry.ssh_key() else { return false };
+    key.name == field.name || password == Some(&field.value) && PrivateKey::parse(&key.text(), None).is_err()
+}
+
+pub(super) fn ssh_fields(entry: &Entry) -> Vec<String> {
+    let mut fields: Vec<_> = entry.fields.iter().filter(|f| is_for_ssh(entry, f)).collect();
+    fields.sort_by_key(|f| !f.is_private_key());
+    fields.into_iter().map(|f| f.name.clone()).collect()
+}
+
+/// Where the person makes a new key and revokes the old one. Nothing if there's only an SSH key, which is on another page.
 pub(super) fn page_of(entry: &Entry) -> String {
+    if entry.ssh_key().is_some() && entry.fields.iter().all(|f| f.kind == FieldKind::Text || is_for_ssh(entry, f)) {
+        return String::new();
+    }
     let known = services::of_entry(entry);
     let page = known.map(|service| service.keys_page().to_string());
     page.or_else(|| entry.docs.first().cloned()).unwrap_or_default()
+}
+
+/// Where the public half of its SSH key is registered, if it's known.
+pub(super) fn ssh_page_of(entry: &Entry) -> String {
+    let account = entry.tested.as_ref().map(|tested| tested.account.as_str()).unwrap_or_default();
+    let hosts = entry.hosts.iter().filter(|_| entry.ssh_key().is_some());
+    hosts.map(|host| if host == "api.github.com" { "github.com" } else { host }).find_map(|host| ssh_page(host, account)).unwrap_or_default()
+}
+
+/// Where some values an entry had are revoked.
+fn pages_for(entry: &Entry, old: &[Field]) -> Vec<String> {
+    let before = Entry { fields: old.to_vec(), ..entry.clone() };
+    let (of_ssh, others): (Vec<_>, Vec<_>) = old.iter().filter(|f| f.kind != FieldKind::Text).partition(|f| is_for_ssh(&before, f));
+    let pages = [(!others.is_empty()).then(|| page_of(entry)), (!of_ssh.is_empty()).then(|| ssh_page_of(entry))];
+    pages.into_iter().flatten().filter(|page| !page.is_empty()).collect()
+}
+
+/// Also if the entry has its own way to check the rest.
+fn log_in(entry: &Entry, user: &Path) -> Option<Tested> {
+    Login::of(entry).map(|login| login.check(entry, user))
+}
+
+/// Whether everything that changed from one version of an entry to the next one is refused now. What's in both says nothing.
+fn is_refused(old: &Entry, new: &Entry, user: &Path) -> bool {
+    let gone: Vec<_> = old.fields.iter().filter(|f| f.kind != FieldKind::Text && !f.value.is_empty() && !new.fields.contains(f)).collect();
+    let web = gone.iter().any(|f| !is_for_ssh(old, f)).then(|| ask_web(old));
+    let login = gone.iter().any(|f| is_for_ssh(old, f)).then(|| log_in(old, user));
+    let mut answers = [web, login].into_iter().flatten().peekable();
+    answers.peek().is_some() && answers.all(|tested| tested.is_some_and(|tested| tested.verdict == Verdict::Fails))
 }
 
 fn seal(key: &Key, entry: &str, fields: &[Field]) -> String {
@@ -67,6 +113,11 @@ impl State {
         let key = self.entry(entry).and_then(|(vault, _)| vault.open.as_ref()).map(|open| &open.key);
         let (Some(key), Some(old)) = (key, self.notes().and_then(|n| n.revoke.get(entry))) else { return vec![] };
         old.versions.iter().filter_map(|sealed| Some((sealed.clone(), unseal(key, entry, sealed)?))).collect()
+    }
+
+    /// Where the old key of an entry has to be revoked.
+    pub(super) fn pages_to_revoke(&self, entry: &Entry) -> Vec<String> {
+        pages_for(entry, &self.old_fields(entry))
     }
 
     /// The values an entry had before, if they should still be revoked and aren't in use any more.
@@ -94,15 +145,16 @@ impl Hub {
             bail!("Those are the values it already has.");
         }
         new.clean()?;
-        let url = page_of(&entry);
-        let check = |entry: &Entry| check(entry, &self.user).unwrap_or_else(Tested::unknown);
-        let tested = check(&new);
+        let old: Vec<_> = entry.fields.iter().filter(|f| f.kind != FieldKind::Text && !f.value.is_empty() && !new.fields.contains(f)).cloned().collect();
+        let pages = pages_for(&entry, &old);
+        let is_new_login = old.iter().any(|f| is_for_ssh(&entry, f));
+        let login = if is_new_login { log_in(&new, &self.user) } else { ask_login(&new, &self.user) };
+        let tested = worst(ask_web(&new), login).unwrap_or_else(Tested::unknown);
         if tested.verdict == Verdict::Fails && !anyway {
-            return Ok(Changed { tested, saved: false, revoke: false, url });
+            return Ok(Changed { tested, saved: false, revoke: false, pages });
         }
         // If the old one doesn't work any more, there's nothing to revoke.
-        let had_values = entry.fields.iter().any(|f| f.kind != FieldKind::Text && !f.value.is_empty() && !new.fields.contains(f));
-        let revoke = had_values && check(&entry).verdict != Verdict::Fails;
+        let revoke = !old.is_empty() && !is_refused(&entry, &new, &self.user);
 
         let mut state = self.lock_state();
         state.vault(vault)?.change(&self.backups(), |contents| {
@@ -130,7 +182,7 @@ impl Hub {
         self.save_keyring(&mut state)?;
         drop(state);
         self.announce();
-        Ok(Changed { tested, saved: true, revoke, url })
+        Ok(Changed { tested, saved: true, revoke, pages })
     }
 
     /// Looks for the old key in projects and in what the terminal remembers. It takes a few seconds.
@@ -173,7 +225,7 @@ impl Hub {
         for (vault, entry) in due {
             let versions = self.lock_state().old_versions(&entry.id);
             for (sealed, fields) in versions {
-                if check(&Entry { fields, ..entry.clone() }, &self.user).is_some_and(|tested| tested.verdict == Verdict::Fails) {
+                if is_refused(&Entry { fields, ..entry.clone() }, &entry, &self.user) {
                     self.forget_old(&vault, &entry, &sealed);
                 }
             }

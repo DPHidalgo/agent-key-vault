@@ -299,10 +299,12 @@ fn random_password(length: usize) -> String {
     random_text(length.clamp(8, 1024))
 }
 
-/// A private key for Git and SSH. The page of its entry shows the public half.
+/// A private key for Git and SSH, and the public half that others need.
 #[tauri::command(async)]
-fn new_ssh_key(name: String) -> String {
-    sign::new_ssh_key(&name).to_string()
+fn new_ssh_key(name: String) -> (String, String) {
+    let key = sign::new_ssh_key(&name).to_string();
+    let public = sign::public_line(&key, None, &name).unwrap_or_default();
+    (key, public)
 }
 
 /// What the last search of this computer found. The values stay here; the window only gets the outcomes.
@@ -321,8 +323,8 @@ struct Search {
 fn find_credentials(app: AppHandle, hub: App<'_>, last: State<'_, LastSearch>, folder: Option<PathBuf>) -> Reply<Search> {
     let home = app.path().home_dir().map_err(|e| e.to_string())?;
     let folders: Vec<_> = folder.into_iter().collect();
-    let looked = scan::look(&folders, &home, std::env::vars());
-    let outcomes = hub.check_found(&looked.found);
+    let mut looked = scan::look(&folders, &home, std::env::vars());
+    let outcomes = hub.check_found(&mut looked.found);
     *last.0.lock().unwrap_or_else(|p| p.into_inner()) = (looked.found, outcomes.clone());
     Ok(Search { outcomes, skipped: looked.skipped, ran_out_of_time: looked.ran_out_of_time })
 }

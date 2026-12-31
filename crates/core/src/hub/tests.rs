@@ -644,6 +644,7 @@ fn saves_what_was_found_once() {
         service: String::new(),
         fields: vec![Field::new("TOKEN", value, FieldKind::Secret)],
         sources: vec![format!("~/code/{name}/.env")],
+        ..Default::default()
     };
     let found = vec![item("shop", "value-one-123"), item("shop", "value-two-123"), item("copy", "secret-Already here")];
     let import = |save| Op::Import { vault: None, found: found.clone(), save };

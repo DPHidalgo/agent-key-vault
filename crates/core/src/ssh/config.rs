@@ -86,15 +86,57 @@ fn setting_words(line: &str) -> Vec<String> {
     words
 }
 
+/// The lines about each server, or about several.
+fn blocks(lines: &[Vec<String>]) -> impl Iterator<Item = &[Vec<String>]> {
+    lines.chunk_by(|_, next| !["host", "match"].iter().any(|name| next[0].eq_ignore_ascii_case(name)))
+}
+
+/// What a line says, if it's there. Only the first one counts.
+fn get<'a>(block: &'a [Vec<String>], name: &str) -> Option<&'a [String]> {
+    block.iter().find(|words| words[0].eq_ignore_ascii_case(name)).map(|words| &words[1..])
+}
+
+/// The names that stand for one server, and not for any that looks like it.
+fn whole_names(names: &[String]) -> impl Iterator<Item = &String> {
+    names.iter().filter(|name| !name.contains(['*', '?', '!', ',', '#', '\\', '"', '\'']) && !name.contains(char::is_whitespace))
+}
+
+/// A key that the settings name.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Use {
+    pub file: PathBuf,
+    /// With its port if it isn't the usual one.
+    pub host: String,
+    pub user: String,
+}
+
+/// Where the settings say that each key is used.
+pub(crate) fn uses(user: &Path) -> Vec<Use> {
+    let mut lines = Vec::new();
+    read(&file(user), &user.join(".ssh"), user, 0, &mut lines);
+    let mut found = Vec::new();
+    for block in blocks(&lines) {
+        let files = block.iter().filter(|words| words.len() > 1 && words[0].eq_ignore_ascii_case("identityfile")).map(|words| &words[1]);
+        let one = |name: &str| get(block, name).and_then(|values| values.first().cloned());
+        for file in files.filter_map(|file| file.strip_prefix("~/").or(file.strip_prefix("%d/")).map(|rest| user.join(rest)).or(Some(PathBuf::from(file)))) {
+            for name in whole_names(get(block, "host").unwrap_or_default()) {
+                let host = one("hostname").map_or(name.clone(), |server| server.replace("%h", name)).to_lowercase();
+                let port = one("port").filter(|port| port != "22").map(|port| format!(":{port}")).unwrap_or_default();
+                let host = servers::main_name(&host, port.trim_start_matches(':')).map_or(format!("{host}{port}"), String::from);
+                found.push(Use { file: file.clone(), host, user: one("user").unwrap_or_default() });
+            }
+        }
+    }
+    found
+}
+
 /// The other names of some servers, as `work` in `Host work` with `HostName github.com`, and the server of each one.
 fn aliases(lines: &[Vec<String>], hosts: &[String]) -> Vec<(String, String)> {
-    let is_start = |words: &[String]| ["host", "match"].iter().any(|name| words[0].eq_ignore_ascii_case(name));
     let mut found = Vec::new();
-    for block in lines.chunk_by(|_, next| !is_start(next)) {
-        let get = |name: &str| block.iter().find(|words| words[0].eq_ignore_ascii_case(name)).map(|words| &words[1..]);
+    for block in blocks(lines) {
         // With an agent of its own, the person already said who has the key.
-        let (Some(names), Some([server, ..]), None) = (get("host"), get("hostname"), get("identityagent")) else { continue };
-        for name in names.iter().filter(|name| !name.contains(['*', '?', '!', ',', '#', '\\', '"', '\'']) && !name.contains(char::is_whitespace)) {
+        let (Some(names), Some([server, ..]), None) = (get(block, "host"), get(block, "hostname"), get(block, "identityagent")) else { continue };
+        for name in whole_names(names) {
             let server = server.replace("%h", name).to_lowercase();
             let is_one = |host: &String| host.strip_prefix('*').map_or(*host == server, |end| server.ends_with(end));
             if hosts.iter().any(is_one) || servers::main_name(&server, "443").is_some_and(|main| hosts.iter().any(|host| host == main)) {
@@ -227,6 +269,26 @@ mod tests {
             std::fs::write(ssh.join("config"), text).unwrap();
             assert_eq!(runs_something(folder.path()), expected, "{text}");
         }
+    }
+
+    #[test]
+    fn knows_where_each_key_is_used() {
+        let folder = tempfile::tempdir().unwrap();
+        let user = folder.path();
+        std::fs::create_dir(user.join(".ssh")).unwrap();
+        let text = "IdentityFile ~/.ssh/all\nHost work git.*\n  HostName github.com\n  User git\n  IdentityFile \"~/.ssh/a b\"\n  IdentityFile /keys/two\n\
+                    Host github.com-me\n  HostName ssh.github.com\n  Port 443\n  IdentityFile %d/.ssh/me\nHost shop.example.com\n  User root\n  Port 22\n  IdentityFile ~/.ssh/shop\n\
+                    Host *.example.com\n  IdentityFile ~/.ssh/shop\nHost none\n  User me\n";
+        std::fs::write(file(user), text).unwrap();
+        let found: Vec<_> = uses(user).into_iter().map(|used| (used.file, used.host, used.user)).collect();
+        let one = |file: PathBuf, host: &str, name: &str| (file, host.to_string(), name.to_string());
+        let expected = [
+            one(user.join(".ssh/a b"), "github.com", "git"),
+            one("/keys/two".into(), "github.com", "git"),
+            one(user.join(".ssh/me"), "github.com", ""),
+            one(user.join(".ssh/shop"), "shop.example.com", "root"),
+        ];
+        assert_eq!(found, expected);
     }
 
     #[test]

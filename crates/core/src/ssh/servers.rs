@@ -1,12 +1,17 @@
 //! The servers where most code lives, and the keys they publish for theirs. With them nobody has to trust one the first time,
 //! and no other can pass as it.
 
+use std::path::Path;
+
+use aws_lc_rs::hmac;
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 
 struct Server {
     /// The first is its name. The rest are other doors to the same place, some for networks that only let the web through.
     names: &'static [&'static str],
     keys: [&'static str; 3],
+    /// Where a person registers theirs, and where the ones of a repository are.
+    pages: [&'static str; 2],
 }
 
 /// From what each one publishes: `api.github.com/meta`, `docs.gitlab.com/user/gitlab_com`, `bitbucket.org/site/ssh` and
@@ -19,6 +24,7 @@ const SERVERS: [Server; 4] = [
             "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=",
             "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=",
         ],
+        pages: ["https://github.com/settings/keys", "https://github.com/{}/settings/keys"],
     },
     Server {
         names: &["gitlab.com", "[altssh.gitlab.com]:443"],
@@ -27,6 +33,7 @@ const SERVERS: [Server; 4] = [
             "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBFSMqzJeV9rUzU4kWitGjeR4PWSa29SPqJ1fVkhtj3Hw9xjLVXVYrU9QlYWrOLXBpQ6KWjbjTDTdDkoohFzgbEY=",
             "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCsj2bNKTBSpIYDEGk9KxsGh3mySTRgMtXL583qmBpzeQ+jqCMRgBqB98u3z++J1sKlXHWfM9dyhSevkMwSbhoR8XIq/U0tCNyokEi/ueaBMCvbcTHhO7FcwzY92WK4Yt0aGROY5qX2UKSeOvuP4D6TPqKF1onrSzH9bx9XUf2lEdWT/ia1NEKjunUqu1xOB/StKDHMoX4/OKyIzuS0q/T1zOATthvasJFoPrAjkohTyaDUz2LN5JoH839hViyEG82yB+MjcFV5MU3N1l1QL3cVUCh93xSaua1N85qivl+siMkPGbO5xR/En4iEY6K2XPASUEMaieWVNTRCtJ4S8H+9",
         ],
+        pages: ["https://gitlab.com/-/user_settings/ssh_keys", "https://gitlab.com/{}/-/settings/repository"],
     },
     Server {
         names: &["bitbucket.org", "ssh.bitbucket.org", "[altssh.bitbucket.org]:443"],
@@ -35,6 +42,7 @@ const SERVERS: [Server; 4] = [
             "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBPIQmuzMBuKdWeF4+a2sjSSpBK0iqitSQ+5BM9KhpexuGt20JpTVM7u5BDZngncgrqDMbWdxMWWOGtZ9UgbqgZE=",
             "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDQeJzhupRu0u0cdegZIa8e86EG2qOCsIsD1Xw0xSeiPDlCr7kq97NLmMbpKTX6Esc30NuoqEEHCuc7yWtwp8dI76EEEB1VqY9QJq6vk+aySyboD5QF61I/1WeTwu+deCbgKMGbUijeXhtfbxSxm6JwGrXrhBdofTsbKRUsrN1WoNgUa8uqN1Vx6WAJw1JHPhglEGGHea6QICwJOAr/6mrui/oB7pkaWKHj3z7d1IC4KWLtY47elvjbaTlkN04Kc/5LFEirorGYVbt15kAUlqGM65pk6ZBxtaO3+30LVlORZkxOh+LKL/BvbZ/iRNhItLqNyieoQj/uh/7Iv4uyH/cV/0b4WDSd3DptigWq84lJubb9t/DnZlrJazxyDCulTmKdOR7vs9gMTo+uoIrPSb8ScTtvw65+odKAlBj59dhnVp9zd7QUojOpXlL62Aw56U4oO+FALuevvMjiWeavKhJqlR7i5n9srYcrNV7ttmDw7kf/97P5zauIhxcjX+xHv4M=",
         ],
+        pages: ["https://bitbucket.org/account/settings/ssh-keys/", "https://bitbucket.org/{}/admin/access-keys/"],
     },
     Server {
         names: &["codeberg.org"],
@@ -43,6 +51,7 @@ const SERVERS: [Server; 4] = [
             "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBL2pDxWr18SoiDJCGZ5LmxPygTlPu+cCKSkpqkvCyQzl5xmIMeKNdfdBpfbCGDPoZQghePzFZkKJNR/v9Win3Sc=",
             "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC8hZi7K1/2E2uBX8gwPRJAHvRAob+3Sn+y2hxiEhN0buv1igjYFTgFO2qQD8vLfU/HT/P/rqvEeTvaDfY1y/vcvQ8+YuUYyTwE2UaVU5aJv89y6PEZBYycaJCPdGIfZlLMmjilh/Sk8IWSEK6dQr+g686lu5cSWrFW60ixWpHpEVB26eRWin3lKYWSQGMwwKv4LwmW3ouqqs4Z4vsqRFqXJ/eCi3yhpT+nOjljXvZKiYTpYajqUC48IHAxTWugrKe1vXWOPxVXXMQEPsaIRc2hpK+v1LmfB7GnEGvF1UAKnEZbUuiD9PBEeD5a1MZQIzcoPWCrTxipEpuXQ5Tni4mN",
         ],
+        pages: ["https://codeberg.org/user/settings/keys", "https://codeberg.org/{}/settings/keys"],
     },
 ];
 
@@ -66,6 +75,26 @@ pub(crate) fn is_known(host: &str) -> bool {
 pub(super) fn is_real(host: &str, key: &[u8]) -> Option<bool> {
     let key = BASE64.encode(key);
     find(host).map(|server| server.keys.iter().any(|known| known.ends_with(&format!(" {key}"))))
+}
+
+/// Where the public half of a key is registered. `account` is whose it is, or which code it's for.
+pub(crate) fn page_of(host: &str, account: &str) -> Option<String> {
+    let [own, code] = find(host)?.pages;
+    Some(if account.contains('/') { code.replace("{}", account) } else { own.into() })
+}
+
+/// The ones this computer has already been to.
+pub(crate) fn visited(user: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(user.join(".ssh/known_hosts")).unwrap_or_default();
+    let known: Vec<_> = text.lines().filter_map(|line| line.split_whitespace().next()).flat_map(|names| names.split(',')).collect();
+    // Some systems keep the names scrambled, so nobody can read where this computer has been.
+    let is_scrambled = |known: &str, name: &str| {
+        let parts = known.strip_prefix("|1|").and_then(|rest| rest.split_once('|'));
+        let Some((salt, hash)) = parts.and_then(|(salt, hash)| Some((BASE64.decode(salt).ok()?, BASE64.decode(hash).ok()?))) else { return false };
+        hmac::sign(&hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &salt), name.as_bytes()).as_ref() == hash
+    };
+    let is_visited = |name: &&str| known.iter().any(|known| known == name || is_scrambled(known, name));
+    SERVERS.iter().filter(|server| server.names.iter().any(is_visited)).map(|server| server.names[0].into()).collect()
 }
 
 /// All of them, the way SSH keeps them.
@@ -110,6 +139,20 @@ mod tests {
             assert_eq!(found, published.map(|name| format!("SHA256:{name}")), "{host}");
         }
         assert_eq!(list().lines().count(), 12);
+    }
+
+    #[test]
+    fn knows_where_this_computer_has_been() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir(folder.path().join(".ssh")).unwrap();
+        assert!(visited(folder.path()).is_empty());
+        // `ssh-keygen -H` writes the second one.
+        let text = "# Servers\nexample.com,codeberg.org ssh-ed25519 AAAA\n|1|AAECAwQFBgcICQoLDA0ODxAREhM=|/vGHEQmgsSrggHW81/s0OAW0mAs= ssh-rsa AAAA\n|1|x\n";
+        std::fs::write(folder.path().join(".ssh/known_hosts"), text).unwrap();
+        assert_eq!(visited(folder.path()), ["github.com", "codeberg.org"]);
+        assert_eq!(page_of("github.com", "me").as_deref(), Some("https://github.com/settings/keys"));
+        assert_eq!(page_of("codeberg.org", "me/code").as_deref(), Some("https://codeberg.org/me/code/settings/keys"));
+        assert_eq!(page_of("example.com", ""), None);
     }
 
     #[test]

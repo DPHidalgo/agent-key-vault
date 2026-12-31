@@ -39,7 +39,7 @@ Then tell your agent, from the sofa:
 
 > Save every key you find on this computer that still works in Agent Key Vault.
 
-It looks in `.env` files, shell profiles, `~/.config` and the settings of common tools, checks each key with its own service, and saves the ones that work. It only gets names and places, never values. Your files don't change until you say so. You can do the same yourself with **Find credentials**.
+It looks in `.env` files, shell profiles, `~/.config`, `~/.ssh` and the settings of common tools, checks each key with its own service, and saves the ones that work. It only gets names and places, never values. Your files don't change until you say so. You can do the same yourself with **Find credentials**.
 
 ## Things to tell your agent
 
@@ -173,7 +173,7 @@ SAVE
        "sign": {"key": "PRIVATE_KEY", "header": {"kid": "{{KEY_ID}}"}, "claims": {"iss": "{{TEAM_ID}}"}}}
 
   akv scan [PATH]... [--save|--save-all] [--only NAME]... [--vault VAULT] [--json]
-      Looks for credentials in plain text on this computer (.env files, shell profiles, ~/.config, tools)
+      Looks for credentials in plain text on this computer (.env files, shell profiles, ~/.config, ~/.ssh, tools)
       and checks them with their own services. Shows names and places, never values.
       --save keeps the ones that still work. --save-all also keeps the ones that can't be checked.
 
@@ -222,6 +222,8 @@ The app brings the keys that GitHub, GitLab, Bitbucket and Codeberg publish for 
 When something fails, Git only says “permission denied” or “repository not found”. `akv why` tells your agent the rest: which key it used and whose it is, that you said no, or that nobody has registered that key there.
 
 Having several keys for the same place is fine. Git gets the one for that repository: the one of its owner, or the one you said. If the app can't tell, it asks you once and remembers.
+
+To move the keys you have, search this computer for credentials: the ones in `~/.ssh` come with the server they're for and whose they are. To change one, **Change the key…** makes the new one in the app and gives you its public half, with a link to the page where it goes. The old one is only replaced once the server accepts the new one, and the app reminds you until you remove it there.
 
 To sign your commits too, open the entry and copy the commands in **Sign your commits with it**. Your agent can write the commit, but it only gets your name on it if you say so.
 

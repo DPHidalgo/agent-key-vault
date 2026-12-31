@@ -203,6 +203,24 @@
     await invoke('set_settings', { settings: { ...(await invoke('view')).settings, ssh: false } });
     await log('ok   A key for Git, a certificate and rules are saved');
 
+    // The next one is made in the app too
+    const publicHalf = (where) => where.textContent.match(/ssh-ed25519 \S+/)[0];
+    const before = publicHalf(document.querySelector('main'));
+    await press('More', document.querySelector('main'));
+    await press('Change the key…');
+    form = await box();
+    await press('Make it here', form);
+    await until('its public half', () => /ssh-ed25519 \S+ Shop key/.test(form.textContent));
+    const next = publicHalf(form);
+    expect(next !== before && !form.innerHTML.includes('PRIVATE KEY'), 'It’s another one, and only its public half is there');
+    await press('Check and save', form);
+    await until('the new key', () => document.querySelector('dialog[open] h2')?.textContent === 'Shop key has a new key', 30);
+    await press('Done', await box());
+    await closed();
+    await until('the page to have it', () => publicHalf(document.querySelector('main')) === next);
+    await invoke('dismiss', { id: (await invoke('view')).suggestions.find(({ kind }) => kind === 'revoke').id });
+    await log('ok   An SSH key is made in the app and takes the place of the old one');
+
     // Which key is for some code. Only SSH can make the app ask, so this one is made up.
     const { requestList } = await import('./requests.js');
     const possible = (name, account) => ({ vault: 'v', vaultName: 'Personal', entry: name, name, icon: {}, account });

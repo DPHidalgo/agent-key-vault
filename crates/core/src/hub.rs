@@ -1618,6 +1618,9 @@ pub struct EntryView {
     pub service: Option<&'static str>,
     /// Where the person makes a new key and revokes the old one, if it's known.
     pub keys_page: String,
+    /// The same for its SSH key, and the lines that are only for that: the key, and its password if it needs one.
+    pub ssh_page: String,
+    pub ssh_fields: Vec<String>,
     /// One-time codes that change when they're used instead of with time, so they mustn't be read just to show them.
     pub counters: Vec<String>,
     /// It gets temporary tokens by itself, even if nobody said how.
@@ -1637,6 +1640,8 @@ impl EntryView {
             can_test: can_check(entry),
             service: service.map(|s| s.name),
             keys_page: change::page_of(entry),
+            ssh_page: change::ssh_page_of(entry),
+            ssh_fields: change::ssh_fields(entry),
             counters: entry.fields.iter().filter(is_counter).map(|f| f.name.clone()).collect(),
             renews: completed(entry).renew.is_some(),
             signs: services::sign_of(entry, "").is_some(),
@@ -1659,19 +1664,30 @@ fn can_check(entry: &Entry) -> bool {
     test_of(entry).is_some() || login_of(entry).is_some()
 }
 
-/// Asks whoever an entry is for if its values still work, without changing anything. `user` is the person's folder.
-fn check(entry: &Entry, user: &Path) -> Option<Tested> {
-    let web = test_of(entry).map(|request| match http::prepare(&request.http(), entry, true).and_then(|ready| http::send(&ready)) {
+fn ask_web(entry: &Entry) -> Option<Tested> {
+    test_of(entry).map(|request| match http::prepare(&request.http(), entry, true).and_then(|ready| http::send(&ready)) {
         Ok(answer) => {
             let service = services::of_entry(entry).filter(|_| entry.test.is_none());
             let (verdict, detail) = service.map_or_else(|| services::judge(answer.status), |s| s.judge(&answer));
             Tested::new(verdict, detail)
         }
         Err(error) => Tested::new(Verdict::Unsure, error.0),
-    });
-    let login = login_of(entry).map(|login| login.check(entry, user));
+    })
+}
+
+/// `user` is the person's folder.
+fn ask_login(entry: &Entry, user: &Path) -> Option<Tested> {
+    login_of(entry).map(|login| login.check(entry, user))
+}
+
+/// Asks whoever an entry is for if its values still work, without changing anything.
+fn check(entry: &Entry, user: &Path) -> Option<Tested> {
+    worst(ask_web(entry), ask_login(entry, user))
+}
+
+/// With one of each, what matters is the one that's wrong.
+fn worst(web: Option<Tested>, login: Option<Tested>) -> Option<Tested> {
     let (Some(web), Some(login)) = (&web, &login) else { return web.or(login) };
-    // With one of each, what matters is the one that's wrong.
     let worst = [Verdict::Fails, Verdict::Unsure].into_iter().find(|verdict| [web, login].iter().any(|t| t.verdict == *verdict));
     let one = if worst == Some(web.verdict) { web } else { login };
     Some(Tested { account: login.account.clone(), ..one.clone() })

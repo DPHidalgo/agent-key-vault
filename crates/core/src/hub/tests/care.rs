@@ -545,7 +545,7 @@ fn changes_a_key_without_breaking_anything() {
 
     let changed = change(new, false).unwrap();
     assert!(changed.saved && changed.revoke && changed.tested.verdict == Verdict::Works);
-    assert_eq!(changed.url, "https://example.com/docs");
+    assert_eq!(changed.pages, ["https://example.com/docs"]);
     assert_eq!(app.entry("Api").tested.unwrap().verdict, Verdict::Works);
     let users = app.hub.users_of_old(&id).unwrap();
     assert_eq!(users.places.iter().map(|p| p.short.as_str()).collect::<Vec<_>>(), ["~/code/shop/.env", "~/code/shop/deploy.sh"]);

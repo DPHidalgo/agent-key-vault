@@ -228,6 +228,11 @@ const KEYS_PAGES: &[(&str, &str)] = &[
     ("AWS", "https://console.aws.amazon.com/iam/home#/security_credentials"),
 ];
 
+/// The one with a host.
+pub fn at(host: &str) -> Option<&'static Service> {
+    SERVICES.iter().find(|service| service.hosts.contains(&host))
+}
+
 impl Service {
     /// The page with its keys, or its documentation.
     pub fn keys_page(&self) -> &'static str {

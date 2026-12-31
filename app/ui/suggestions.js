@@ -42,10 +42,10 @@ const cards = {
     controls: [dismiss('Leave them there', suggestion), button('See them', () => go({ name: 'guard' }), { class: 'primary' })],
   }),
 
-  revoke: ({ entry, name, since, url, ...suggestion }, { vaults }) => ({
+  revoke: ({ entry, name, since, pages, ...suggestion }, { vaults }) => ({
     drawing: 'key', title: `Revoke the old key of ${name}`,
     text: `You changed it ${fromNow(since)}, but whoever has the old one may still use it.${canTest(vaults, entry) ? ' This goes away by itself once the service refuses it.' : ''}`,
-    controls: [dismiss('It’s revoked', suggestion), url && button([glyph('link'), 'Open its page'], () => call('open_link', { url }), { class: 'primary' })],
+    controls: [dismiss('It’s revoked', suggestion), pages.map((url) => button([glyph('link'), 'Open its page'], () => call('open_link', { url }), { class: 'primary', title: url }))],
   }),
 
   allow: ({ agent, vault, entry, name, capabilities, count, ...suggestion }) => ({

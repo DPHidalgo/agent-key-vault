@@ -147,7 +147,7 @@ const tabs = {
           setting('Keep at most', 'In records. Leave it empty for no limit.', number(settings.activity.records, (records) => activity({ records }))),
           setting('Keep for', 'In days. Leave it empty for no limit.', number(settings.activity.days, (days) => activity({ days }))))),
       h('section', {}, h('h2', {}, 'Credentials in plain text'),
-        h('div', { class: 'card' }, setting('Find the ones on this computer', 'In .env files, shell profiles and the settings of common tools.', button([glyph('scan'), 'Find…'], () => go({ name: 'find' }))),
+        h('div', { class: 'card' }, setting('Find the ones on this computer', 'In .env files, shell profiles, ~/.ssh and the settings of common tools.', button([glyph('scan'), 'Find…'], () => go({ name: 'find' }))),
           setting('Find copies of the ones in the vault', 'Also in the terminal’s history and the conversations of your agents.', button([glyph('guard'), 'Leak guard'], () => go({ name: 'guard' }))))),
     ];
   },
