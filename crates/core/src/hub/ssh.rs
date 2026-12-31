@@ -410,7 +410,7 @@ impl Hub {
             };
             let has_rules = purpose.capability.has_address();
             let exception = has_rules.then(|| http::exception(entry, "POST", host, &purpose.path, purpose.capability)).flatten();
-            Ok(Look { new_host, exception, is_nameless: purpose.is_fake || host.is_empty(), is_free })
+            Ok(Look { new_host, exception, is_nameless: purpose.is_fake || host.is_empty(), is_free, site: None })
         };
         let need = Need {
             entry: &name,

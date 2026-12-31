@@ -10,6 +10,7 @@ mod doctor;
 mod fake;
 mod found;
 mod guard;
+mod log_in;
 mod night;
 mod organize;
 mod plan;
@@ -272,6 +273,8 @@ pub enum RequestKind {
         is_careful: bool,
         /// The project's folder, if it says what it needs and this isn't there. It goes on asking too.
         outside: Option<String>,
+        /// The website it logs in to, in its browser.
+        site: Option<String>,
     },
     /// The person says which number the agent shows, so the app knows it's the one they're looking at.
     Number {

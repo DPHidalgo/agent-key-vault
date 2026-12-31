@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    browser::Spot,
     leaks::Place,
     model::{Capability, Decision, Exception, Field, FieldKind, OAuth, Only, Renew, Scopes, Sign, Tested, Verdict, WebRequest},
     scan::Found,
@@ -79,6 +80,19 @@ pub enum Op {
         references: Vec<Reference>,
         command: Vec<String>,
         directory: String,
+    },
+    /// Fills in the login page that's open in the browser of the agent.
+    Login {
+        entry: String,
+        /// Its port or its address. Nothing to look for it.
+        #[serde(default)]
+        browser: String,
+        /// Where each field goes, if the page is an odd one.
+        #[serde(default)]
+        spots: Vec<Spot>,
+        /// Leaves the button to the agent.
+        #[serde(default)]
+        stay: bool,
     },
     Get {
         entry: String,

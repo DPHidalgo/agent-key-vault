@@ -1,5 +1,6 @@
 mod care;
 mod doctor;
+mod log_in;
 mod organize;
 mod plan;
 mod projects;

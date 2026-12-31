@@ -54,6 +54,7 @@ You don't have to learn any commands. That's what the agent is for.
 - *"I need a RevenueCat key in the vault. Send me the form."*
 - *"Sort out my Drive. Ask me to sign in, and I'll click yes like I always do."*
 - *"Make a new webhook secret, and don't show it to anyone. Not even me."*
+- *"Log in to the shop's admin and get me November's invoices. No, you're not getting the password."*
 - *"What did last week's downloads look like? Sign in to App Store Connect with my key."*
 - *"Run that script, but give it fake keys. I don't like its face."*
 - *"Write down what each key is for, because I won't remember."*
@@ -115,6 +116,7 @@ It looks once a day without getting in the way, and nothing it reads leaves your
 | **Use Git and SSH** | `git pull`, `git push`, `ssh my-server`<br>As always. Only the app has the key. |
 | **Move big files** | `akv http Storage PUT https://files.example.com/video.mp4 -d @video.mp4`<br>Any size, and up to an hour. `-o` saves the answer in a file. |
 | **Log in with two factors** | `akv code GitHub`<br>The current code, never the setup key. |
+| **Log in to a website** | `akv login 'Shop admin'`<br>In its own browser, at the site of the entry and nowhere else. The app types the user name, the password and the code. |
 | **Ask you for credentials** | `akv request RevenueCat --field SECRET_KEY --reason 'For the weekly report'`<br>You get a form. The agent waits and hears when you've filled it in. |
 | **Ask you to sign in** | `akv request Drive --sign-in google --scope https://www.googleapis.com/auth/drive.readonly`<br>Your browser opens and you say yes. The app keeps the token and renews it, so the agent never sees it. |
 | **Save a new one** | `akv set Webhook SECRET --generate`<br>A random value nobody sees. Earlier values are kept. |
@@ -130,6 +132,8 @@ It looks once a day without getting in the way, and nothing it reads leaves your
 | **Find out why it fails** | `akv doctor`<br>What's wrong with this computer: agents that aren't connected, SSH settings that get in the way, a key that isn't the one for that code. The app has a button for most of it. |
 
 The MCP server offers the same things as tools, except running commands, reading values, and sending or saving files.
+
+`akv login` works in Chrome, Edge, Brave and their relatives, if they're started with `--remote-debugging-port`. Some agents already open theirs like that. For the MCP servers of Playwright and Chrome DevTools, start it yourself with `--remote-debugging-port=9222 --user-data-dir=SOME_FOLDER`, and give them `--cdp-endpoint` or `--browser-url` with `http://127.0.0.1:9222`.
 
 <details>
 <summary><b>Every command, for people who read manuals</b></summary>
@@ -178,6 +182,13 @@ USE
 
   akv code ENTRY [FIELD]
       Prints the current one-time code.
+
+  akv login ENTRY [--browser PORT] [--fill FIELD=SELECTOR]... [--no-submit]
+      Logs in to a website in your browser: fills in the user name, the password and the one-time code,
+      and presses the button at each step. Open the login page first. It has to be at one of the hosts of
+      the entry, in Chrome or a relative started with --remote-debugging-port. If the app doesn't find
+      it by itself, say its port. --fill puts a field where a CSS selector says, for odd pages and new
+      accounts, and then you press the button. With --no-submit, too.
 
   akv get ENTRY FIELD
       Prints a value. Off unless the user allowed it for this entry.
@@ -382,6 +393,7 @@ A stranger on the internet wants you to put your keys in their app. Be suspiciou
 What it can't do:
 
 - **A command you run has the values.** `akv run` hides them in what it prints, but a script could write them to a file or send them somewhere. If you always allow one command, it goes by its words and its folder, and an agent could change the script it runs. Prefer `akv http` or `akv run --fake` where you can.
+- **A page where an agent logs in has the password.** `akv login` types it there without telling the agent, only at the entry's own sites, and doesn't leave it on the page if the login fails. But whoever controls a browser can read what's in it, so it needs the same permission as running a command. Passkeys and captchas are still yours.
 - **Fake values don't work everywhere.** They're for `https` requests that carry the key as it is. A program that signs with the key, such as the one for AWS, needs the real one. So does one with its own list of certificates: on a Mac, the ones written in Go, such as `gh`, and the Ruby that comes with it. Those requests fail, and nothing gets out. Files, private keys and one-time codes have no fake version.
 - **An MCP server on the web keeps its key in the file.** The agent itself sends it, so there's no command for `akv` to start. The leak guard shows you where it is, and nothing else.
 - **Uploads from Xcode need the real key file.** `akv run` gives it a temporary one.

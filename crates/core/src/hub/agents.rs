@@ -53,6 +53,8 @@ pub(super) struct Look {
     pub is_nameless: bool,
     /// Anyone can do it without the entry, so there's nothing to ask.
     pub is_free: bool,
+    /// The website where its browser is.
+    pub site: Option<String>,
 }
 
 /// If a service doesn't give an entry its tokens any more, only the person can do something about it.
@@ -195,6 +197,7 @@ impl Hub {
             Op::Http { entry, request, save, stream } => self.http(&caller, &entry, request, save, stream),
             Op::Run { entries, references, command, directory } => self.run(&caller, &entries, &references, &command, &directory),
             Op::Fake { entries, references, command, directory } => self.fake(&caller, &entries, &references, &command, &directory),
+            Op::Login { entry, browser, spots, stay } => self.log_in(&caller, &entry, &browser, &spots, stay),
             Op::Get { entry, field } => self.get(&caller, &entry, &field),
             Op::Set { entry, field, value, length, kind, expires, file } => {
                 let field = field_name(&field);
@@ -412,7 +415,7 @@ impl Hub {
             let trust = state.trust(caller.who);
             let contents = state.contents(&vault)?;
             let is_outside = exists && state.is_outside(caller, &entry);
-            let Look { new_host, exception, is_nameless, is_free } = (need.check)(&entry)?;
+            let Look { new_host, exception, is_nameless, is_free, site } = (need.check)(&entry)?;
             let has_address = need.capabilities.iter().any(|c| c.has_address());
             if exception == Some(Decision::Never) {
                 return stop(format!("The user's settings say “{}” can't be used in requests like this one.", entry.name));
@@ -503,6 +506,7 @@ impl Hub {
                 is_once,
                 used,
                 outside: caller.project.filter(|_| is_outside).map(|project| project.folder.clone()),
+                site,
             };
             let id = self.ask(&mut state, caller.who, kind, need.digest.into())?;
             asked = Some(id.clone());

@@ -2,6 +2,7 @@
 //! the local connection agents use. The app only draws it and asks the person.
 
 pub mod activity;
+pub mod browser;
 pub mod cert;
 pub mod crypto;
 pub mod dotenv;
