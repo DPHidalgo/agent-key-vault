@@ -12,6 +12,18 @@ pub fn date(ms: u64) -> String {
     OffsetDateTime::from_unix_timestamp((ms / 1000) as i64).map(|t| t.date().to_string()).unwrap_or_default()
 }
 
+/// `2 minutes ago`
+pub fn ago(ms: u64) -> String {
+    let minutes = now().saturating_sub(ms) / 60_000;
+    let (count, unit) = match minutes {
+        0 => return "just now".into(),
+        1..60 => (minutes, "minute"),
+        60..1440 => (minutes / 60, "hour"),
+        _ => (minutes / 1440, "day"),
+    };
+    format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" })
+}
+
 /// `2027-01-31T10:00:00Z`, the way services write it.
 pub fn moment(text: &str) -> Option<u64> {
     OffsetDateTime::parse(text.trim(), &Rfc3339).ok().and_then(|t| u64::try_from(t.unix_timestamp()).ok()).map(|seconds| seconds * 1000)
@@ -51,6 +63,9 @@ mod tests {
         assert_eq!(date(parse("2027-01-31").unwrap()), "2027-01-31");
         assert_eq!(moment("2027-01-31T10:00:00Z"), Some(1_801_389_600_000));
         assert_eq!(moment("soon"), None);
+        for (minutes, expected) in [(0, "just now"), (1, "1 minute ago"), (59, "59 minutes ago"), (60, "1 hour ago"), (3000, "2 days ago")] {
+            assert_eq!(ago(now() - minutes * 60_000), expected);
+        }
         assert!(["", "soon", "31/01/2027", "2027-02-31", "-5d", "99999999999d"].iter().all(|t| parse(t).is_err()));
     }
 }

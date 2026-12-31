@@ -51,6 +51,7 @@ pub use change::{Changed, Users};
 pub use guard::{Exposed, Linked, Loose};
 pub use night::{NightChoice, NightReport};
 pub use rescue::Sheet;
+pub(crate) use ssh::{Offer, Story};
 pub use who::{Connected, Known};
 
 const KEYRING: &str = "agent-key-vault-keyring";
@@ -390,6 +391,8 @@ struct State {
     asked_whose: BTreeSet<String>,
     /// Code that anyone can get, as far as the app has seen since it started.
     public_code: BTreeSet<String>,
+    /// The last times that Git and SSH wanted a key.
+    stories: Vec<Story>,
     /// A newer version, and when the app last looked for one.
     update: Option<Update>,
     looked_for_update: u64,
@@ -609,6 +612,7 @@ impl Hub {
             ssh: None,
             asked_whose: BTreeSet::new(),
             public_code: BTreeSet::new(),
+            stories: vec![],
             update: None,
             looked_for_update: 0,
             has_new_notes: false,

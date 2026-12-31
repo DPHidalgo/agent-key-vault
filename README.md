@@ -194,6 +194,9 @@ CHECK
   akv hook on|off
       Checks every commit on this computer, and stops the ones with a key in them. Needs git 2.54.
 
+  akv why
+      What happened the last times that Git or SSH asked the app for a key, and what to do if it failed.
+
   akv wait ID
       Waits for an earlier request. Run it in the background to be told when it's answered.
 
@@ -215,6 +218,8 @@ Turn on *Git and SSH use the keys in the vault* in Settings. From then on they a
 It adds a few lines to `~/.ssh/config`, only for the servers of those entries and the other names you've given them there, and takes them away if you turn it off. The other keys you use keep working.
 
 The app brings the keys that GitHub, GitLab, Bitbucket and Codeberg publish for their servers. Nobody has to trust one of them the first time, and no other can pass as it.
+
+When something fails, Git only says “permission denied” or “repository not found”. `akv why` tells your agent the rest: which key it used and whose it is, that you said no, or that nobody has registered that key there.
 
 Having several keys for the same place is fine. Git gets the one for that repository: the one of its owner, or the one you said. If the app can't tell, it asks you once and remembers.
 

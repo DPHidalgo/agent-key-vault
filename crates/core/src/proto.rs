@@ -113,6 +113,8 @@ pub enum Op {
     Wait {
         id: String,
     },
+    /// What happened the last times that Git and SSH wanted a key.
+    Why,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]

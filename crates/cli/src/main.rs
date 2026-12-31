@@ -98,6 +98,9 @@ CHECK
   akv hook on|off
       Checks every commit on this computer, and stops the ones with a key in them. Needs git 2.54.
 
+  akv why
+      What happened the last times that Git or SSH asked the app for a key, and what to do if it failed.
+
   akv wait ID
       Waits for an earlier request. Run it in the background to be told when it's answered.
 
@@ -149,6 +152,7 @@ fn main() -> ExitCode {
         "leaks" => leaks(rest, wait),
         "clean" => clean(rest, wait),
         "hook" => rest.exactly("akv hook on|off").and_then(|[state]| hook(&state)),
+        "why" => rest.exactly("akv why").and_then(|[]| message(&ask(Op::Why, wait)?)),
         "mcp" => {
             mcp::serve();
             Ok(0)
