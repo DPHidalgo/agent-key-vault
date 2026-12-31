@@ -1,5 +1,5 @@
-//! Finds credentials that programs left in plain text on this computer: `.env` files, shell profiles, `~/.config`
-//! and the settings of common tools. Only `akv` sees the values. Agents get names, places and nothing else.
+//! Finds credentials that programs left in plain text on this computer: `.env` files, shell profiles, `~/.config`,
+//! `~/.ssh` and the settings of common tools. Only `akv` sees the values. Agents get names, places and nothing else.
 
 use std::{
     fs,
@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     dotenv,
-    model::{Field, FieldKind, field_name},
+    model::{Field, FieldKind, Tested, field_name},
     services::{self, Service, recognize},
+    sign, ssh,
 };
 
 pub(crate) const LARGEST_FILE: u64 = 256 * 1024;
@@ -27,6 +28,12 @@ pub struct Found {
     pub service: String,
     pub fields: Vec<Field>,
     pub sources: Vec<String>,
+    /// It's a private key for SSH, and these are the servers it could be for.
+    pub is_ssh: bool,
+    pub hosts: Vec<String>,
+    /// What its service said, once it's asked.
+    #[serde(skip)]
+    pub tested: Option<Tested>,
 }
 
 pub struct Looked {
@@ -45,6 +52,7 @@ pub fn look(paths: &[PathBuf], home: &Path, environment: impl Iterator<Item = (S
         for folder in [".config", ".appstoreconnect", ".private_keys", "private_keys"] {
             walk.folder(&home.join(folder), DEEPEST - 3, true);
         }
+        walk.files.extend(direct_files(&home.join(".ssh")).chain(ssh::uses(home).into_iter().map(|used| used.file)));
         skipped = walk.projects(home);
     }
     for path in paths {
@@ -259,6 +267,13 @@ fn read(path: &Path, text: &str, home: &Path, groups: &mut Groups) {
         groups.add(pair, &source, if folder.starts_with('.') || path.parent() == Some(home) { "" } else { &folder });
     };
 
+    let is_of_ssh = folder == ".ssh";
+    if text.contains("-----BEGIN OPENSSH PRIVATE KEY-----") || is_of_ssh && text.contains(" PRIVATE KEY-----") {
+        groups.keys.extend(ssh_key(path, text, source, home));
+        return;
+    } else if is_of_ssh {
+        return;
+    }
     if text.starts_with("-----BEGIN") {
         let apple = [("AuthKey_", "appstoreconnect"), ("SubscriptionKey_", "in_app_purchase")];
         let known = apple.iter().find_map(|(start, service)| Some((file.strip_prefix(start)?.strip_suffix(".p8")?, service)));
@@ -330,6 +345,32 @@ fn read(path: &Path, text: &str, home: &Path, groups: &mut Groups) {
             add(&name, &value, &section, &format!("{source} {section}"));
         }
     }
+}
+
+/// A key for SSH, with the servers that this computer uses it with. The ones in a piece of hardware have nothing to save.
+fn ssh_key(path: &Path, text: &str, source: String, home: &Path) -> Option<Found> {
+    /// SSH shows these to every server by itself.
+    const USUAL: [&str; 4] = ["id_rsa", "id_ecdsa", "id_ed25519", "id_dsa"];
+    if sign::public_line(text, None, "").is_some_and(|line| line.starts_with("sk-")) {
+        return None;
+    }
+    let file = path.file_name()?.to_string_lossy();
+    let mut fields = vec![Field::new("SSH_KEY", text.trim(), FieldKind::Secret)];
+    let uses: Vec<_> = ssh::uses(home).into_iter().filter(|used| used.file == path).collect();
+    let mut hosts: Vec<String> = uses.iter().map(|used| used.host.clone()).collect();
+    if let Some(used) = uses.iter().find(|used| !used.user.is_empty() && !ssh::knows(&used.host)) {
+        fields.push(Field::new("USER", &used.user, FieldKind::Text));
+    }
+    let named = ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"].into_iter().filter(|host| file.to_lowercase().contains(&host[..host.len() - 4]));
+    if hosts.is_empty() {
+        hosts.extend(named.map(String::from));
+    }
+    if hosts.is_empty() && USUAL.contains(&&*file) {
+        hosts = ssh::visited(home);
+    }
+    hosts.sort();
+    hosts.dedup();
+    Some(Found { name: format!("SSH key {file}"), fields, sources: vec![source], is_ssh: true, hosts, ..Default::default() })
 }
 
 fn from_json(value: &serde_json::Value, path: &mut Vec<String>, add: &mut impl FnMut(&[String], &str)) {
@@ -420,6 +461,8 @@ fn is_link_with_password(value: &str) -> bool {
 #[derive(Default)]
 struct Groups {
     groups: Vec<Group>,
+    /// The ones for SSH, that are always whole.
+    keys: Vec<Found>,
 }
 
 struct Group {
@@ -489,7 +532,7 @@ impl Groups {
     }
 
     fn finish(self) -> Vec<Found> {
-        let mut found: Vec<Found> = Vec::new();
+        let mut found = self.keys;
         let mut groups: Vec<_> = self.groups.into_iter().filter(|g| !g.fields.is_empty()).collect();
         groups.sort_by_key(|g| std::cmp::Reverse(g.fields.len() + g.companions.len()));
         for group in groups {
@@ -523,6 +566,7 @@ impl Groups {
                 service: group.service.map(|s| s.name.to_string()).unwrap_or_default(),
                 fields,
                 sources: group.sources,
+                ..Default::default()
             });
         }
         found.sort_by_cached_key(|f| (f.service.is_empty(), f.name.to_lowercase()));
@@ -583,6 +627,17 @@ mod tests {
         write(".config/apple-ads/public-key.pem", "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZI\n-----END PUBLIC KEY-----\n");
         write(".config/apple-ads/config.json", r#"{"clientId":"SEARCHADS.1234-5678","keyId":"abcd-1234"}"#);
         write(".private_keys/SubscriptionKey_7Y8Z9A1B2C.p8", "-----BEGIN PRIVATE KEY-----\nMIGTAgEAMBNH\n-----END PRIVATE KEY-----\n");
+        // Keys for SSH: one the settings name, one with the name of its service, one for any server and one that isn't here.
+        let of_ssh = || crate::sign::new_ssh_key("me").to_string();
+        write(
+            ".ssh/config",
+            "Host work\n  HostName server.example.com\n  Port 2222\n  User root\n  IdentityFile ~/.ssh/work\nHost *\n  IdentityFile ~/.ssh/any\n",
+        );
+        for name in ["work", "github_me", "id_ed25519", "any"] {
+            write(&format!(".ssh/{name}"), &of_ssh());
+        }
+        write(".ssh/id_ed25519.pub", "ssh-ed25519 AAAA me");
+        write(".ssh/known_hosts", "codeberg.org ssh-ed25519 AAAA\n|1|AAECAwQFBgcICQoLDA0ODxAREhM=|/vGHEQmgsSrggHW81/s0OAW0mAs= ssh-ed25519 AAAA\n");
         write(".config/browser/Local State", "{}");
         write(".config/browser/Default/token.json", r#"{"refresh_token":"0123456789abcdefghij"}"#);
         // macOS asks the person before a program can read it.
@@ -625,8 +680,15 @@ mod tests {
                 "api.heroku.com [PASSWORD LOGIN*] ~/.netrc",
                 "DEEPL [DEEPL_AUTH_KEY] ~/.zshrc",
                 "shop [SESSION_SECRET DATABASE_URL] ~/code/shop/.env",
+                "SSH key any [SSH_KEY] ~/.ssh/any",
+                "SSH key github_me [SSH_KEY] ~/.ssh/github_me",
+                "SSH key id_ed25519 [SSH_KEY] ~/.ssh/id_ed25519",
+                "SSH key work [SSH_KEY USER*] ~/.ssh/work",
             ]
         );
+        let hosts: Vec<_> = looked.found.iter().filter(|f| f.is_ssh).map(|f| f.hosts.join(" ")).collect();
+        assert_eq!(hosts, ["", "github.com", "codeberg.org github.com", "server.example.com:2222"]);
+        assert_eq!(look(&[home.join(".ssh")], home, std::iter::empty()).found.len(), 4, "also if someone names the folder");
         assert_eq!(looked.skipped, if cfg!(target_os = "macos") { vec!["~/Downloads"] } else { vec![] });
 
         let only = look(&[home.join("code/other")], home, std::iter::empty());

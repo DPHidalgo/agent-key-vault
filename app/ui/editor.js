@@ -432,7 +432,7 @@ export async function edit(view, vault, entry, saved) {
   };
   /** Its public half is on the page of the entry, once it's saved. */
   const makeKey = async () => {
-    const value = await call('new_ssh_key', { name: name.value.trim() || 'Agent Key Vault' });
+    const [value] = await call('new_ssh_key', { name: name.value.trim() || 'Agent Key Vault' });
     lines.dropEmpty();
     lines.add({ name: lines.names().includes('SSH_KEY') ? '' : 'SSH_KEY', value });
     say('The new key is in its line. Save the entry to see the public key, which is the one you give to others.');

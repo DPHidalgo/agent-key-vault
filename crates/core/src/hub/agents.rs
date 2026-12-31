@@ -921,7 +921,7 @@ impl Hub {
         }
         let digest = digest(&(caller.agent, "import", vault, save, &found));
         drop(self.begin_freely(self.wait_for_unlock(self.lock_state(), caller, None)?, caller, &digest)?);
-        let mut outcomes = self.check_found_for(caller.agent, &found);
+        let mut outcomes = self.check_found_for(caller.agent, &mut found);
         let wanted: Vec<usize> = (0..found.len())
             .filter(|i| outcomes[*i].saved.is_none())
             .filter(|i| match save {
@@ -937,8 +937,14 @@ impl Hub {
 
         let title = if let [one] = wanted[..] { found[one].name.clone() } else { format!("{} credentials", wanted.len()) };
         let name = vault.map_or(title.clone(), |v| format!("{v}/{title}"));
-        let lines: Vec<_> =
-            wanted.iter().map(|i| format!("{} ({}) from {}", found[*i].name, outcomes[*i].fields.join(", "), found[*i].sources.join(", "))).collect();
+        let lines: Vec<_> = wanted
+            .iter()
+            .map(|i| {
+                let (item, fields) = (&found[*i], outcomes[*i].fields.join(", "));
+                let hosts = if item.hosts.is_empty() { String::new() } else { format!(" for {}", item.hosts.join(", ")) };
+                format!("{} ({fields}){hosts} from {}", item.name, item.sources.join(", "))
+            })
+            .collect();
         let action = format!("Save what it found on this computer:\n{}", lines.join("\n"));
         let need = Need {
             entry: &name,

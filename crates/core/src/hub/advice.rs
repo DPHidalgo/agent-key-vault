@@ -40,7 +40,7 @@ pub enum Suggestion {
         entry: String,
         name: String,
         since: u64,
-        url: String,
+        pages: Vec<String>,
     },
     /// Something the person always allows.
     Allow {
@@ -154,7 +154,7 @@ impl Hub {
         for (entry, old) in &notes.revoke {
             if let Some((vault, e)) = state.entry(entry) {
                 let (id, vault, name) = (format!("revoke:{entry}"), vault.file.id.clone(), e.name.clone());
-                found.push(Suggestion::Revoke { id, vault, entry: entry.clone(), name, since: old.since, url: change::page_of(e) });
+                found.push(Suggestion::Revoke { id, vault, entry: entry.clone(), name, since: old.since, pages: state.pages_to_revoke(e) });
             }
         }
         let was_dismissed = |id: &str| notes.dismissed.get(id).copied().unwrap_or_default();

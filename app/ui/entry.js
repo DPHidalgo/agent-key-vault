@@ -56,7 +56,7 @@ export function entryPage(view, vault, entry, go) {
       entry.renews && h('span', { class: 'chip plain' }, glyph('renew'), 'Renews itself')),
     entry.description && h('p', { class: 'description' }, entry.description),
     old && h('div', { class: 'banner row' }, h('span', {}, `The key it had until ${fromNow(old.since)} may still work.`),
-      old.url && button('Revoke it…', () => call('open_link', { url: old.url })), button('It’s revoked', () => call('dismiss', { id: old.id }))),
+      old.pages.map((url) => button('Revoke it…', () => call('open_link', { url }), { title: url })), button('It’s revoked', () => call('dismiss', { id: old.id }))),
 
     entry.fields.length ? h('div', { class: 'card' }, entry.fields.map((field) => fieldRow(view, vault, entry, field)))
       : h('p', { class: 'hint' }, 'Nothing here yet. An agent can ask you for its values, or add them with Edit.'),

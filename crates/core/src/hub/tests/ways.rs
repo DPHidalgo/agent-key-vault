@@ -786,3 +786,99 @@ fn says_what_happened_with_git_and_ssh() {
     app.hub.lock();
     assert!(why().contains("is locked") && !why().contains("Work"));
 }
+
+/// With a real server, that accepts whatever is in its file.
+#[cfg(unix)]
+#[test]
+fn an_ssh_key_is_renewed_like_any_other() {
+    let app = app();
+    let (old, new) = (sign::new_ssh_key("me"), sign::new_ssh_key("me"));
+    let line = |key: &str| sign::public_line(key, None, "me").unwrap() + "\n";
+    let Some(server) = crate::ssh::tests::Server::start(app.folder.path(), &line(&old)) else { return eprintln!("There's no SSH server here.") };
+    let accept = |keys: &[&str]| fs::write(app.folder.path().join("allowed"), keys.iter().map(|key| line(key)).collect::<String>()).unwrap();
+    let web = super::echo_server();
+    let id = app.add("Server", |e| {
+        e.fields = vec![
+            Field::new("SSH_KEY", &old, FieldKind::Secret),
+            Field::new("USER", &server.user, FieldKind::Text),
+            Field::new("KEY", "first-1234567", FieldKind::Secret),
+        ];
+        e.hosts = vec![format!("127.0.0.1:{}", server.port), format!("localhost:{web}")];
+        // The rest is checked in another way, which works whatever happens to the SSH key.
+        e.test = Some(WebRequest { url: format!("http://localhost:{web}/"), headers: [("X-Key".into(), "{{KEY}}".into())].into(), ..Default::default() });
+    });
+    let change = |name: &str, value: &str| app.hub.change_key(&app.vault, &id, &[Field::new(name, value, FieldKind::Secret)], false).unwrap();
+    let refused = change("SSH_KEY", &new);
+    assert!(!refused.saved && refused.tested.verdict == Verdict::Fails, "{refused:?}");
+    accept(&[&old, &new]);
+    let changed = change("SSH_KEY", &new);
+    assert!(changed.saved && changed.revoke && changed.pages.is_empty(), "{changed:?}");
+
+    // The old one is only gone when the server refuses that one, and not because of the rest.
+    let is_left = || {
+        app.hub.lock_state().notes_mut().unwrap().revoke.values_mut().for_each(|old| old.a_day_passes());
+        app.hub.revoke_due();
+        app.hub.lock_state().notes().unwrap().revoke.contains_key(&id)
+    };
+    assert!(is_left());
+    accept(&[&new]);
+    assert!(!is_left());
+
+    // An entry with only that key has no page with tokens.
+    let page = |edit: &dyn Fn(&mut Entry)| {
+        let mut entry = app.entry("Server");
+        edit(&mut entry);
+        let view = EntryView::new(&entry);
+        (view.keys_page, view.ssh_page, view.ssh_fields.join(" "))
+    };
+    let own = "https://github.com/settings/keys".to_string();
+    let only = |e: &mut Entry| {
+        e.fields.retain(|f| f.name != "KEY");
+        e.hosts = vec!["github.com".into()];
+    };
+    assert_eq!(page(&only), (String::new(), own.clone(), "SSH_KEY".into()));
+    let both = |e: &mut Entry| e.hosts = vec!["api.github.com".into()];
+    assert_eq!(page(&both), ("https://github.com/settings/tokens".into(), own, "SSH_KEY".into()));
+    let of_code = |e: &mut Entry| {
+        only(e);
+        e.tested = Some(Tested { account: "me/code".into(), ..Tested::unknown() });
+    };
+    assert_eq!(page(&of_code).1, "https://github.com/me/code/settings/keys");
+}
+
+#[test]
+fn finds_ssh_keys_that_are_already_here() {
+    let app = app();
+    let key = sign::new_ssh_key("me");
+    app.add("Mine", |e| e.fields = vec![Field::new("SSH_KEY", &format!("{}\n\n", key.trim()), FieldKind::Secret)]);
+    let found = |name: &str, key: &str, hosts: &[&str]| scan::Found {
+        name: format!("SSH key {name}"),
+        fields: vec![Field::new("SSH_KEY", key.trim(), FieldKind::Secret)],
+        sources: vec![format!("~/.ssh/{name}")],
+        is_ssh: true,
+        hosts: hosts.iter().map(|host| host.to_string()).collect(),
+        ..Default::default()
+    };
+    // Servers that not everyone uses could wonder who's there, so nobody goes to them.
+    let mut all = vec![
+        found("mine", &key, &[]),
+        found("work", &sign::new_ssh_key("me"), &["server.example.com:2222"]),
+        found("odd", "-----BEGIN OPENSSH PRIVATE KEY-----\nAA==\n", &["github.com"]),
+    ];
+    let mut outcomes = app.hub.check_found(&mut all);
+    assert_eq!(outcomes[0].saved.as_deref(), Some("Main/Mine"), "it's the same key, written in another way");
+    let details: Vec<_> = outcomes.iter().map(|o| (o.verdict, o.detail.as_str())).collect();
+    let unsure = Verdict::Unsure;
+    assert_eq!(
+        details,
+        [
+            (unsure, "Nothing says which server it's for"),
+            (unsure, "It's for server.example.com:2222. Save it to check it"),
+            (unsure, "That SSH key is incomplete.")
+        ]
+    );
+    app.hub.save_found(&app.vault, &all, &mut outcomes, &[1]).unwrap();
+    let saved = app.entry("SSH key work");
+    assert!(saved.ssh && saved.ssh_key().is_some());
+    assert_eq!((saved.hosts, saved.description.as_str()), (vec!["server.example.com:2222".to_string()], "Found in ~/.ssh/work."));
+}

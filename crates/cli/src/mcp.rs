@@ -180,7 +180,7 @@ fn tools() -> Value {
         },
         {
             "name": "scan_credentials",
-            "description": "Find credentials in plain text on this computer (.env files, shell profiles, ~/.config, settings of common tools), check them with their own services and save them. You get names and places, never values.",
+            "description": "Find credentials in plain text on this computer (.env files, shell profiles, ~/.config, ~/.ssh, settings of common tools), check them with their own services and save them. You get names and places, never values.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
