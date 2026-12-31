@@ -56,6 +56,15 @@ impl Login {
         Some(Login { user: user.into(), host: host.into(), port: port.into(), is_git: is_git(host) })
     }
 
+    /// The server, with its port if it isn't the usual one.
+    pub fn server(&self) -> String {
+        match servers::main_name(&self.host, &self.port) {
+            Some(name) => name.into(),
+            None if self.port == "22" => self.host.clone(),
+            None => format!("{}:{}", self.host, self.port),
+        }
+    }
+
     /// `user` is the person's folder, for the servers they already know.
     pub fn check(&self, entry: &Entry, user: &Path) -> Tested {
         let Some((field, password)) = entry.ssh_key() else { return Tested::unknown() };

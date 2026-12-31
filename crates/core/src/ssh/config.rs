@@ -147,6 +147,14 @@ fn aliases(lines: &[Vec<String>], hosts: &[String]) -> Vec<(String, String)> {
     found
 }
 
+/// What the person calls some servers besides their own names, and the server of each one.
+pub(crate) fn names(user: &Path, hosts: &[String]) -> Vec<(String, String)> {
+    let mut lines = Vec::new();
+    read(&file(user), &user.join(".ssh"), user, 0, &mut lines);
+    let main = |server: String| servers::main_name(&server, "443").map_or(server, String::from);
+    aliases(&lines, hosts).into_iter().filter(|(name, _)| !hosts.contains(name)).map(|(name, server)| (name, main(server))).collect()
+}
+
 /// Tells SSH to ask the app for the keys of `hosts`, or to stop asking if there are none. Everything else in the file stays.
 pub fn set_config(user: &Path, home: &Path, hosts: &[String]) -> Result<()> {
     let file = file(user);
@@ -157,9 +165,7 @@ pub fn set_config(user: &Path, home: &Path, hosts: &[String]) -> Result<()> {
     };
     let mut names: Vec<_> = hosts.iter().map(|host| (host.clone(), host.clone())).collect();
     if !hosts.is_empty() {
-        let mut lines = Vec::new();
-        read(&file, &user.join(".ssh"), user, 0, &mut lines);
-        names.extend(aliases(&lines, hosts).into_iter().filter(|(name, _)| !hosts.contains(name)));
+        names.extend(self::names(user, hosts));
         let (list, known) = (known_hosts(home), servers::list());
         if std::fs::read_to_string(&list).ok().as_ref() != Some(&known) {
             write_private(&list, known.as_bytes()).map_err(|e| Error(format!("Couldn't write {}: {e}", list.display())))?;

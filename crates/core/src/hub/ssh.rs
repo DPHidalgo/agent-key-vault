@@ -7,11 +7,12 @@ use super::{
     *,
 };
 use crate::{
+    git::{self, Account},
     peer::Peer,
     proto::Reply,
     repos,
     sign::{self, Key as PrivateKey},
-    ssh::{self, Purpose, Search},
+    ssh::{self, Login, Purpose, Search},
     when,
 };
 
@@ -92,9 +93,10 @@ fn public(entry: &Entry) -> Option<Vec<u8>> {
     sign::public_of(&field.text(), password)
 }
 
-/// The same for every signature that's for the same thing. `name` is `Vault/Entry`.
+/// The same for every signature that's for the same thing. A yes to a server isn't one to another that takes its name.
+/// `name` is `Vault/Entry`.
 fn purpose_digest(agent: &str, name: &str, purpose: &Purpose) -> String {
-    digest(&(agent, "ssh", name, purpose.capability, &purpose.host, &purpose.action))
+    digest(&(agent, "ssh", name, purpose.capability, &purpose.host, &purpose.action, purpose.is_fake))
 }
 
 /// Whether an entry is for a server. If it says no port, any will do.
@@ -105,6 +107,21 @@ fn is_for(entry: &Entry, server: &str) -> bool {
 /// Where SSH can go with the key of an entry, without ports.
 fn servers_of(entry: &Entry) -> impl Iterator<Item = &str> {
     entry.hosts.iter().map(|host| if host == "api.github.com" { "github.com" } else { host.split(':').next().unwrap_or_default() })
+}
+
+/// The code its SSH key opens: what someone said, and what's of the account it's for.
+fn accounts_of(entry: &Entry) -> Vec<Account> {
+    if entry.ssh_key().is_none() || entry.tested.as_ref().is_some_and(|tested| tested.verdict == Verdict::Fails) {
+        return vec![];
+    }
+    let account = entry.tested.as_ref().map(|tested| tested.account.as_str()).unwrap_or_default();
+    let text = |name: &str| entry.fields.iter().find(|f| f.kind == FieldKind::Text && f.name == name).map(|f| f.value.trim().into()).unwrap_or_default();
+    // The key of a repository isn't anyone's.
+    let login = if account.contains('/') { "" } else { account };
+    let about = Account { login: login.into(), name: text("GIT_NAME"), email: text("GIT_EMAIL"), ..Default::default() };
+    let said = entry.repos.iter().filter(|address| address.split('/').next().is_some_and(|server| is_for(entry, server))).cloned();
+    let own = Login::of(entry).filter(|_| !account.is_empty()).map(|login| format!("{}/{account}", login.server()));
+    said.chain(own).map(|address| Account { address, ..about.clone() }).collect()
 }
 
 fn text_of(stop: Stop) -> String {
@@ -186,15 +203,9 @@ impl Hub {
             let unknown = format!("Nobody has said which key is for {address}, so it was all of them.");
             if !has_looked {
                 has_looked = true;
-                if *capability == Capability::Pull && ssh::knows(&search.host) {
-                    let is_known = state.public_code.contains(&address);
-                    drop(state);
-                    if is_known || repos::is_public(&address) {
-                        self.lock_state().public_code.insert(address);
-                        return offer(keys, "Anyone can get that code, so any key will do.");
-                    }
-                } else {
-                    drop(state);
+                drop(state);
+                if *capability == Capability::Pull && self.is_public(&search.host, &address) {
+                    return offer(keys, "Anyone can get that code, so any key will do.");
                 }
                 self.ask_whose(&keys);
                 state = self.lock_state();
@@ -224,6 +235,20 @@ impl Hub {
             };
             asked = Some(id);
         }
+    }
+
+    /// Whether anyone can get some code, in the servers that everyone uses. The answer is good for a while.
+    fn is_public(&self, host: &str, address: &str) -> bool {
+        if !ssh::knows(host) {
+            return false;
+        }
+        let lasts = |is_public: bool| if is_public { HOUR } else { 5 * MINUTE };
+        if let Some((is_public, _)) = self.lock_state().public_code.get(address).filter(|(is_public, time)| time + lasts(*is_public) > now()) {
+            return *is_public;
+        }
+        let is_public = repos::is_public(address);
+        self.lock_state().public_code.insert(address.into(), (is_public, now()));
+        is_public
     }
 
     /// Logs in with the ones nobody has checked yet, because the server says whose each one is.
@@ -324,7 +349,7 @@ impl Hub {
         let told: Vec<_> = state.stories.iter().rev().filter(|story| story.agent == caller.agent).take(MOST_TOLD).collect();
         let mut lines: Vec<_> = told.iter().map(|story| story.text()).collect();
         if told.is_empty() {
-            lines.push("Neither Git nor SSH has asked the app for a key yet. Git only does it for addresses like git@github.com:OWNER/CODE.git.".into());
+            lines.push("Neither Git nor SSH has asked the app for a key yet. Git does it for addresses like git@github.com:OWNER/CODE.git.".into());
         }
         if told.iter().any(|story| story.is_code && story.has_key) {
             lines.push(
@@ -338,6 +363,10 @@ impl Hub {
             lines.push("None of the entries you can use has an SSH key.".into());
         } else if !servers.is_empty() {
             lines.push(format!("They ask the app for a key when they go to: {}.", servers.into_iter().collect::<Vec<_>>().join(", ")));
+            let web: BTreeSet<_> = keys.iter().flat_map(|(_, entry, _)| accounts_of(entry)).map(|account| account.address).collect();
+            if state.settings().git && !web.is_empty() {
+                lines.push(format!("With an https:// address, Git only does it for the code of: {}.", web.into_iter().collect::<Vec<_>>().join(", ")));
+            }
         }
         let lost: Vec<_> = keys.iter().filter(|(_, entry, _)| entry.hosts.is_empty()).map(|(key, ..)| format!("{}/{}", key.vault_name, key.name)).collect();
         if !lost.is_empty() {
@@ -367,8 +396,14 @@ impl Hub {
         let who = peer.agent(&state.settings().programs);
         // Whoever asks can hear about this later, so the names of the others stay out.
         let found = state.ssh_keys(&who.name, None).into_iter().find(|(.., public)| public == key);
-        let name = found.map(|(key, ..)| format!("{}/{}", key.vault_name, key.name)).ok_or_else(|| Error("That key is in an entry you can't use.".into()))?;
+        let (key, entry, _) = found.ok_or_else(|| Error("That key is in an entry you can't use.".into()))?;
+        let name = format!("{}/{}", key.vault_name, key.name);
+        let would_ask = purpose.capability == Capability::Pull
+            && state.decide(state.contents(&key.vault)?, &entry, &who.name, state.trust(&who), Capability::Pull) == Decision::Ask;
         drop(state);
+        // With a web address nobody would need a key for this one, and the app turns those into SSH.
+        let code = purpose.path.rsplit_once('/').map_or("", |(code, _)| code);
+        let is_free = would_ask && !purpose.is_fake && self.is_public(&purpose.host, &repos::address(&purpose.host, code));
         let digest = purpose_digest(&who.name, &name, purpose);
         let check = |entry: &Entry| {
             let (host, _) = purpose.host.rsplit_once(':').unwrap_or((&purpose.host, ""));
@@ -381,7 +416,7 @@ impl Hub {
             };
             let has_rules = purpose.capability.has_address();
             let exception = has_rules.then(|| http::exception(entry, "POST", host, &purpose.path, purpose.capability)).flatten();
-            Ok(Look { new_host, exception, is_nameless: purpose.is_fake || host.is_empty() })
+            Ok(Look { new_host, exception, is_nameless: purpose.is_fake || host.is_empty(), is_free })
         };
         let need = Need {
             entry: &name,
@@ -428,5 +463,30 @@ impl Hub {
         }
         state.ssh = now;
         ssh::set_config(&self.user, &self.home, &hosts)
+    }
+
+    /// The same for what Git has to know about each account.
+    pub(super) fn connect_git(&self, state: &mut State) -> Result<()> {
+        if state.keyring.is_none() {
+            return Ok(());
+        }
+        let mut accounts = Vec::new();
+        if state.settings().ssh && state.settings().git {
+            accounts = state.entries().flat_map(|(_, entry)| accounts_of(entry)).collect();
+            accounts.sort();
+            accounts.dedup();
+        }
+        let now = Some((accounts, (ssh::changed(&self.user), git::changed(&self.user))));
+        if state.git == now {
+            return Ok(());
+        }
+        let accounts = now.as_ref().map(|(accounts, ..)| accounts.as_slice()).unwrap_or_default();
+        let hosts: BTreeSet<_> = accounts.iter().filter_map(|account| account.address.split(['/', ':']).next()).map(String::from).collect();
+        let result = git::set_accounts(&self.user, &self.home, accounts, &ssh::names(&self.user, &hosts.into_iter().collect::<Vec<_>>()));
+        // Something that failed isn't tried again until there's a change, so the person hears about it once.
+        if !matches!(result, Ok(false)) {
+            state.git = now;
+        }
+        result.map(|_| ())
     }
 }

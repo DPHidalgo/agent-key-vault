@@ -1,7 +1,10 @@
-//! What's about to be committed, and a hook that checks it in every repository of this computer.
+//! What's about to be committed, and a hook that checks it in every repository of this computer. What Git has to know about
+//! the person's accounts is in `accounts`.
 //!
 //! Git 2.54 and later can keep hooks in the person's settings, next to the ones each repository already has. With an
 //! earlier one there's no way to do it without taking the place of those, so it isn't done.
+
+mod accounts;
 
 use std::{
     path::{Path, PathBuf},
@@ -9,6 +12,8 @@ use std::{
 };
 
 use serde::Serialize;
+
+pub use accounts::{Account, changed, set_accounts};
 
 use crate::{Error, Result, bail, leaks, paths, proto::Piece};
 

@@ -166,7 +166,8 @@ SAVE
            [--repo REPO]... [--scope 'NAME=read,write']... [--expires WHEN] [--delete-expired]
            [--json TEXT|@FILE|@-]
       Describes an entry, or creates one. --repo says which code its SSH key is for: github.com/OWNER,
-      or github.com/OWNER/CODE. --json also takes how to check it, renew it and sign with it:
+      or github.com/OWNER/CODE. Commits there use the text fields GIT_NAME and GIT_EMAIL, if it has them.
+      --json also takes how to check it, renew it and sign with it:
       {"test": {"url": "https://api.example.com/me", "headers": {"Authorization": "Bearer {{TOKEN}}"}},
        "renew": {"request": {"method": "POST", "url": ..., "body": "refresh_token={{REFRESH_TOKEN}}"},
                  "save": {"ACCESS_TOKEN": "access_token"}, "lasts": "expires_in"},
@@ -222,6 +223,8 @@ The app brings the keys that GitHub, GitLab, Bitbucket and Codeberg publish for 
 When something fails, Git only says “permission denied” or “repository not found”. `akv why` tells your agent the rest: which key it used and whose it is, that you said no, or that nobody has registered that key there.
 
 Having several keys for the same place is fine. Git gets the one for that repository: the one of its owner, or the one you said. If the app can't tell, it asks you once and remembers.
+
+Each account gets its own Git settings, too. The `https://` links of your accounts go through SSH, so you can clone with the one you've just copied. And if you add the lines `GIT_NAME` and `GIT_EMAIL` to the entry, commits in that account's code are from them, whichever folder it's in. No more commits for work from your personal email. It's one line in your Git settings, with a switch of its own. Getting code that anyone can get never asks you.
 
 To move the keys you have, search this computer for credentials: the ones in `~/.ssh` come with the server they're for and whose they are. To change one, **Change the key…** makes the new one in the app and gives you its public half, with a link to the page where it goes. The old one is only replaced once the server accepts the new one, and the app reminds you until you remove it there.
 

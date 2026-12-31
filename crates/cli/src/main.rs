@@ -70,7 +70,8 @@ SAVE
            [--repo REPO]... [--scope 'NAME=read,write']... [--expires WHEN] [--delete-expired]
            [--json TEXT|@FILE|@-]
       Describes an entry, or creates one. --repo says which code its SSH key is for: github.com/OWNER,
-      or github.com/OWNER/CODE. --json also takes how to check it, renew it and sign with it:
+      or github.com/OWNER/CODE. Commits there use the text fields GIT_NAME and GIT_EMAIL, if it has them.
+      --json also takes how to check it, renew it and sign with it:
       {\"test\": {\"url\": \"https://api.example.com/me\", \"headers\": {\"Authorization\": \"Bearer {{TOKEN}}\"}},
        \"renew\": {\"request\": {\"method\": \"POST\", \"url\": ..., \"body\": \"refresh_token={{REFRESH_TOKEN}}\"},
                  \"save\": {\"ACCESS_TOKEN\": \"access_token\"}, \"lasts\": \"expires_in\"},

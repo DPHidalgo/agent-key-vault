@@ -183,10 +183,17 @@
     certificate.items.add(new File([CERTIFICATE], 'shop.pem'));
     form.dispatchEvent(new DragEvent('drop', { dataTransfer: certificate, bubbles: true, cancelable: true }));
     await until('the certificate', () => form.querySelectorAll('.line').length === 2 && form.querySelector('.file-box:not([hidden]) .file-name')?.textContent === 'shop.pem');
-    type(labeled('Where it can go', form).querySelector('textarea'), 'git.example.com');
+    // There's nothing there, and it takes no time to know it.
+    type(labeled('Where it can go', form).querySelector('textarea'), 'git.localhost:1');
     await press('Rules by address', form);
     type(form.querySelector('.path-rule'), '/v1/*');
     await press('Limit per day', form);
+    await press('Code for its SSH key', form);
+    type(form.querySelector('[placeholder="github.com/owner"]'), 'git.localhost:1/acme');
+    await press('Name and email of its commits', form);
+    const author = [...form.querySelectorAll('fieldset .line')].slice(2);
+    expect(author.map((line) => line.read().name).join() === 'GIT_NAME,GIT_EMAIL', 'It has lines for who its commits are from');
+    type(author[1].querySelector('.name').nextElementSibling, 'me@acme.example');
     await press('Save', form);
     await closed();
     await title('Shop key');
