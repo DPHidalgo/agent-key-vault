@@ -597,6 +597,79 @@ fn a_newer_version_is_a_suggestion_until_they_say_no() {
 }
 
 #[test]
+fn what_is_handled_with_care_goes_on_asking() {
+    let app = app();
+    let free = |e: &mut Entry| e.access = Capability::ALL.map(|c| (c, Decision::Always)).into();
+    app.add("Shop", free);
+    let id = app.add("Mercury", free);
+    assert_eq!((app.entry("Shop").careful, app.entry("Mercury").careful), (None, Some(true)), "new ones that move money start like that");
+    let run =
+        |entry: &str, command: &str| Op::Run { entries: vec![entry.into()], references: vec![], command: vec![command.into()], directory: "/shop".into() };
+    let is_free = |entry: &str, command: &str| {
+        let reply = app.call(run(entry, command), 0);
+        reply.pending.inspect(|id| app.hub.answer(id, answer(false, Lasts::Once, false)).unwrap()).is_none()
+    };
+    let ask = |op: Op| {
+        app.events.try_iter().for_each(drop);
+        app.call_and_ask(op)
+    };
+    assert!(is_free("Shop", "pay"));
+    let list = app.call(Op::List { search: "Mercury".into() }, 0).entries.unwrap();
+    assert!(list[0].careful);
+    assert_eq!([Capability::Fetch, Capability::Send, Capability::See].map(|c| list[0].access[&c]), [Decision::Always, Decision::Ask, Decision::Ask]);
+
+    // Exactly this can be for good, but nothing else.
+    let (call, request) = ask(run("Mercury", "balance"));
+    assert!(matches!(request.kind, RequestKind::Access { is_careful: true, is_once: false, .. }));
+    for (lasts, whole_vault) in [(Lasts::Always, false), (Lasts::Always, true), (Lasts::Hour, true)] {
+        assert!(app.hub.answer(&request.id, answer(true, lasts, whole_vault)).unwrap_err().0.contains("goes on asking"));
+    }
+    app.hub.answer(&request.id, answer(true, Lasts::Same, false)).unwrap();
+    assert!(call.join().unwrap().values.is_some());
+    assert!(is_free("Mercury", "balance") && !is_free("Mercury", "pay"));
+
+    // An hour counts, unless it was for the whole vault. Nobody was thinking of this one.
+    app.hub.save_entry(&app.vault, Entry { access: Access::new(), ..app.entry("Shop") }).unwrap();
+    let (call, request) = ask(run("Shop", "list"));
+    app.hub.answer(&request.id, answer(true, Lasts::Hour, true)).unwrap();
+    assert!(call.join().unwrap().values.is_some());
+    assert!(is_free("Shop", "pay") && !is_free("Mercury", "charge"));
+    let (call, request) = ask(run("Mercury", "send"));
+    app.hub.answer(&request.id, answer(true, Lasts::Hour, false)).unwrap();
+    assert!(call.join().unwrap().values.is_some());
+    assert!(is_free("Mercury", "charge again"));
+    app.hub.lock_state().grants.clear();
+    app.hub.start_night(now() + 60 * MINUTE, NightChoice::default()).unwrap();
+    assert!(is_free("Shop", "at night") && !is_free("Mercury", "at night"));
+    app.hub.stop_night().unwrap();
+    app.hub.dismiss("night").unwrap();
+
+    // There's no use in offering to stop asking.
+    for _ in 0..9 {
+        app.hub.lock_state().note_allowed("Codex", Some(&id), &[Capability::Run]);
+    }
+    assert_eq!(app.suggestions(), ["sheet"]);
+    app.hub.lock_state().forget_allowed("Codex", Some(&id));
+
+    // The ones from before are only a suggestion.
+    app.hub.save_entry(&app.vault, Entry { careful: None, ..app.entry("Mercury") }).unwrap();
+    assert!(is_free("Mercury", "pay later"));
+    assert_eq!(app.suggestions(), ["careful", "sheet"]);
+    app.hub.set_careful(&app.vault, &id, false).unwrap();
+    assert_eq!((app.suggestions(), app.entry("Mercury").careful), (vec!["sheet".to_string()], Some(false)));
+    // It's no use either if it already asks.
+    app.hub.save_entry(&app.vault, Entry { careful: None, access: Access::new(), ..app.entry("Mercury") }).unwrap();
+    assert_eq!(app.suggestions(), ["sheet"]);
+
+    // An agent can ask for more care, and not for less.
+    let edit = |careful| Op::Edit { entry: "Shop".into(), changes: Box::new(Changes { careful: Some(careful), ..Default::default() }) };
+    app.hub.save_entry(&app.vault, Entry { access: [(Capability::Change, Decision::Always)].into(), ..app.entry("Shop") }).unwrap();
+    assert!(app.call(edit(true), 0).message.is_some());
+    assert_eq!(app.entry("Shop").careful, Some(true));
+    assert!(app.call(edit(false), 0).error.unwrap().contains("Only the user"));
+}
+
+#[test]
 fn deleting_is_never_suggested_as_something_to_allow() {
     let app = app();
     app.add("Echo", |_| {});

@@ -23,13 +23,13 @@ function start({ settings, vaults }) {
   const update = () => (about.textContent = time.value ? fromNow(next(time.value)) : '');
   update();
   const limit = h('input', { type: 'number', min: 1, max: 100000, required: true, value: most });
-  const all = vaults.filter(({ isOpen }) => isOpen).flatMap((vault) => vault.entries);
+  const all = vaults.filter(({ isOpen }) => isOpen).flatMap((vault) => vault.entries).filter(({ careful }) => !careful);
   const boxes = all.map((entry) => ({ id: entry.id, input: h('input', { type: 'checkbox', checked: entries?.includes(entry.id) ?? false }), entry }));
   const list = h('div', { class: 'card pick', hidden: !entries }, boxes.map(({ input, entry }) => h('label', { class: 'found' }, input, icon(entry.icon, entry.name), h('span', { class: 'what' }, entry.name))));
   const which = select([['all', 'All of them'], ['some', 'Only these']], entries ? 'some' : 'all', null, { onchange: () => (list.hidden = which.value === 'all') });
   const silence = toggle('Do not disturb', quiet, null, 'Requests that still need you wait in silence.');
   dialog('Night mode', [
-    h('p', { class: 'hint' }, 'Agents work without asking you. Seeing a key, deleting things, sending it somewhere new and whatever you’ve set to Never stay as they are.'),
+    h('p', { class: 'hint' }, 'Agents work without asking you. Seeing a key, deleting things, sending it somewhere new, whatever you handle with care and what you’ve set to Never stay as they are.'),
     h('div', { class: 'card' }, setting(['Until', about], null, time), setting('At most', 'Uses in total.', limit), silence.row, setting('Entries', null, which)), list,
     h('p', { class: 'hint' }, 'The computer has to stay awake.'),
   ], 'Good night', async () => {

@@ -1,7 +1,7 @@
 // One entry: what it is, whether it still works and what agents can do with it.
 
 import { above, accessEditor, CAPABILITIES, presetOf } from './access.js';
-import { ask, button, call, day, fold, fromNow, h, icon, iconButton, menuButton, plural, say } from './dom.js';
+import { ask, button, call, day, fold, fromNow, h, icon, iconButton, menuButton, plural, say, toggle } from './dom.js';
 import { canChange, changeKey } from './change.js';
 import { DECISIONS, edit } from './editor.js';
 import { glyph, ring } from './glyphs.js';
@@ -75,6 +75,8 @@ export function entryPage(view, vault, entry, go) {
 
     h('section', {}, h('h2', {}, 'What agents can do'),
       accessEditor(`entry-${entry.id}`, entry, above(settings, vault), 'Same as vault', view.agents, async (access, agents) => call('save_entry', { vault: vault.id, entry: { ...(await whole()), access, agents } }), hasGit(entry)),
+      h('div', { class: 'card' }, toggle('Handle with care', Boolean(entry.careful), (careful) => call('set_careful', { ...target, careful }),
+        'For keys that move money or can do real damage. Agents can read on their own if you let them, but anything else goes on asking you, also in night mode.').row),
       rules(entry), onlyThis(entry, async (only) => call('save_entry', { vault: vault.id, entry: { ...(await whole()), only } }))),
 
     h('section', {}, h('h2', {}, 'Where it can go'),

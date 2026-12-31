@@ -183,6 +183,9 @@ pub struct Changes {
     pub renew: Option<Renew>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign: Option<Sign>,
+    /// Ask before anything that could do harm. Only the person can take it back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub careful: Option<bool>,
 }
 
 impl Changes {
@@ -200,6 +203,7 @@ impl Changes {
             test: self.test.or(other.test),
             renew: self.renew.or(other.renew),
             sign: self.sign.or(other.sign),
+            careful: self.careful.or(other.careful),
         }
     }
 }
@@ -360,6 +364,9 @@ pub struct Summary {
     pub only: Vec<Only>,
     #[serde(default)]
     pub per_day: u64,
+    /// Whatever could do harm goes on asking, even if the person always allows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub careful: bool,
     pub access: BTreeMap<Capability, Decision>,
 }
 

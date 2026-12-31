@@ -263,6 +263,8 @@ pub enum RequestKind {
         same: Option<String>,
         /// How many uses there have been in 24 hours, if that's all the entry allows.
         used: Option<u64>,
+        /// The entry is handled with care, so this goes on asking.
+        is_careful: bool,
     },
     /// The person says which number the agent shows, so the app knows it's the one they're looking at.
     Number {
@@ -534,12 +536,14 @@ impl State {
     }
 
     fn has_grant(&self, agent: &str, vault: &str, entry: &Entry, capability: Capability, digest: &str) -> bool {
+        // Nobody thinks of these when they allow the whole vault for an hour.
+        let is_apart = entry.is_careful() && capability.needs_care();
         self.grants.iter().any(|g| {
             g.agent == agent
                 && g.vault == vault
                 && g.until > now()
                 && g.capabilities.contains(&capability)
-                && g.entry.as_ref().is_none_or(|id| *id == entry.id)
+                && g.entry.as_ref().map_or(!is_apart, |id| *id == entry.id)
                 && g.digest.as_ref().is_none_or(|d| d == digest)
         })
     }
@@ -1455,9 +1459,12 @@ impl Hub {
             self.settle(state, id, RequestState::Approved, format!("The user says to go on.{note}"));
             return Ok(());
         }
-        let RequestKind::Access { vault, entry, capabilities, new_host, is_once, same, .. } = &request.kind else {
+        let RequestKind::Access { vault, entry, entry_name, capabilities, new_host, is_once, same, is_careful, .. } = &request.kind else {
             bail!("Choose or fill it in instead.");
         };
+        if *is_careful && (answer.lasts == Lasts::Always || answer.whole_vault) {
+            bail!("“{entry_name}” is handled with care, so it goes on asking. Allow it for less.");
+        }
         let answer = if *is_once { Answer { lasts: Lasts::Once, whole_vault: false, ..answer } } else { answer };
         let only = same.as_ref().zip(entry.as_ref()).filter(|_| answer.lasts == Lasts::Same);
         if answer.lasts == Lasts::Same && only.is_none() {
@@ -1466,11 +1473,8 @@ impl Hub {
         state.needs_confirmation()?;
         let agent = request.agent.clone();
         if let Some((what, id)) = only {
-            state.vault(vault)?.change(&self.backups(), |contents| {
-                let mut changed = contents.entries.iter().find(|e| e.id == *id).cloned().ok_or_else(|| Error("The entry was deleted.".into()))?;
-                changed.only.extend(capabilities.iter().map(|c| Only { agent: agent.clone(), capability: *c, what: what.clone() }));
-                contents.put(changed)
-            })?;
+            let only = capabilities.iter().map(|c| Only { agent: agent.clone(), capability: *c, what: what.clone() });
+            state.vault(vault)?.change(&self.backups(), |contents| contents.edit(id, |entry| entry.only.extend(only)))?;
         } else if answer.lasts == Lasts::Always || answer.whole_vault {
             state.forget_allowed(&agent, entry.as_deref());
         } else if new_host.is_none() && !is_once {
@@ -1486,11 +1490,7 @@ impl Hub {
                 }
                 let rules: Access = capabilities.iter().map(|c| (*c, Decision::Always)).collect();
                 match entry.as_ref().filter(|_| !answer.whole_vault) {
-                    Some(id) => {
-                        let mut changed = contents.entries.iter().find(|e| e.id == *id).cloned().ok_or_else(|| Error("The entry was deleted.".into()))?;
-                        changed.agents.entry(agent.clone()).or_default().extend(rules);
-                        contents.put(changed)?;
-                    }
+                    Some(id) => contents.edit(id, |entry| entry.agents.entry(agent.clone()).or_default().extend(rules))?,
                     None if answer.whole_vault => {
                         contents.agents.entry(agent.clone()).or_default().extend(rules);
                         contents.touch_info();

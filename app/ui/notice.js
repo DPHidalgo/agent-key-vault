@@ -4,7 +4,7 @@
 import { CAPABILITIES } from './access.js';
 import { agentName, button, call, doubt, filler, h, icon, iconButton, nameOf, numberButtons, passwordInput, place, plural, say, toggle, whyNumber } from './dom.js';
 import { emblem, glyph } from './glyphs.js';
-import { codeName, fillIn, hostOf, keyButtons, waysToLast, whyOnce } from './requests.js';
+import { codeName, fillIn, hostOf, keyButtons, waysToLast, whyOnce, WITH_CARE } from './requests.js';
 
 const SETTLES_AFTER = 800;
 const SAYS_SO_FOR = 1300;
@@ -140,9 +140,10 @@ const choose = (row, number) => answer(async () => {
     ended(row, WRONG);
   }
 });
-const allow = (list) => answerEach(list, ({ entry, isOnce, same }) => {
+const allow = (list) => answerEach(list, (request) => {
   // There's nowhere to keep a rule for something that doesn't exist yet.
-  const [key, , outcome] = LASTS.find(([name]) => name === (entry && !isOnce && (same || lasts !== 'same') ? lasts : 'once'));
+  const canLast = request.entry && !request.isOnce && waysToLast(LASTS, [request]).some(([name]) => name === lasts);
+  const [key, , outcome] = LASTS.find(([name]) => name === (canLast ? lasts : 'once'));
   return [outcome, { allow: true, lasts: key }];
 });
 
@@ -201,7 +202,7 @@ function describe({ action, capabilities, newHost }) {
 
 const cards = {
   access(row) {
-    const { icon: image, entry, entryName, vaultName, newHost, directory, allowed } = row.request;
+    const { icon: image, entry, entryName, vaultName, newHost, directory, allowed, isCareful } = row.request;
     const { drawing, tag, isRisky, title, text, warning } = describe(row.request);
     const why = whyOnce(row.request);
     return [
@@ -211,6 +212,7 @@ const cards = {
         h('pre', {}, text), directory && h('p', { class: 'path' }, `in ${directory}`)),
       newHost && hint(`${entryName} has never been sent there. Allow it only if you recognize it.`),
       warning && hint(warning),
+      isCareful && !why && hint(WITH_CARE),
       allowed > 1 && !newHost && hint(`You’ve already allowed it ${allowed} times.`),
       why ? hint(why) : entry && duration([row.request]),
       actions(button('Refuse', () => refuse([row])), button(why ? 'Allow once' : 'Allow', () => allow([row]), { class: 'primary' })),

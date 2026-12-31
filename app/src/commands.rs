@@ -93,6 +93,7 @@ commands! {
     resume(agent: String) { hub => hub.resume(&agent) }
     dismiss(id: String) { hub => hub.dismiss(&id) }
     always_allow(agent: String, vault: String, entry: String) { hub => hub.always_allow(&agent, &vault, &entry) }
+    set_careful(vault: String, entry: String, careful: bool) { hub => hub.set_careful(&vault, &entry, careful) }
     make_sheet() -> Sheet { hub => hub.make_sheet() }
     sheet() -> Sheet { hub => hub.sheet() }
     cancel_sheet() { hub => hub.cancel_sheet() }
@@ -458,6 +459,7 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         resume,
         dismiss,
         always_allow,
+        set_careful,
         make_sheet,
         sheet,
         cancel_sheet,

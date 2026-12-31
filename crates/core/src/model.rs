@@ -211,6 +211,11 @@ impl Capability {
     pub fn is_git(self) -> bool {
         matches!(self, Self::Pull | Self::Push | Self::Login | Self::Sign)
     }
+
+    /// Whether it can do harm, so it always asks in an entry that's handled with care.
+    pub fn needs_care(self) -> bool {
+        !matches!(self, Self::Fetch | Self::Pull | Self::Code | Self::Change)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -291,7 +296,6 @@ pub struct Sign {
     pub lasts: u32,
 }
 
-/// What happens with some requests, whatever the permissions say.
 /// One thing that an agent can do without asking.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Only {
@@ -301,6 +305,7 @@ pub struct Only {
     pub what: String,
 }
 
+/// What happens with some requests, whatever the permissions say.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Exception {
     /// `GET`, `POST`… None means all of them.
@@ -385,6 +390,9 @@ pub struct Entry {
     /// How many uses it allows in 24 hours. After those, each one asks. 0 if there's no limit.
     #[serde(skip_serializing_if = "is_zero")]
     pub per_day: u64,
+    /// Handled with care: whatever could do harm goes on asking, even if it's always allowed. Nil if nobody has said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub careful: Option<bool>,
     /// Its private key is for Git and SSH.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ssh: bool,
@@ -525,6 +533,10 @@ impl Entry {
     pub fn mentions(request: &WebRequest, field: &str) -> bool {
         let texts = request.headers.values().chain([&request.url, &request.body]);
         texts.flat_map(|t| t.split("{{").skip(1)).filter_map(|t| t.split("}}").next()).any(|t| t.split([' ', ':']).any(|word| word == field))
+    }
+
+    pub fn is_careful(&self) -> bool {
+        self.careful == Some(true)
     }
 
     pub fn is_expired(&self, time: u64) -> bool {
@@ -693,7 +705,20 @@ impl Contents {
             let has_file = e.fields.iter().chain(e.previous.iter().flat_map(|v| &v.fields)).any(|f| f.kind == FieldKind::File);
             has_file || e.ssh || e.sign.is_some() || e.per_day != 0 || !e.exceptions.is_empty() || has_new(&e.access, &e.agents)
         };
-        if has_new(&self.access, &self.agents) || self.entries.iter().any(is_new_entry) { 2 } else { 1 }
+        if self.entries.iter().any(Entry::is_careful) {
+            3
+        } else if has_new(&self.access, &self.agents) || self.entries.iter().any(is_new_entry) {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// Changes an entry that's here.
+    pub fn edit(&mut self, id: &str, edit: impl FnOnce(&mut Entry)) -> Result<()> {
+        let mut entry = self.entries.iter().find(|e| e.id == id).cloned().ok_or_else(|| Error("The entry was deleted.".into()))?;
+        edit(&mut entry);
+        self.put(entry)
     }
 
     pub fn put(&mut self, mut entry: Entry) -> Result<()> {
@@ -715,6 +740,7 @@ impl Contents {
             entry.changed = now().max(self.deleted.remove(&entry.id).unwrap_or(0) + 1);
             entry.previous.clear();
             entry.former.clear();
+            entry.careful = entry.careful.or_else(|| crate::services::is_costly(&entry).then_some(true));
         }
         self.entries.push(entry);
         self.sort();
@@ -780,6 +806,8 @@ impl Contents {
                 if time(&theirs) > time(&mine) && theirs.test == mine.test && theirs.fields == mine.fields {
                     mine.tested = theirs.tested.clone();
                 }
+                // Someone always said it on purpose. An older app that changes the entry only leaves it out.
+                mine.careful = mine.careful.or(theirs.careful);
                 for version in &theirs.previous {
                     mine.remember(version.time, &version.fields);
                 }

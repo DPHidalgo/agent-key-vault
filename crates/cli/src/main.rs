@@ -68,9 +68,10 @@ SAVE
 
   akv edit ENTRY [--description TEXT] [--instructions TEXT] [--docs LINK]... [--host HOST]...
            [--repo REPO]... [--scope 'NAME=read,write']... [--expires WHEN] [--delete-expired]
-           [--json TEXT|@FILE|@-]
+           [--careful] [--json TEXT|@FILE|@-]
       Describes an entry, or creates one. --repo says which code its SSH key is for: github.com/OWNER,
       or github.com/OWNER/CODE. Commits there use the text fields GIT_NAME and GIT_EMAIL, if it has them.
+      --careful is for keys that move money: anything but reading asks. Only the user can undo it.
       --json also takes how to check it, renew it and sign with it:
       {\"test\": {\"url\": \"https://api.example.com/me\", \"headers\": {\"Authorization\": \"Bearer {{TOKEN}}\"}},
        \"renew\": {\"request\": {\"method\": \"POST\", \"url\": ..., \"body\": \"refresh_token={{REFRESH_TOKEN}}\"},
@@ -557,6 +558,7 @@ fn edit(mut arguments: Arguments, wait: u64) -> Result<u8> {
             "--scope" => scopes.push(scope(&arguments.value("--scope")?)),
             "--expires" => changes.expires = Some(when::parse(&arguments.value("--expires")?)?),
             "--delete-expired" => changes.delete_expired = Some(true),
+            "--careful" => changes.careful = Some(true),
             option if option.starts_with('-') => bail!("Unknown option {option}."),
             _ if entry.is_none() => entry = Some(argument),
             _ => bail!("Name one entry at a time."),
