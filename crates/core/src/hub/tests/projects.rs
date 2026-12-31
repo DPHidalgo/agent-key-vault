@@ -49,7 +49,7 @@ fn a_project_only_sees_what_it_needs() {
 fn what_a_project_does_not_need_asks() {
     let app = app();
     app.add("Shop", |_| {});
-    app.add("Bank", allow(Run, Decision::Always));
+    let bank = app.add("Bank", allow(Run, Decision::Always));
     let call = |op| app.call_in(&["Shop"], op);
     let id = call(run_op(&["Bank"])).pending.unwrap();
     let request = app.asked();
@@ -72,6 +72,8 @@ fn what_a_project_does_not_need_asks() {
     assert!(call(other()).pending.is_some());
     app.hub.answer(&id, answer(true, Lasts::Hour, false)).unwrap();
     assert!(call(other()).values.is_some());
+    // It can't be allowed always, so nobody counts how many times it was, to suggest it.
+    assert_eq!(app.hub.lock_state().allowed("Codex", &bank), 0);
 
     // In a plan it isn't something the agent could already do.
     let items = vec![TaskItem { entry: "Bank".into(), capabilities: vec![Run] }];

@@ -9,7 +9,7 @@ use super::{
     who::{program, sleeping},
     *,
 };
-use crate::{ipc, proto::Proxy, proxy, sign, ssh::Purpose};
+use crate::{ipc, model::Exception, proto::Proxy, proxy, sign, ssh::Purpose};
 
 const SERVER: &str = "me@code.example.com";
 const NAME: &str = "me@code.example.com (another computer)";
@@ -88,6 +88,16 @@ fn a_server_asks_for_what_everyone_here_can_do() {
         let reply = app.call_from(&share, op.clone(), &|| true);
         assert!(reply.error.is_some_and(|error| error.contains("computer")), "{op:?}");
     }
+
+    // Neither is what's free for a while or at some address.
+    app.hub.start_night(now() + HOUR, NightChoice { most: 10, ..Default::default() }).unwrap();
+    assert!(app.run("Closed", 0).values.is_some() && run_from(&app, &share, "Closed").pending.is_some());
+    app.hub.stop_night().unwrap();
+    let port = echo_server();
+    let free = Exception { methods: vec![], path: "/free".into(), decision: Decision::Always };
+    app.add("Api", |e| (e.hosts, e.exceptions) = (vec![format!("localhost:{port}")], vec![free]));
+    let get = || http_op("GET", format!("http://localhost:{port}/free"), &[]);
+    assert!(app.call(get(), 0).http.is_some() && app.call_from(&share, get(), &|| true).pending.is_some());
 
     // Until the person says that it's enough.
     let waiting = run_from(&app, &share, "Closed").pending.unwrap();

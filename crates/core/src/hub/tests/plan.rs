@@ -87,6 +87,10 @@ fn a_plan_only_covers_what_it_says() {
         let error = app.call(plan(items), 0).error.unwrap_or_default();
         assert!(error.contains(says) && app.hub.view().requests.is_empty(), "{items:?}: {error}");
     }
+    // It has no number to show, so a yes would be for whoever has that name.
+    let unsure = Peer::fake("/usr/local/bin/gemini", None, false);
+    let error = app.hub.handle(Call::new(plan(&[("Api", &[Fetch])]), 0), &unsure, &|| true).error.unwrap();
+    assert!(error.contains("Go on without a plan") && app.hub.view().requests.is_empty(), "{error}");
     let (call, request) = app.call_and_ask(plan(&[("Api", &[Fetch, Send, Change]), ("Few", &[Run])]));
     app.allow_plan(&request, &[], 100);
     call.join().unwrap();

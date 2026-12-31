@@ -296,6 +296,14 @@ fn looks_again_after_the_person_says_yes() {
         assert_eq!(browser.typed(), [""; 0], "{origin}");
         browser.tabs.lock().unwrap()[0] = tab("https://shop.example.com", &[&["user", "password"], &[]]);
     }
+    // By then, the entry may be for other sites.
+    let (call, _) = app.call_and_ask(browser.op("Shop"));
+    let mut entry = app.entry("Shop");
+    entry.hosts = vec!["other.example.com".into()];
+    app.hub.save_entry(&app.vault, entry).unwrap();
+    let error = call.join().unwrap().error.unwrap();
+    assert!(error.contains("shop.example.com isn't one of the sites of “Shop” any more"), "{error}");
+    assert_eq!(browser.typed(), [""; 0]);
 }
 
 #[test]
@@ -324,6 +332,32 @@ fn says_how_a_login_went() {
     let (message, typed) = says("Plain", &[&["user", "password"]], true);
     assert!(message.starts_with("The page didn't move on, so the app took the values out of it."), "{message}");
     assert_eq!(typed.last().unwrap(), "cleared");
+    // Nothing else goes in once the agent goes away.
+    let browser = made(vec![tab("https://shop.example.com", &[&["user"], &["password"], &[]])]);
+    let is_there = || browser.typed.lock().unwrap().is_empty();
+    let reply = app.hub.handle(Call::new(browser.op("Plain"), 0), &signed("Codex"), &is_there);
+    assert!(reply.error.as_deref().is_some_and(|error| error.contains("stopped waiting")), "{:?}", reply.message);
+    assert_eq!(browser.typed(), [r#"https://shop.example.com user ["me"]"#]);
+}
+
+#[test]
+fn a_code_with_a_counter_is_spent() {
+    let app = app();
+    app.add("Bank", |e| {
+        e.fields.clear();
+        e.set("CODE", "otpauth://hotp/Bank?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0", FieldKind::Otp, 0);
+        e.hosts = vec!["bank.example.com".into()];
+        e.access.insert(Capability::Run, Decision::Always);
+    });
+    let browser = made(vec![tab("https://bank.example.com", &[&["code"], &["code"]])]);
+    let spots = vec![Spot { field: "CODE".into(), selector: "#code".into() }];
+    let op = |spots| Op::Login { entry: "Bank".into(), browser: browser.port.to_string(), spots, stay: false };
+    // The page asks for it again, but nobody should lose a second code because of that.
+    assert!(app.call(op(vec![]), 0).message.unwrap().contains("asks for the one-time code again"));
+    assert!(app.call(op(spots), 0).message.is_some());
+    let expected = [r#"https://bank.example.com code "755224""#, r##"https://bank.example.com [{"selector":"#code","value":"287082"}]"##];
+    assert_eq!(browser.typed(), expected);
+    assert_eq!(app.hub.code(&app.vault, &app.entry("Bank").id, "CODE").unwrap().text, "359152");
 }
 
 #[test]
