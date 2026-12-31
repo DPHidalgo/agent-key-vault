@@ -91,16 +91,32 @@ pub(crate) fn page_of(host: &str, account: &str) -> Option<String> {
 
 /// The ones this computer has already been to.
 pub(crate) fn visited(user: &Path) -> Vec<String> {
-    let text = std::fs::read_to_string(user.join(".ssh/known_hosts")).unwrap_or_default();
-    let known: Vec<_> = text.lines().filter_map(|line| line.split_whitespace().next()).flat_map(|names| names.split(',')).collect();
+    let known = known(user);
+    SERVERS.iter().filter(|server| server.names.iter().any(|name| is_in(&known, name))).map(|server| server.names[0].into()).collect()
+}
+
+/// Whether SSH already knows the key of a server, so it goes in without asking the person if they trust it.
+pub(crate) fn has_visited(user: &Path, host: &str) -> bool {
+    let name = host.rsplit_once(':').filter(|(_, port)| *port != "22").map_or(host.into(), |(host, port)| format!("[{host}]:{port}"));
+    is_in(&known(user), &name)
+}
+
+/// The names in the lists that SSH reads by itself.
+fn known(user: &Path) -> Vec<String> {
+    let files = [user.join(".ssh/known_hosts"), user.join(".ssh/known_hosts2"), "/etc/ssh/ssh_known_hosts".into()];
+    let texts = files.iter().filter_map(|file| std::fs::read_to_string(file).ok());
+    let line = |line: &str| line.split_whitespace().next().map(String::from);
+    texts.flat_map(|text| text.lines().filter_map(line).collect::<Vec<_>>()).flat_map(|names| names.split(',').map(String::from).collect::<Vec<_>>()).collect()
+}
+
+fn is_in(known: &[String], name: &str) -> bool {
     // Some systems keep the names scrambled, so nobody can read where this computer has been.
-    let is_scrambled = |known: &str, name: &str| {
+    let is_scrambled = |known: &str| {
         let parts = known.strip_prefix("|1|").and_then(|rest| rest.split_once('|'));
         let Some((salt, hash)) = parts.and_then(|(salt, hash)| Some((BASE64.decode(salt).ok()?, BASE64.decode(hash).ok()?))) else { return false };
         hmac::sign(&hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &salt), name.as_bytes()).as_ref() == hash
     };
-    let is_visited = |name: &&str| known.iter().any(|known| known == name || is_scrambled(known, name));
-    SERVERS.iter().filter(|server| server.names.iter().any(is_visited)).map(|server| server.names[0].into()).collect()
+    known.iter().any(|known| known == name || is_scrambled(known))
 }
 
 /// All of them, the way SSH keeps them.

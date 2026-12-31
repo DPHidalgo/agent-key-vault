@@ -1,4 +1,5 @@
 mod care;
+mod doctor;
 mod organize;
 mod plan;
 mod projects;
@@ -90,6 +91,21 @@ impl App {
 
     fn outcomes(&self) -> Vec<String> {
         self.hub.activity("", 100).unwrap().0.into_iter().map(|r| r.outcome).collect()
+    }
+
+    /// The person's own folder.
+    fn user(&self) -> PathBuf {
+        self.folder.path().join("home/user")
+    }
+
+    fn write(&self, path: &str, text: &str) -> PathBuf {
+        let path = self.user().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        // The guard waits until whoever is writing has finished.
+        let earlier = std::time::SystemTime::now() - Duration::from_secs(60);
+        fs::File::options().write(true).open(&path).unwrap().set_modified(earlier).unwrap();
+        path
     }
 }
 

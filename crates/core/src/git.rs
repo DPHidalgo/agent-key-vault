@@ -13,13 +13,16 @@ use std::{
 
 use serde::Serialize;
 
-pub use accounts::{Account, changed, set_accounts};
+pub(crate) use accounts::stuck;
+pub use accounts::{Account, changed, set_accounts, unstick};
 
 use crate::{Error, Result, bail, leaks, paths, proto::Piece};
 
 const EVENT: &str = "hook.agent-key-vault.event";
 const COMMAND: &str = "hook.agent-key-vault.command";
 const NEEDED: (u32, u32) = (2, 54);
+/// The first one that can tell accounts apart by the address of the code.
+pub(crate) const NEEDED_FOR_ACCOUNTS: (u32, u32) = (2, 36);
 /// More than this in one commit is data, and checking it would take too long.
 const MOST: usize = 24 * 1024 * 1024;
 /// Each one takes a moment, and whoever commits is waiting.
@@ -36,7 +39,8 @@ pub enum Hook {
     Missing,
 }
 
-fn git() -> Option<Command> {
+/// `user` is the person's folder. Tests have one of their own, and don't touch the person's settings.
+fn git(user: &Path) -> Option<Command> {
     let program = if cfg!(target_os = "macos") {
         // An app doesn't get the person's PATH. And without Apple's tools, /usr/bin/git only opens a window to install them.
         let known = ["/opt/homebrew/bin/git", "/usr/local/bin/git"].map(PathBuf::from).into_iter().find(|p| p.is_file());
@@ -46,8 +50,8 @@ fn git() -> Option<Command> {
         "git".into()
     };
     let mut git = Command::new(program);
-    if let Some(home) = paths::overridden() {
-        git.env("GIT_CONFIG_GLOBAL", home.join("user/.gitconfig")); // Tests don't touch the person's own settings.
+    if user != paths::user_home() {
+        git.env("GIT_CONFIG_GLOBAL", user.join(".gitconfig")).env("GIT_CONFIG_NOSYSTEM", "1");
     }
     Some(git)
 }
@@ -66,6 +70,37 @@ fn version(text: &str) -> Option<(u32, u32)> {
     Some((numbers.next()??, numbers.next()??))
 }
 
+/// What Git answers in this folder. For whoever is in a terminal.
+pub fn here(arguments: &[&str]) -> Option<String> {
+    git(&paths::user()).and_then(|mut git| quiet(git.args(arguments))).filter(|answer| !answer.is_empty())
+}
+
+/// The version of Git on this computer, if there's one.
+pub(crate) fn installed(user: &Path) -> Option<(u32, u32)> {
+    version(&git(user).and_then(|mut git| quiet(git.arg("version")))?)
+}
+
+/// The name and the email of the commits wherever nothing else says them. `home` is any folder of ours, without code.
+pub(crate) fn author(user: &Path, home: &Path) -> [Option<String>; 2] {
+    ["user.name", "user.email"].map(|setting| {
+        let mut git = git(user)?;
+        // Someone may have everything in one place, with a repository above this folder.
+        git.current_dir(home).env("GIT_CEILING_DIRECTORIES", home.parent()?);
+        quiet(git.args(["config", "--get", setting])).filter(|value| !value.is_empty())
+    })
+}
+
+/// Says who the commits are from, for the code where nothing else does.
+pub fn set_author(user: &Path, name: &str, email: &str) -> Result<()> {
+    let (name, email) = (name.trim(), email.trim());
+    if name.is_empty() || !email.contains('@') || email.contains(char::is_whitespace) {
+        bail!("Write a name and an email.");
+    }
+    let save = |setting: &str, value: &str| git(user).and_then(|mut git| quiet(git.args(["config", "--global", setting, value])));
+    let is_done = save("user.name", name).and_then(|_| save("user.email", email));
+    is_done.map(|_| ()).ok_or_else(|| Error("Git couldn't save it in your settings.".into()))
+}
+
 /// Does nothing if the app is gone, so deleting it doesn't leave the person unable to commit.
 fn command_for(tool: &Path) -> String {
     // Git runs it with a shell on every system.
@@ -75,22 +110,23 @@ fn command_for(tool: &Path) -> String {
 }
 
 /// Whether every commit is checked with this `tool`.
-pub fn hook(tool: &Path) -> Hook {
-    let Some(installed) = git().and_then(|mut git| quiet(git.arg("version"))) else { return Hook::Missing };
-    if version(&installed).is_none_or(|v| v < NEEDED) {
-        return Hook::Old;
+pub fn hook(user: &Path, tool: &Path) -> Hook {
+    match installed(user) {
+        None => return Hook::Missing,
+        Some(version) if version < NEEDED => return Hook::Old,
+        Some(_) => {}
     }
-    let is_on = git().and_then(|mut git| quiet(git.args(["config", "--global", "--get", COMMAND]))).is_some_and(|c| c == command_for(tool));
+    let is_on = git(user).and_then(|mut git| quiet(git.args(["config", "--global", "--get", COMMAND]))).is_some_and(|c| c == command_for(tool));
     if is_on { Hook::On } else { Hook::Off }
 }
 
-pub fn set_hook(tool: &Path, on: bool) -> Result<()> {
-    match hook(tool) {
+pub fn set_hook(user: &Path, tool: &Path, on: bool) -> Result<()> {
+    match hook(user, tool) {
         Hook::Missing => bail!("There's no git on this computer."),
         Hook::Old => bail!("It needs git {}.{} or later. With an earlier one, run `akv leaks --staged` before you commit.", NEEDED.0, NEEDED.1),
         Hook::On | Hook::Off => {}
     }
-    let config = |arguments: &[&str]| git().and_then(|mut git| quiet(git.args(["config", "--global"]).args(arguments)));
+    let config = |arguments: &[&str]| git(user).and_then(|mut git| quiet(git.args(["config", "--global"]).args(arguments)));
     if on {
         let is_done = config(&["--replace-all", EVENT, "pre-commit"]).and_then(|_| config(&["--replace-all", COMMAND, &command_for(tool)]));
         is_done.map(|_| ()).ok_or_else(|| Error("Git couldn't save it in your settings.".into()))

@@ -150,6 +150,45 @@ pub enum Op {
     },
     /// What happened the last times that Git and SSH wanted a key.
     Why,
+    /// What this computer lacks so that agents, Git and SSH get along with the vault.
+    Doctor {
+        /// The address of the code whoever asks is working on, as Git has it.
+        #[serde(default)]
+        code: String,
+    },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum Health {
+    /// Something the person counts on doesn't work.
+    Broken,
+    /// It works, and it could do more.
+    Better,
+    Fine,
+}
+
+/// Something about this computer that was looked at.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Check {
+    /// What it's about. The app has a button for most of them.
+    pub id: String,
+    pub health: Health,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    /// What to do about it without the app, if there's a way.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fix: String,
+    /// The agent, the file, the server or the vault it's about.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target: String,
+}
+
+impl Check {
+    pub fn new(id: &str, health: Health, title: impl Into<String>, detail: impl Into<String>) -> Self {
+        Check { id: id.into(), health, title: title.into(), detail: detail.into(), fix: String::new(), target: String::new() }
+    }
 }
 
 /// One thing to tidy up. Every name is the one it has before any of it happens.
@@ -452,6 +491,8 @@ pub struct Reply {
     pub outcomes: Option<Vec<Outcome>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub findings: Option<Vec<Finding>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Vec<Check>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub leaks: Option<Vec<Sighting>>,
     /// The app is waiting for the file.

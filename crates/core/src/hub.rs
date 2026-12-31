@@ -6,6 +6,7 @@ mod advice;
 mod agents;
 mod brake;
 mod change;
+mod doctor;
 mod fake;
 mod found;
 mod guard;

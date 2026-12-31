@@ -172,8 +172,8 @@ impl Hub {
         let op = call.op;
         let mut state = self.lock_state();
         let mut who = peer.agent(&state.settings().programs);
-        // A commit can't wait for anyone.
-        if state.keyring.is_none() && !matches!(op, Op::Wait { .. } | Op::Why | Op::Leaks { is_commit: true, .. }) {
+        // A commit can't wait for anyone, and the doctor says that it's locked.
+        if state.keyring.is_none() && !matches!(op, Op::Wait { .. } | Op::Why | Op::Doctor { .. } | Op::Leaks { is_commit: true, .. }) {
             state = self.wait_for_unlock(state, &Caller { who: &who, agent: &who.name, deadline, line, is_mute: false, project: None }, None)?;
             // The names the person gives to programs are locked away too.
             who = peer.agent(&state.settings().programs);
@@ -207,6 +207,7 @@ impl Hub {
             Op::Request(request) => self.request(&caller, request),
             Op::Wait { id } => self.wait(&caller, &id),
             Op::Why => Ok(self.why(&caller)),
+            Op::Doctor { code } => Ok(self.doctor_for(&caller, &code)),
         }
     }
 

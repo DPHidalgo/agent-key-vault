@@ -21,6 +21,11 @@ pub fn user_of(home: &Path) -> PathBuf {
     if overridden().is_none() && home == self::home() { user_home() } else { home.join("user") }
 }
 
+/// The same for the app that uses the usual place.
+pub fn user() -> PathBuf {
+    user_of(&home())
+}
+
 /// Settings, the activity log and backups. Vaults can be anywhere.
 pub fn home() -> PathBuf {
     overridden().unwrap_or_else(|| {

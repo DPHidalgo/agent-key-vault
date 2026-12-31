@@ -108,7 +108,8 @@ export function say(text) {
   document.querySelector('.toast')?.remove();
   document.body.append(h('div', { class: 'toast', role: 'status' }, words(text)));
   clearTimeout(hideToast);
-  hideToast = setTimeout(() => document.querySelector('.toast')?.remove(), 5000);
+  // Long enough to read it.
+  hideToast = setTimeout(() => document.querySelector('.toast')?.remove(), Math.max(5000, words(text).length * 60));
 }
 
 const complain = (error) => error !== 'cancelled' && say(error);

@@ -8,7 +8,7 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use sha2::{Digest, Sha256};
@@ -18,6 +18,8 @@ use crate::{
     vault::{rewrite, write_private},
 };
 
+/// Git holds its settings for a moment. After this long, something stopped it halfway.
+const MOMENT: Duration = Duration::from_secs(5 * 60);
 const START: &str = "# Agent Key Vault: Git uses your accounts in the vault. Turn it off in the app's settings.";
 const END: &str = "# End of Agent Key Vault";
 
@@ -41,6 +43,26 @@ fn files(user: &Path) -> [PathBuf; 2] {
 /// When the person, or anyone, last changed their settings.
 pub fn changed(user: &Path) -> [Option<SystemTime>; 2] {
     files(user).map(|file| fs::metadata(file).and_then(|about| about.modified()).ok())
+}
+
+/// What Git puts next to its settings while it changes them, so nobody else does.
+fn lock_of(file: &Path) -> PathBuf {
+    let real = fs::canonicalize(file).unwrap_or_else(|_| file.into());
+    real.with_file_name(format!("{}.lock", real.file_name().unwrap_or_default().to_string_lossy()))
+}
+
+/// The ones that Git left behind. Until they're gone, nobody can change its settings.
+pub(crate) fn stuck(user: &Path) -> Vec<PathBuf> {
+    let is_old = |lock: &PathBuf| {
+        let changed = fs::metadata(lock).and_then(|about| about.modified()).ok();
+        changed.and_then(|time| time.elapsed().ok()).is_some_and(|age| age > MOMENT)
+    };
+    files(user).iter().map(|file| lock_of(file)).filter(is_old).collect()
+}
+
+/// Lets Git change its settings again.
+pub fn unstick(user: &Path) -> Result<()> {
+    stuck(user).iter().try_for_each(|lock| fs::remove_file(lock).map_err(|e| Error(format!("Couldn't delete {}: {e}", lock.display()))))
 }
 
 /// Tells Git about these accounts and no others. `names` are what the person calls each server in their SSH settings, and the
@@ -93,9 +115,8 @@ fn change(file: &Path, main: &Path, is_wanted: bool) -> Result<bool> {
         return Ok(true);
     }
     // As Git does it, so neither loses what the other writes.
-    let real = fs::canonicalize(file).unwrap_or_else(|_| file.into());
-    let lock = real.with_file_name(format!("{}.lock", real.file_name().unwrap_or_default().to_string_lossy()));
-    fs::create_dir_all(real.parent().unwrap_or(&real))?;
+    let lock = lock_of(file);
+    fs::create_dir_all(lock.parent().unwrap_or(&lock))?;
     match fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
         Ok(_) => {}
         Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(false),
@@ -230,8 +251,8 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let (user, home) = (folder.path().join("me"), folder.path().join("50% \"a\" b"));
         let run = |arguments: &[&str]| {
-            let mut git = git()?;
-            git.env("GIT_CONFIG_GLOBAL", user.join(".gitconfig")).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CEILING_DIRECTORIES", folder.path());
+            let mut git = git(&user)?;
+            git.env("GIT_CEILING_DIRECTORIES", folder.path());
             quiet(git.current_dir(folder.path()).args(arguments))
         };
         if run(&["version"]).and_then(|text| version(&text)).is_none_or(|version| version < (2, 36)) {

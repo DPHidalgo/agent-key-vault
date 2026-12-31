@@ -1,6 +1,6 @@
 //! MCP servers in the settings of agents. Each one is a command with its keys next to it, often in plain text. A link can
 //! take the place of a key there if `akv run` starts the command, because it fills in the links of its own environment.
-//! Only that changes: the rest of the file stays exactly as it was.
+//! Only that changes: the rest of the file stays exactly as it was. The vault itself is one of those servers.
 
 use std::{
     collections::BTreeMap,
@@ -14,7 +14,7 @@ use toml::{
     de::{DeTable, DeValue},
 };
 
-use crate::{scan, services};
+use crate::{hub::quoted as shell_quoted, scan, services};
 
 /// Some agents keep a lot more than settings in these files.
 pub(crate) const LARGEST: u64 = 16 * 1024 * 1024;
@@ -23,24 +23,24 @@ const DEEPEST: usize = 32;
 /// What `akv` needs before the command it starts.
 const RUN: [&str; 2] = ["run", "--"];
 
-/// Where agents keep the settings of a person.
-const SETTINGS: &[&str] = &[
-    ".cursor/mcp.json",
-    ".gemini/settings.json",
-    ".codeium/windsurf/mcp_config.json",
-    ".copilot/mcp-config.json",
-    ".config/opencode/opencode.json",
-    ".config/Claude/claude_desktop_config.json",
-    ".config/Code/User/mcp.json",
-    "Library/Application Support/Claude/claude_desktop_config.json",
-    "Library/Application Support/Code/User/mcp.json",
-    "AppData/Roaming/Claude/claude_desktop_config.json",
-    "AppData/Roaming/Code/User/mcp.json",
+/// Where agents keep the settings of a person, and what each one is called.
+const SETTINGS: &[(&str, &str)] = &[
+    (".cursor/mcp.json", "Cursor"),
+    (".gemini/settings.json", "Gemini"),
+    (".codeium/windsurf/mcp_config.json", "Windsurf"),
+    (".copilot/mcp-config.json", "Copilot"),
+    (".config/opencode/opencode.json", "OpenCode"),
+    (".config/Claude/claude_desktop_config.json", "Claude"),
+    (".config/Code/User/mcp.json", "VS Code"),
+    ("Library/Application Support/Claude/claude_desktop_config.json", "Claude"),
+    ("Library/Application Support/Code/User/mcp.json", "VS Code"),
+    ("AppData/Roaming/Claude/claude_desktop_config.json", "Claude"),
+    ("AppData/Roaming/Code/User/mcp.json", "VS Code"),
 ];
 
 /// The files with the servers of a person. Someone with two accounts has more folders, such as `.claude-work`.
 pub(crate) fn of_person(home: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<_> = [".claude.json"].iter().chain(SETTINGS).map(|name| home.join(name)).collect();
+    let mut files: Vec<_> = [".claude.json"].into_iter().chain(SETTINGS.iter().map(|(file, _)| *file)).map(|name| home.join(name)).collect();
     for folder in scan::subfolders(home) {
         let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
         files.extend(
@@ -49,6 +49,64 @@ pub(crate) fn of_person(home: &Path) -> Vec<PathBuf> {
     }
     files.retain(|path| path.is_file());
     files
+}
+
+/// An agent with a command of its own to add servers. Someone with two accounts has it twice.
+#[derive(Clone, Debug)]
+pub struct Client {
+    /// `claude`, or `claude-work` for the one that lives in `~/.claude-work`.
+    pub id: String,
+    pub name: String,
+    /// Connects it with the vault.
+    pub command: String,
+    /// Where its servers are, if it's on this computer.
+    pub(crate) settings: Option<PathBuf>,
+}
+
+fn in_shell(path: &Path) -> String {
+    if cfg!(windows) { format!("\"{}\"", path.display()) } else { shell_quoted(&path.to_string_lossy()) }
+}
+
+/// What any agent has to start.
+pub fn command(tool: &Path) -> String {
+    format!("{} mcp", in_shell(tool))
+}
+
+/// The ones that can be connected. The usual ones are always there, even if they aren't on this computer.
+pub fn clients(user: &Path, tool: &Path) -> Vec<Client> {
+    let mut folders: Vec<_> = scan::subfolders(user).collect();
+    folders.sort();
+    let mut clients = Vec::new();
+    for (id, name, usual, file, variable, add) in [
+        ("claude", "Claude Code", ".claude.json", ".claude.json", "CLAUDE_CONFIG_DIR", "claude mcp add --scope user"),
+        ("codex", "Codex", ".codex/config.toml", "config.toml", "CODEX_HOME", "codex mcp add"),
+    ] {
+        let command = format!("{add} agent-key-vault -- {}", command(tool));
+        let usual = user.join(usual);
+        // Codex only has a file once there's something to say in it.
+        let is_here = usual.is_file() || usual.parent().is_some_and(|folder| folder != user && folder.is_dir());
+        clients.push(Client { id: id.into(), name: name.into(), command: command.clone(), settings: is_here.then(|| usual.clone()) });
+        for folder in &folders {
+            let own = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let settings = folder.join(file);
+            if !own.starts_with(&format!(".{id}")) || settings == usual || !settings.is_file() {
+                continue;
+            }
+            let place = if cfg!(windows) { format!("set \"{variable}={}\" && ", folder.display()) } else { format!("{variable}={} ", in_shell(folder)) };
+            clients.push(Client {
+                id: own.trim_start_matches('.').into(),
+                name: format!("{name} in ~/{own}"),
+                command: place + &command,
+                settings: Some(settings),
+            });
+        }
+    }
+    clients
+}
+
+/// The agent that has its settings in a file, among the ones without a command to add servers.
+pub(crate) fn agent_of(path: &Path, home: &Path) -> Option<&'static str> {
+    SETTINGS.iter().find(|(file, _)| home.join(file) == path).map(|(_, name)| *name)
 }
 
 /// Whether agents keep their servers in a file with that name, of a person or of a project.
@@ -216,7 +274,7 @@ struct Server<'a> {
 impl<'a> Server<'a> {
     fn of(name: String, whole: &'a Piece) -> Option<Self> {
         let table = whole.table()?;
-        let variables = ["env", "environment"].iter().find_map(|name| table.get(*name)?.table())?;
+        let variables = ["env", "environment"].iter().find_map(|name| table.get(*name)?.table());
         let first = table.get("command")?;
         let is_all_in_list = first.list().is_some();
         let list = if is_all_in_list { Some(first) } else { table.get("args").filter(|args| args.list().is_some()) };
@@ -225,7 +283,7 @@ impl<'a> Server<'a> {
             command.insert(0, first);
         }
         command.first()?.text()?;
-        let variables = variables.iter().filter(|(_, value)| value.text().is_some()).map(|(name, value)| (name.as_str(), value)).collect();
+        let variables = variables.into_iter().flatten().filter(|(_, value)| value.text().is_some()).map(|(name, value)| (name.as_str(), value)).collect();
         Some(Server { name, command, list, is_all_in_list, variables, whole })
     }
 
@@ -237,11 +295,15 @@ impl<'a> Server<'a> {
         self.command.iter().map(|word| word.text().unwrap_or_default()).collect()
     }
 
+    /// Whether it's `akv` with that order.
+    fn is_akv(&self, order: &str) -> bool {
+        let words = self.words();
+        Path::new(words[0]).file_stem().unwrap_or_default() == "akv" && words.get(1) == Some(&order)
+    }
+
     /// Whether `akv` starts it already.
     fn is_run(&self) -> bool {
-        let words = self.words();
-        let tool = Path::new(words[0]).file_stem().unwrap_or_default();
-        tool == "akv" && words.get(1) == Some(&"run")
+        self.is_akv(RUN[0])
     }
 
     /// Makes `akv` start it.
@@ -358,16 +420,7 @@ pub(crate) fn replace(path: &Path, text: &str, tool: &str, mut new: impl FnMut(&
             _ => {}
         }
     }
-    edits.sort_by_key(|(span, _)| (span.start, span.end));
-    let mut output = String::with_capacity(text.len());
-    let mut copied = 0;
-    for (span, new) in edits {
-        output += text.get(copied..span.start)?;
-        output += &new;
-        copied = span.end;
-    }
-    output += &text[copied..];
-
+    let output = with_edits(text, edits)?;
     let whole = Piece::read(path, &output)?;
     let after = servers(&whole);
     let own = |server: &Server| {
@@ -379,6 +432,41 @@ pub(crate) fn replace(path: &Path, text: &str, tool: &str, mut new: impl FnMut(&
         one.name == other.name && own(one) == own(other) && one.variables.iter().map(|(name, _)| name).eq(other.variables.iter().map(|(name, _)| name))
     };
     (before.len() == after.len() && before.iter().zip(&after).all(is_same)).then_some(output)
+}
+
+fn with_edits(text: &str, mut edits: Vec<Edit>) -> Option<String> {
+    edits.sort_by_key(|(span, _)| (span.start, span.end));
+    let mut output = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (span, new) in edits {
+        output += text.get(copied..span.start)?;
+        output += &new;
+        copied = span.end;
+    }
+    Some(output + &text[copied..])
+}
+
+/// A server that needs `akv`.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Own {
+    pub name: String,
+    /// How the file starts `akv`.
+    pub tool: String,
+    /// It's the vault itself, and not another one that gets its keys from it.
+    pub is_vault: bool,
+}
+
+pub(crate) fn own(path: &Path, text: &str) -> Vec<Own> {
+    let Some(whole) = Piece::read(path, text) else { return vec![] };
+    let servers = servers(&whole).into_iter().filter(|server| server.is_akv("mcp") || server.is_run());
+    servers.map(|server| Own { tool: server.words()[0].into(), is_vault: server.is_akv("mcp"), name: server.name }).collect()
+}
+
+/// Starts them with `tool`, the ones that need an `akv` that isn't where they say.
+pub(crate) fn repair(path: &Path, text: &str, tool: &str, is_there: impl Fn(&str) -> bool) -> Option<String> {
+    let whole = Piece::read(path, text)?;
+    let lost = servers(&whole).into_iter().filter(|server| (server.is_akv("mcp") || server.is_run()) && !is_there(server.words()[0]));
+    with_edits(text, lost.map(|server| (server.command[0].span.clone(), quoted(tool))).collect())
 }
 
 /// Keys that no link can take the place of: in the headers of a server on the web, which the agent itself sends, and in
@@ -505,6 +593,59 @@ mod tests {
         ] {
             assert_eq!(replace(Path::new("config.toml"), before, "akv", |_, _| Some("akv://V".into())).unwrap(), after);
         }
+    }
+
+    #[test]
+    fn knows_which_ones_need_akv() {
+        let json = r#"{"mcpServers": {
+            "vault": {"type": "stdio", "command": "/old/akv", "args": ["mcp"], "env": {}},
+            "seo": {"command": "/old/akv", "args": ["run", "--", "npx", "seo"], "env": {"KEY": "akv://V/E/KEY"}},
+            "shop": {"command": "akv", "args": ["run", "--", "shop"]},
+            "other": {"command": "/old/other", "args": ["mcp"]},
+            "odd": {"command": "akv leaks --staged"}
+        }}"#;
+        let one = |name: &str, tool: &str, is_vault| Own { name: name.into(), tool: tool.into(), is_vault };
+        let path = Path::new(".claude.json");
+        assert_eq!(own(path, json), [one("seo", "/old/akv", false), one("shop", "akv", false), one("vault", "/old/akv", true)]);
+        let new = repair(path, json, "/new one/akv", |tool| tool == "akv").unwrap();
+        assert_eq!(new, json.replace("/old/akv", "/new one/akv"));
+        assert_eq!(repair(path, json, "/new one/akv", |_| true).unwrap(), json);
+
+        let toml = "[mcp_servers.vault]\ncommand = '/old/akv' # mine\nargs = [\"mcp\"]\n";
+        assert_eq!(own(Path::new("config.toml"), toml), [one("vault", "/old/akv", true)]);
+        assert_eq!(repair(Path::new("config.toml"), toml, "/new/akv", |_| false).unwrap(), toml.replace("'/old/akv'", "\"/new/akv\""));
+        assert_eq!(repair(Path::new("config.toml"), "[", "/new/akv", |_| false), None);
+    }
+
+    #[test]
+    fn finds_every_account_of_an_agent() {
+        let folder = tempfile::tempdir().unwrap();
+        let user = folder.path();
+        let list = || {
+            let clients = clients(user, Path::new("/my apps/akv"));
+            clients.into_iter().map(|c| (c.id, c.name, c.command, c.settings.is_some())).collect::<Vec<_>>()
+        };
+        let one = |id: &str, name: &str, command: &str, is_here| (id.to_string(), name.to_string(), command.to_string(), is_here);
+        let tool = if cfg!(windows) { "\"/my apps/akv\"" } else { "'/my apps/akv'" };
+        let claude = format!("claude mcp add --scope user agent-key-vault -- {tool} mcp");
+        let codex = format!("codex mcp add agent-key-vault -- {tool} mcp");
+        assert_eq!(list(), [one("claude", "Claude Code", &claude, false), one("codex", "Codex", &codex, false)]);
+
+        for path in [".codex/log", ".claude-work", ".claude-empty", ".codexes"] {
+            std::fs::create_dir_all(user.join(path)).unwrap();
+        }
+        for path in [".claude.json", ".claude-work/.claude.json"] {
+            std::fs::write(user.join(path), "{}").unwrap();
+        }
+        let list = list();
+        assert_eq!(
+            list.iter().map(|(id, name, _, is_here)| (&**id, &**name, *is_here)).collect::<Vec<_>>(),
+            [("claude", "Claude Code", true), ("claude-work", "Claude Code in ~/.claude-work", true), ("codex", "Codex", true)]
+        );
+        let place = user.join(".claude-work");
+        let start =
+            if cfg!(windows) { format!("set \"CLAUDE_CONFIG_DIR={}\" && ", place.display()) } else { format!("CLAUDE_CONFIG_DIR={} ", place.display()) };
+        assert_eq!(list[1].2, start + &claude);
     }
 
     #[test]

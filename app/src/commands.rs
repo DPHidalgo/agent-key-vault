@@ -16,10 +16,10 @@ use akv_core::{
     otp::Otp,
     paths,
     programs::{self, Candidate, Proof},
-    proto::{Finding, Outcome, Step},
+    proto::{Check, Finding, Health, Outcome, Step},
     scan::{self, Found},
     services::{SERVICES, Service},
-    sign, updates,
+    sign, terminal, updates,
     vault::write_private,
 };
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
@@ -94,7 +94,11 @@ commands! {
     clean_env(path: PathBuf, vault: Option<String>) -> Vec<String> { hub => hub.clean_env(&path, vault.as_deref()) }
     undo_clean(path: PathBuf) { hub => hub.undo_clean(&path) }
     leave_env(path: PathBuf) { hub => hub.leave_env(&path) }
-    set_commit_hook(on: bool) { _hub => git::set_hook(&paths::tool(), on) }
+    set_commit_hook(on: bool) { _hub => git::set_hook(&paths::user(), &paths::tool(), on) }
+    install_tool() -> String { _hub => paths::lasting_tool().and_then(|tool| terminal::install(&paths::user(), &tool)) }
+    repair_servers(path: PathBuf) { hub => hub.repair_servers(&path) }
+    set_author(name: String, email: String) { _hub => git::set_author(&paths::user(), &name, &email) }
+    unstick_git() { _hub => git::unstick(&paths::user()) }
     start_night(until: u64, choice: NightChoice) { hub => hub.start_night(until, choice) }
     stop_night() { hub => hub.stop_night() }
     resume(agent: String) { hub => hub.resume(&agent) }
@@ -351,9 +355,18 @@ fn connect_agent(agent: String) -> Reply<String> {
     plain(connect::connect(&agent))
 }
 
+/// What this computer lacks. The core doesn't know when the app opens.
 #[tauri::command(async)]
-fn install_tool() -> Reply<String> {
-    plain(connect::install_tool())
+fn doctor(app: AppHandle, hub: App<'_>) -> Vec<Check> {
+    hub.touch();
+    let mut checks = hub.doctor();
+    let is_alone = hub.settings().ssh && paths::overridden().is_none() && !app.autolaunch().is_enabled().unwrap_or(true);
+    if is_alone {
+        let detail = "Agents open it when they need it, but Git and SSH don’t have any keys until someone does.";
+        checks.push(Check::new("login", Health::Better, "The app doesn’t open by itself", detail));
+        checks.sort_by_key(|check| check.health);
+    }
+    checks
 }
 
 #[tauri::command]
@@ -370,7 +383,7 @@ fn go(app: AppHandle, page: String) {
 /// Whether git checks every commit. It takes a moment, so it isn't part of [`view`].
 #[tauri::command(async)]
 fn commit_hook() -> git::Hook {
-    git::hook(&paths::tool())
+    git::hook(&paths::user(), &paths::tool())
 }
 
 /// The page has the rescue sheet on it. It goes straight to the system's own window for printing.
@@ -452,7 +465,11 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         copy_text,
         parse_env,
         connect_agent,
+        doctor,
         install_tool,
+        repair_servers,
+        set_author,
+        unstick_git,
         show_main,
         go,
         print,

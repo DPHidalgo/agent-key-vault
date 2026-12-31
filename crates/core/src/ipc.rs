@@ -217,12 +217,15 @@ impl Line for Wire<'_> {
 fn answer(stream: Stream, hub: &Arc<Hub>, verifier: &Verifier) {
     set_patience(&stream, Some(Duration::from_secs(10)));
     // Read before turning anyone away, or they could still be writing and miss the reason.
-    let Ok(call) = read::<Call>(&stream) else { return };
+    let call = read::<Call>(&stream);
+    let refuse = |error: String| drop(write(&stream, &Reply { error: Some(error), ..Default::default() }));
     if !verifier.accepts(&stream) {
-        let error = "Only the akv tool that came with the running Agent Key Vault app can connect. If the app was just updated, quit and reopen it.";
-        let _ = write(&stream, &Reply { error: Some(error.into()), ..Default::default() });
-        return;
+        return refuse("Only the akv tool that came with the running Agent Key Vault app can connect. If the app was just updated, quit and reopen it.".into());
     }
+    let call = match call {
+        Ok(call) => call,
+        Err(error) => return refuse(error.0),
+    };
     let wire = Wire { stream: &stream, after: RefCell::new(After::Nothing) };
     let reply = hub.handle(call, &Peer::of(&stream), &wire);
     if write(&stream, &reply).is_err() {

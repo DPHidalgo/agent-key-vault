@@ -466,6 +466,64 @@ fn a_project_says_what_it_needs() {
 }
 
 #[test]
+fn says_what_this_computer_lacks() {
+    let app = app(tool());
+    let (code, user) = (app.folder.path().join("shop"), app.folder.path().join("user"));
+    [&code, &user].iter().for_each(|folder| std::fs::create_dir(folder).unwrap());
+    let git = |arguments: &[&str]| {
+        let mut git = Command::new("git");
+        git.args(arguments).current_dir(&code).env("GIT_CONFIG_GLOBAL", user.join(".gitconfig")).env("GIT_CONFIG_NOSYSTEM", "1");
+        assert!(git.stdout(Stdio::null()).status().unwrap().success(), "{arguments:?}");
+    };
+    git(&["init", "-q"]);
+    // This terminal finds this `akv` before any other.
+    let others = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths([tool().parent().unwrap().to_path_buf()].into_iter().chain(std::env::split_paths(&others))).unwrap();
+    let here = |arguments: &[&str]| finish(app.command(arguments).current_dir(&code).env("PATH", &path).output().unwrap());
+    let key = akv_core::sign::new_ssh_key("me");
+    let mut entry = Entry { hosts: vec!["code.example.com".into()], ..Entry::new("Code") };
+    entry.set("SSH_KEY", &key, FieldKind::Secret, 0);
+    app.hub.save_entry(&app.vault, entry).unwrap();
+    let (exit, text) = here(&["doctor"]);
+    assert_eq!(exit, 0, "nothing is broken: {text}");
+    let (better, fine) = text.split_once("\nFine\n").unwrap();
+    assert!(
+        better.starts_with("Could be better\n") && better.contains("  Git and SSH don't use the keys in the vault\n    There's an SSH key in it.\n"),
+        "{text}"
+    );
+    assert!(better.contains("  Git doesn't know who the commits here are from\n") && better.contains("The app has a button for most of it"), "{text}");
+    assert!(fine.contains("  akv works in the terminal\n"), "{text}");
+
+    app.hub.set_settings(akv_core::hub::Settings { ssh: true, ..app.hub.settings() }).unwrap();
+    git(&["config", "user.name", "Me"]);
+    git(&["config", "user.email", "me@shop.example"]);
+    git(&["remote", "add", "upstream", "git@code.example.com:other/shop.git"]);
+    git(&["remote", "add", "origin", "git@code.example.com:me/shop.git"]);
+    std::fs::write(code.join("akv.json"), r#"{"entries": {"Open": {"fields": ["API_KEY"]}}}"#).unwrap();
+    let text = here(&["doctor"]).1;
+    for line in ["Commits here are from Me <me@shop.example>", "The key for code.example.com/me/shop is Main/Code", "The vault has what this project needs"] {
+        assert!(text.split_once("\nFine\n").unwrap().1.contains(&format!("  {line}\n")), "{line}: {text}");
+    }
+    std::fs::write(code.join("akv.json"), r#"{"entries": {"Mail": {"fields": ["API_KEY"]}}}"#).unwrap();
+    assert!(here(&["doctor"]).1.contains("  The vault lacks something this project needs\n    akv project\n"));
+
+    // Anything broken goes first, and scripts can know.
+    app.hub.set_paused(true);
+    let (exit, text) = here(&["doctor"]);
+    assert!(exit == 1 && text.starts_with("Broken\n  Access for agents is paused\n"), "{text}");
+    let (exit, text) = here(&["doctor", "--json"]);
+    let checks: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(exit == 1 && checks[0]["id"] == "paused" && checks[0]["health"] == "broken", "{text}");
+    app.hub.set_paused(false);
+    std::fs::write(code.join("akv.json"), "{").unwrap();
+    let (exit, text) = here(&["doctor"]);
+    assert!(exit == 1 && text.starts_with("Broken\n  What this project needs can't be read\n") && !text.contains("The app doesn't answer"), "{text}");
+    std::fs::remove_file(code.join("akv.json")).unwrap();
+    let nobody = finish(app.command(&["doctor"]).current_dir(&code).env("AKV_HOME", &user).output().unwrap());
+    assert!(nobody.0 == 1 && nobody.1.starts_with("Broken\n  The app doesn't answer\n"), "{}", nobody.1);
+}
+
+#[test]
 fn reviews_the_vault() {
     let app = app(tool());
     let (code, text) = app.akv(&["review"]);
@@ -734,6 +792,15 @@ fn turns_other_programs_away() {
     ipc::write(&stream, &Call::new(op, 0)).unwrap();
     let reply: Reply = ipc::read(&stream).unwrap();
     assert!(reply.values.is_none() && reply.error.unwrap().contains("Only the akv tool"));
+}
+
+#[test]
+fn says_when_it_does_not_understand() {
+    let app = app(&std::env::current_exe().unwrap());
+    let stream = ipc::connect(&paths::endpoint(app.folder.path())).unwrap();
+    ipc::write(&stream, &serde_json::json!({ "op": { "something_new": {} }, "wait": 0 })).unwrap();
+    let reply: Reply = ipc::read(&stream).unwrap();
+    assert!(reply.error.as_ref().is_some_and(|error| error.contains("Are they the same version?")), "{reply:?}");
 }
 
 /// Answers with the same body it receives.

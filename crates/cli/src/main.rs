@@ -1,5 +1,6 @@
 //! `akv`: how agents and scripts use Agent Key Vault.
 
+mod doctor;
 mod http;
 mod mcp;
 mod project;
@@ -20,7 +21,7 @@ use akv_core::{
     otp::Otp,
     paths,
     project::wanted_field,
-    proto::{Action, Call, Changes, CredentialRequest, Op, Outcome, Reply, Save, Step, Summary, Task, TaskItem},
+    proto::{Action, Call, Changes, CredentialRequest, Health, Op, Outcome, Reply, Save, Step, Summary, Task, TaskItem},
     scan, when,
 };
 
@@ -134,6 +135,11 @@ CHECK
   akv why
       What happened the last times that Git or SSH asked the app for a key, and what to do if it failed.
 
+  akv doctor [--json]
+      What this computer lacks so that agents, Git and SSH get along with the vault: which agents are connected, if
+      the terminal finds akv, which key and which author the code in this folder has, and settings that get in the
+      way. Changes nothing. Exits with 1 if something is broken.
+
   akv wait ID
       Waits for an earlier request. Run it in the background to be told when it's answered.
 
@@ -190,6 +196,7 @@ fn main() -> ExitCode {
         "clean" => clean(rest, wait),
         "hook" => rest.exactly("akv hook on|off").and_then(|[state]| hook(&state)),
         "why" => rest.exactly("akv why").and_then(|[]| message(&ask(Op::Why, wait)?)),
+        "doctor" => doctor(rest, wait),
         "mcp" => {
             mcp::serve();
             Ok(0)
@@ -349,6 +356,18 @@ fn review(mut arguments: Arguments, wait: u64) -> Result<u8> {
         print!("{}{}", show::findings(&reply), show::left_out(&reply, "`akv review --all`"));
     }
     Ok(0)
+}
+
+fn doctor(mut arguments: Arguments, wait: u64) -> Result<u8> {
+    let json = arguments.take("--json");
+    let [] = arguments.exactly("akv doctor [--json]")?;
+    let checks = doctor::look(wait);
+    if json {
+        println!("{}", serde_json::json!(checks));
+    } else {
+        print!("{}", show::checks(&checks));
+    }
+    Ok(u8::from(checks.iter().any(|check| check.health == Health::Broken)))
 }
 
 fn project(arguments: Arguments, wait: u64) -> Result<u8> {
@@ -562,14 +581,14 @@ pub fn clean_op(file: &str, vault: Option<String>) -> Result<Op> {
 }
 
 fn hook(state: &str) -> Result<u8> {
-    let tool = std::env::current_exe()?.canonicalize()?;
+    let (user, tool) = (paths::user(), std::env::current_exe()?.canonicalize()?);
     match state {
         "on" => {
-            git::set_hook(&tool, true)?;
+            git::set_hook(&user, &tool, true)?;
             println!("Every commit on this computer is checked now. Turn it off with `akv hook off`.");
         }
         "off" => {
-            git::set_hook(&tool, false)?;
+            git::set_hook(&user, &tool, false)?;
             println!("Commits aren't checked any more.");
         }
         _ => bail!("Usage: akv hook on|off"),
