@@ -16,7 +16,7 @@ use akv_core::{
 };
 use serde_json::{Value, json};
 
-use crate::{call, clean_op, code_op, find, leaks_op, look, show};
+use crate::{call, clean_op, code_op, find, leaks_op, look, project, show};
 
 /// Agents usually give up on a tool after a minute.
 const WAIT: u64 = 50;
@@ -67,6 +67,7 @@ fn instructions() -> String {
         "Agent Key Vault holds the user's credentials: API keys, logins, tokens and one-time codes. You use them without seeing them.\n\
          In your shell, `akv` is '{tool}'.\n\
          - Before asking the user for a credential, look for it with list_entries. If it's missing, use request_credentials, never the chat.\n\
+         - If this project has an akv.json, list_entries only has what it needs. check_project says what's missing, and can add what the project needs from now on.\n\
          - describe_entry has the user's instructions, the documentation links and what each key can access. Read it before you use an entry for the first time.\n\
          - If a task takes several steps, call plan_task first with everything it needs. The user answers once, instead of at each step.\n\
          - For web APIs use http_request. The app adds the key where the service wants it, or you write {{{{FIELD}}}} there: describe_entry says which.\n\
@@ -90,6 +91,7 @@ fn tools() -> Value {
     let text = |description: &str| json!({ "type": "string", "description": description });
     let entry = text("Entry or Vault/Entry");
     let texts = |description: &str| json!({ "type": "array", "items": { "type": "string" }, "description": description });
+    let all = json!({ "type": "boolean", "description": "Also the ones that this project doesn't need" });
     let expires = text("When it stops working: 90m, 12h, 30d, 2027-01-31 or never");
     let request = json!({
         "type": "object",
@@ -100,8 +102,14 @@ fn tools() -> Value {
         {
             "name": "list_entries",
             "description": "List the user's credentials you can use, one line each: what they're for, where they go and their fields. If only one has the words you look for, it says everything about it. Never returns values.",
-            "inputSchema": { "type": "object", "properties": { "search": text("Words to look for, like: stripe test") } },
+            "inputSchema": { "type": "object", "properties": { "search": text("Words to look for, like: stripe test"), "all": all } },
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        },
+        {
+            "name": "check_project",
+            "description": "What the project in this folder needs from the vault, as its akv.json says, and how to ask for what's missing. With add, it writes entries in that file, or starts one. Then agents here only see those, and using any other always asks the user.",
+            "inputSchema": { "type": "object", "properties": { "add": texts("Entry or Vault/Entry") } },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }
         },
         {
             "name": "describe_entry",
@@ -206,8 +214,8 @@ fn tools() -> Value {
         },
         {
             "name": "test_credentials",
-            "description": "Check that entries still work, with a harmless request to their own service. Checks all of them if you name none.",
-            "inputSchema": { "type": "object", "properties": { "entries": texts("Entry or Vault/Entry") } },
+            "description": "Check that entries still work, with a harmless request to their own service. If you name none, checks all of them, or the ones this project needs.",
+            "inputSchema": { "type": "object", "properties": { "entries": texts("Entry or Vault/Entry"), "all": all } },
             "annotations": { "readOnlyHint": true, "openWorldHint": true }
         },
         {
@@ -286,7 +294,7 @@ fn tools() -> Value {
         {
             "name": "review_entries",
             "description": "Say what could be better in the user's entries: the ones that were refused, have expired, are repeated or unused, don't say what they're for or where they go, or let you do more than you need. It only covers the ones you can use, and changes nothing. Then organize_entries and update_entry can fix them.",
-            "inputSchema": { "type": "object", "properties": {} },
+            "inputSchema": { "type": "object", "properties": { "all": all } },
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
         },
         {
@@ -340,8 +348,13 @@ fn use_tool(name: &str, arguments: &Value) -> Result<String> {
     if name == "describe_entry" {
         return Ok(show::entry(&find(&text("entry"), WAIT)?));
     }
+    if name == "check_project" {
+        let names = list("add");
+        return if names.is_empty() { project::state(WAIT).map(|(text, _)| text) } else { project::add(&names, WAIT) };
+    }
+    let all = arguments["all"] == true;
     let op = match name {
-        "list_entries" => Op::List { search: text("search") },
+        "list_entries" => Op::List { search: text("search"), all },
         "http_request" => Op::Http {
             entry: text("entry"),
             request: HttpRequest {
@@ -387,19 +400,21 @@ fn use_tool(name: &str, arguments: &Value) -> Result<String> {
             file: String::new(),
         },
         "get_code" => code_op(text("entry"), text("field"), WAIT)?,
-        "test_credentials" => Op::Test { entries: list("entries") },
+        "test_credentials" => Op::Test { entries: list("entries"), all },
         "check_leaks" => leaks_op(list("paths"))?,
         "clean_env_file" => clean_op(&text("path"), Some(text("vault")).filter(|v| !v.is_empty()))?,
-        "review_entries" => Op::Review,
+        "review_entries" => Op::Review { all },
         "renew_token" => Op::Renew { entry: text("entry") },
         "update_entry" => Op::Edit { entry: text("entry"), changes: Box::new(changes(arguments)?) },
         "organize_entries" => Op::Organize { steps: serde_json::from_value(arguments["steps"].clone()).map_err(|e| Error(format!("steps isn't valid: {e}")))? },
         _ => return Err(Error("There's no such tool.".into())),
     };
-    if name == "list_entries" {
-        return Ok(answer(call(op, WAIT)?, &text("search")));
-    }
-    Ok(answer(call(op, WAIT)?, ""))
+    let note = match name {
+        "list_entries" => text("search"),
+        "request_credentials" => project::reminder(&text("entry")),
+        _ => String::new(),
+    };
+    Ok(answer(call(op, WAIT)?, &note))
 }
 
 fn changes(arguments: &Value) -> Result<Changes> {
@@ -414,7 +429,7 @@ fn changes(arguments: &Value) -> Result<Changes> {
     Ok(changes)
 }
 
-/// `note` is what was searched for, or what else a scan has to say.
+/// `note` is what was searched for, or what else there is to say.
 fn answer(reply: Reply, note: &str) -> String {
     if let Some(id) = reply.pending {
         let message = reply.message.unwrap_or_default();
@@ -424,13 +439,13 @@ fn answer(reply: Reply, note: &str) -> String {
         return format!("Not answered yet. {message} Call wait_for_user with id \"{id}\", or go on with something else and check later.");
     }
     if reply.entries.is_some() {
-        return show::entries(&reply, note, "call describe_entry");
+        return show::entries(&reply, note, "call describe_entry", "list_entries with all");
     }
     if reply.findings.is_some() {
-        return show::findings(&reply);
+        return show::findings(&reply) + &show::left_out(&reply, "review_entries with all");
     }
     if let Some(outcomes) = &reply.outcomes {
-        return show::outcomes(outcomes) + note;
+        return show::outcomes(outcomes) + note + &show::left_out(&reply, "test_credentials with all");
     }
     if let Some(leaks) = &reply.leaks {
         return show::leaks(leaks) + reply.message.as_deref().unwrap_or_default();
@@ -438,7 +453,7 @@ fn answer(reply: Reply, note: &str) -> String {
     if let Some(values) = &reply.values {
         return format!("{}\n{}", values[0].value, reply.message.unwrap_or_default());
     }
-    let Some(answer) = reply.http else { return reply.message.unwrap_or_else(|| "Done.".into()) };
+    let Some(answer) = reply.http else { return reply.message.unwrap_or_else(|| "Done.".into()) + note };
     let header = |name: &str| answer.headers.get(name).cloned();
     let mut output = format!("HTTP {} ({})", answer.status, header("content-type").unwrap_or_else(|| "unknown type".into()));
     if let Some(location) = header("location") {

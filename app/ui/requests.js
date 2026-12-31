@@ -16,10 +16,12 @@ const THIS = {
   fetch: web, send: web, delete: web, pull: code, push: code, run: ['command', 'If the command runs a script, the script can change.'],
   login: ['login'], sign: ['kind of signature'], code: ['code'], see: ['value'], change: ['change', 'The value can be different each time.'],
 };
-/** For how long it can be allowed. “Only this” needs something that stays the same, and what's handled with care goes on asking. */
+/** For how long it can be allowed. “Only this” needs something that stays the same. What's handled with care goes on asking, and so does what a project doesn't need. */
 export const waysToLast = (options, requests) => options.filter(([key]) =>
-  (key !== 'same' || (requests.length > 0 && requests.every(({ same }) => same))) && (key !== 'always' || !requests.some(({ isCareful }) => isCareful)));
+  (key !== 'same' || (requests.length > 0 && requests.every(({ same }) => same))) && (key !== 'always' || !requests.some(({ isCareful, outside }) => isCareful || outside)));
 export const WITH_CARE = 'You handle this one with care, so it goes on asking.';
+/** A project says what it needs in its `akv.json`. */
+export const notNeeded = (folder) => ['The project in ', h('strong', {}, folder), ' doesn’t say it needs this one, so it asks there even if you’ve allowed it.'];
 
 const list = h('div', { class: 'requests' });
 /** The last thing drawn. */
@@ -76,8 +78,8 @@ function allAtOnce(requests) {
   };
   return h('article', { class: 'together', 'aria-label': 'All of them' },
     h('h2', {}, h('strong', {}, plural(requests.length, 'request')), ' from ', h('strong', {}, agents.join(', '))),
-    h('ul', {}, requests.map(({ icon: image, entryName, newHost, capabilities }) => h('li', {}, icon(image, entryName),
-      h('span', {}, entryName, h('small', {}, newHost ? ['New place: ', h('strong', {}, newHost)] : capabilities.map((key) => CAPABILITIES[key][0]).join(', ')))))),
+    h('ul', {}, requests.map(({ icon: image, entryName, newHost, outside, capabilities }) => h('li', {}, icon(image, entryName),
+      h('span', {}, entryName, h('small', {}, newHost ? ['New place: ', h('strong', {}, newHost)] : [capabilities.map((key) => CAPABILITIES[key][0]).join(', '), outside && h('strong', {}, ', and its project doesn’t need it')]))))),
     h('p', { class: 'hint' }, requests.some(({ newHost }) => newHost) && 'Refuse if you don’t recognize a place. ', 'The details of each one are below.'),
     h('menu', {}, lasts, button('Refuse all', () => answerAll({ allow: false })), button(`Allow all ${requests.length}`, () => answerAll({ allow: true, lasts: lasts.value }), { class: 'primary' })));
 }
@@ -189,7 +191,7 @@ const cards = {
     const [thing, change] = THIS[capabilities[0]] ?? [];
     const only = h('p', { class: 'hint', hidden: true }, 'It won’t ask again to do this: ', h('code', {}, request.same), change && `. ${change}`);
     const lasts = select(waysToLast(LASTS, [request]).map(([key, label]) => [key, key === 'same' ? `Always, but only this ${thing}` : label]), 'once', null, { hidden: Boolean(why), 'aria-label': 'For how long', onchange: () => {
-      scope.hidden = request.isCareful || ['once', 'same'].includes(lasts.value);
+      scope.hidden = request.isCareful || Boolean(request.outside) || ['once', 'same'].includes(lasts.value);
       only.hidden = lasts.value !== 'same';
     } });
     // Something that doesn't exist yet can only be approved once, or together with the rest of the vault.
@@ -200,6 +202,7 @@ const cards = {
       h('pre', {}, request.action),
       request.directory && h('p', { class: 'path' }, request.directory),
       newHost && h('p', { class: 'banner' }, h('strong', {}, newHost), ' isn’t on the list of this entry. Refuse if you don’t recognize it.'),
+      request.outside && h('p', { class: 'banner' }, notNeeded(request.outside)),
       capabilities.map((key) => h('p', { class: 'hint' }, `${CAPABILITIES[key][0]}: ${CAPABILITIES[key][1]}`)),
       why && h('p', { class: 'hint' }, why),
       request.isCareful && !why && h('p', { class: 'hint' }, WITH_CARE),

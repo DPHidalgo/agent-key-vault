@@ -37,7 +37,7 @@ impl App {
 
     /// What Codex may do with an entry.
     fn permissions(&self, name: &str) -> BTreeMap<Capability, Decision> {
-        let entries = self.call(Op::List { search: name.into() }, 0).entries.unwrap();
+        let entries = self.call(Op::List { search: name.into(), all: false }, 0).entries.unwrap();
         entries.into_iter().find(|e| e.name == name).unwrap().access
     }
 }

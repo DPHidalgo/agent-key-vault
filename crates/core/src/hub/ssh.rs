@@ -160,7 +160,7 @@ impl State {
 
 impl Hub {
     fn ssh_caller<'a>(&self, who: &'a Agent, line: &'a dyn Line) -> Caller<'a> {
-        Caller { who, agent: &who.name, deadline: Instant::now() + PATIENCE, line, is_mute: true }
+        Caller { who, agent: &who.name, deadline: Instant::now() + PATIENCE, line, is_mute: true, project: None }
     }
 
     /// The keys whoever asks could use, with only their public half. The one for that code, or the ones for that server, if

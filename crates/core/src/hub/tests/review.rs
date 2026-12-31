@@ -30,7 +30,7 @@ impl App {
     }
 
     fn review_as_agent(&self) -> Vec<Finding> {
-        self.call(Op::Review, 0).findings.unwrap()
+        self.call(Op::Review { all: false }, 0).findings.unwrap()
     }
 
     fn found(&self, problem: &str) -> Vec<String> {

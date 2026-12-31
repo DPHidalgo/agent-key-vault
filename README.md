@@ -113,6 +113,7 @@ It looks once a day without getting in the way, and nothing it reads leaves your
 | **Ask you for credentials** | `akv request RevenueCat --field SECRET_KEY --reason 'For the weekly report'`<br>You get a form. The agent waits and hears when you've filled it in. |
 | **Save a new one** | `akv set Webhook SECRET --generate`<br>A random value nobody sees. Earlier values are kept. |
 | **Describe it** | `akv edit Stripe --description 'Live account' --scope 'Customers=read' --expires 90d` |
+| **Set up a project** | `akv project`<br>What it needs from the vault, and what's missing on this computer. |
 | **Review the vault** | `akv review`<br>What's repeated, expired, unused, refused or too free, and what to do about it. It only says so. |
 | **Tidy up the vault** | `akv organize --rename key1 'Stripe test' --move Supabase Work --delete 'Old token'`<br>You get the whole plan and say yes or no once. Agents can do the same as before with what moves, and links go on working. |
 | **Check them all** | `akv test`<br>Which ones work, which were refused and which couldn't be checked. |
@@ -128,12 +129,18 @@ The MCP server offers the same things as tools, except running commands, reading
 
 ```text
 FIND
-  akv list [WORDS]... [--json]
+  akv list [WORDS]... [--all] [--json]
       Entries you can use, one line each: what they're for, where they go and their fields. If only one
-      has those words, it shows everything about it. Never shows values.
+      has those words, it shows everything about it. Never shows values. In a project with an akv.json,
+      only the ones it needs. --all shows the rest too.
 
   akv show ENTRY
       Everything about one entry: instructions, what you may do, documentation, scopes and examples.
+
+  akv project [add ENTRY...]
+      What the project in this folder needs from the vault, and how to ask for what's missing. It's in
+      its akv.json, which has names and no values, so it can go with the code. Agents there only see
+      those entries, and using any other always asks. add writes entries in it, or starts one.
 
 USE
   akv plan --reason TEXT [--for 1h] [--uses 100] ENTRY=WHAT[,WHAT]...
@@ -204,12 +211,12 @@ SAVE
       Moves the keys of a .env file to the vault and leaves links in their place. The user can undo it.
 
 CHECK
-  akv review [--json]
+  akv review [--all] [--json]
       What could be better in the entries you can use: refused by their service, expired, repeated, unused, without
       a host or a description, or with more permissions than you need. Changes nothing.
 
-  akv test [ENTRY]... [--json]
-      Checks that entries still work. All of them, if you name none.
+  akv test [ENTRY]... [--all] [--json]
+      Checks that entries still work. If you name none, all of them, or the ones this project needs.
 
   akv renew ENTRY
       Gets a new temporary token now. It also happens by itself when the old one is about to expire.
@@ -259,6 +266,7 @@ To sign your commits too, open the entry and copy the commands in **Sign your co
 ### Go to sleep, it's got this
 
 - **Night mode.** Until 8:00, these keys, 200 uses at most, and don't wake me. The agent gets on with it, deleting things, anywhere new and the keys you handle with care still wait for you, and in the morning there's a list of everything it got up to.
+- **Each project with its own.** `akv project add Stripe Supabase` writes those names in an `akv.json`, next to the code. Agents there only see those, and using any other asks you, whatever you've allowed. So the key of one client doesn't end up in the project of another. On a new computer, `akv project` says what's missing and your agent asks you for it. It stops accidents, not villains: an agent that wants to look from another folder can.
 - **It has a brake.** If an agent uses the vault 120 times in a minute, or suddenly goes through keys it has never touched, it's stopped until you decide. It's probably just a loop. Probably.
 - **Commit your `.env`.** Write `STRIPE_KEY=akv://Stripe/API_KEY` instead of the key, and start with `akv run --env-file .env -- npm start`. It works on every computer that has the vault, even after you change the key or rename the entry.
 - **Answer when you can.** If you take too long, the agent gets an ID. It can leave `akv wait ID` running in the background and carry on with something else.

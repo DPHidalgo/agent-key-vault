@@ -5,7 +5,7 @@ import { CAPABILITIES } from './access.js';
 import { agentName, button, call, doubt, filler, h, icon, iconButton, nameOf, numberButtons, passwordInput, place, plural, say, toggle, whyNumber } from './dom.js';
 import { emblem, glyph } from './glyphs.js';
 import { planParts, PLAN_ENDS } from './plan.js';
-import { codeName, fillIn, hostOf, keyButtons, plannedFor, planNotes, waysToLast, whyOnce, WITH_CARE } from './requests.js';
+import { codeName, fillIn, hostOf, keyButtons, notNeeded, plannedFor, planNotes, waysToLast, whyOnce, WITH_CARE } from './requests.js';
 
 const SETTLES_AFTER = 800;
 const SAYS_SO_FOR = 1300;
@@ -188,13 +188,13 @@ function splitLink(link) {
 }
 
 /** What an agent wants to do, in one place and one line. */
-function describe({ action, capabilities, newHost }) {
+function describe({ action, capabilities, newHost, outside }) {
   const main = ['see', 'run', 'delete', 'send', 'push', 'login', 'sign', 'pull', 'fetch', 'code', 'change'].find((key) => capabilities.includes(key)) ?? capabilities[0];
   const [short, drawing, name] = USES[main];
   const [, method, link] = /^(\S+) (https?:\/\/\S+)/.exec(action) ?? [];
   const parts = link && main in DOES && splitLink(link);
   return {
-    drawing, tag: newHost ? 'New place' : short, isRisky: Boolean(newHost) || ['see', 'delete'].includes(main),
+    drawing, tag: newHost ? 'New place' : outside ? 'Not this project' : short, isRisky: Boolean(newHost || outside) || ['see', 'delete'].includes(main),
     title: newHost ?? parts?.host ?? name ?? CAPABILITIES[main][0],
     text: parts ? `${method} ${parts.rest}${action.slice(method.length + 1 + link.length)}` : action,
     line: newHost ?? (parts ? `${DOES[main]} ${parts.host}` : action.split('\n')[0]),
@@ -204,7 +204,7 @@ function describe({ action, capabilities, newHost }) {
 
 const cards = {
   access(row) {
-    const { icon: image, entry, entryName, vaultName, newHost, directory, allowed, isCareful } = row.request;
+    const { icon: image, entry, entryName, vaultName, newHost, directory, allowed, isCareful, outside } = row.request;
     const { drawing, tag, isRisky, title, text, warning } = describe(row.request);
     const why = whyOnce(row.request);
     return [
@@ -213,6 +213,7 @@ const cards = {
       h('div', { class: 'what' }, h('div', {}, glyph(drawing), h('strong', {}, title), h('span', { class: isRisky ? 'tag risky' : 'tag' }, tag)),
         h('pre', {}, text), directory && h('p', { class: 'path' }, `in ${directory}`)),
       newHost && hint(`${entryName} has never been sent there. Allow it only if you recognize it.`),
+      outside && hint(notNeeded(outside)),
       warning && hint(warning),
       isCareful && !why && hint(WITH_CARE),
       allowed > 1 && !newHost && hint(`You’ve already allowed it ${allowed} times.`),

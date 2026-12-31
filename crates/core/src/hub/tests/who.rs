@@ -24,7 +24,7 @@ fn sleeping() -> std::process::Child {
 
 impl App {
     fn ask_as(&self, peer: &Peer, entry: &str) -> Reply {
-        self.hub.handle(Call { op: run_op(&[entry]), wait: 0 }, peer, &|| true)
+        self.hub.handle(Call::new(run_op(&[entry]), 0), peer, &|| true)
     }
 
     fn choose(&self, reply: &Reply, number: Option<u8>) -> Result<()> {
@@ -103,7 +103,7 @@ fn what_was_allowed_to_one_session_is_not_for_another() {
     entry.agents = [("Gemini".into(), [(Capability::See, Decision::Always)].into())].into();
     app.hub.save_entry(&app.vault, entry).unwrap();
     let get = Op::Get { entry: "A".into(), field: "KEY".into() };
-    let reply = app.hub.handle(Call { op: get, wait: 0 }, &real, &|| true);
+    let reply = app.hub.handle(Call::new(get, 0), &real, &|| true);
     let request = app.hub.view().requests.into_iter().find(|r| Some(&r.id) == reply.pending.as_ref()).unwrap();
     assert!(matches!(request.kind, RequestKind::Access { entry: Some(entry), .. } if entry == id));
     other.kill().unwrap();
@@ -145,7 +145,7 @@ fn it_can_ask_everyone_for_a_number() {
     assert!(app.ask_as(&codex, "A").values.is_some());
     // Its signature still counts.
     let get = Op::Get { entry: "A".into(), field: "KEY".into() };
-    assert!(app.hub.handle(Call { op: get, wait: 0 }, &codex, &|| true).values.is_some());
+    assert!(app.hub.handle(Call::new(get, 0), &codex, &|| true).values.is_some());
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn the_person_can_say_that_a_program_is_an_agent() {
     // The names are locked away with everything else, and it still knows it once it's open.
     app.hub.lock();
     let (hub, peer) = (app.hub.clone(), hermes.clone());
-    let call = thread::spawn(move || hub.handle(Call { op: run_op(&["A"]), wait: 20 }, &peer, &|| true));
+    let call = thread::spawn(move || hub.handle(Call::new(run_op(&["A"]), 20), &peer, &|| true));
     while !app.hub.view().requests.iter().any(|r| matches!(r.kind, RequestKind::Unlock { .. })) {
         thread::sleep(Duration::from_millis(10));
     }
