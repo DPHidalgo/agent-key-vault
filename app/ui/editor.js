@@ -270,7 +270,7 @@ const PARTS = {
   test: {
     label: 'How to check it', has: (entry) => entry.test, make(entry) {
       const editor = requestEditor(entry.test ?? {});
-      return { node: [h('small', {}, 'A harmless request that only works with a good key. Known services have their own, so they don’t need this.'), editor.node], focus: editor.url, read: () => ({ test: editor.read() }) };
+      return { node: [h('small', {}, 'A harmless request that only works with a good key. The app also learns from it where the key goes in the requests of your agents. Known services have their own, so they don’t need this.'), editor.node], focus: editor.url, read: () => ({ test: editor.read() }) };
     },
   },
   renew: {

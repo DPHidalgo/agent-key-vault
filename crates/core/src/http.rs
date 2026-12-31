@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     Error, Result, bail,
-    model::{Capability, Decision, Entry, Field},
+    model::{Capability, Decision, Entry, Field, FieldKind},
     proto::{HttpAnswer, HttpRequest, Upload},
     redact::{Redactor, redact, redact_text},
     services,
@@ -148,11 +148,78 @@ fn address(text: &str) -> Result<Url> {
     Url::parse(text).map_err(|_| Error("That URL isn't valid.".into()))
 }
 
+/// The host in an address, as it would appear in an entry's list.
+pub fn host_of(text: &str) -> Option<String> {
+    listed(&address(&without_placeholders(text)).ok()?)
+}
+
+fn listed(url: &Url) -> Option<String> {
+    let port = url.port().or((url.scheme() == "http").then_some(80));
+    Some(format!("{}{}", url.host_str()?, port.map(|p| format!(":{p}")).unwrap_or_default()))
+}
+
+/// Whether a request has a placeholder with a word like this one. `{{basic USER:PASSWORD}}` has three.
+fn has_word(request: &HttpRequest, is_it: impl Fn(&str) -> bool) -> bool {
+    let body = String::from_utf8_lossy(&request.body);
+    request.headers.values().map(String::as_str).chain([request.url.as_str(), &body]).any(|text| words_in(text).any(&is_it))
+}
+
+fn words_in(text: &str) -> impl Iterator<Item = &str> {
+    text.split("{{").skip(1).filter_map(|t| t.split("}}").next()).flat_map(|t| t.split([' ', ':', '.']))
+}
+
 /// Whether a request uses this line.
 pub fn mentions(request: &HttpRequest, field: &str) -> bool {
-    let body = String::from_utf8_lossy(&request.body);
-    let texts = request.headers.values().map(String::as_str).chain([request.url.as_str(), &body]);
-    texts.flat_map(|t| t.split("{{").skip(1)).filter_map(|t| t.split("}}").next()).any(|t| t.split([' ', ':', '.']).any(|word| word == field))
+    has_word(request, |word| word == field)
+}
+
+/// Something that says who's asking. An account's number doesn't.
+fn is_proof(word: &str, entry: &Entry) -> bool {
+    ["jwt", "basic"].contains(&word) || entry.fields.iter().any(|f| f.name == word && f.kind != FieldKind::Text)
+}
+
+pub fn has_proof(text: &str, entry: &Entry) -> bool {
+    words_in(text).any(|word| is_proof(word, entry))
+}
+
+/// Whether a request already says who's asking, or tries to.
+pub fn is_signed_in(request: &HttpRequest, entry: &Entry) -> bool {
+    has_header(request, "authorization") || has_word(request, |word| is_proof(word, entry))
+}
+
+fn has_header(request: &HttpRequest, name: &str) -> bool {
+    request.headers.keys().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// Puts the key where its service wants it, if the request says nothing about it. It's done before anything else, so the
+/// person reads it with the rest.
+pub fn sign_in(request: &mut HttpRequest, entry: &Entry) -> Result<()> {
+    // Git has its own way.
+    let Some(host) = host_of(&request.url).filter(|host| is_for(entry, host) && !is_signed_in(request, entry) && !is_git(request)) else { return Ok(()) };
+    let Some(auth) = services::auth_of(entry, &host) else { return Ok(()) };
+    let has_other = auth.headers.iter().any(|(name, value)| has_proof(value, entry) && has_header(request, name));
+    if has_other || auth.query.split_once('=').is_some_and(|(name, _)| request.url.contains(&format!("{name}="))) {
+        return Ok(());
+    }
+    if !auth.url.is_empty() {
+        bail!("This service wants its key in the address, like this: {}", auth.url);
+    }
+    if !auth.automatic {
+        bail!("“{}” has more than one key: {}. Say which, like this: {}", entry.name, auth.keys.join(", "), auth.parts().join(", "));
+    }
+    let missing: Vec<_> = auth.headers.into_iter().filter(|(name, _)| !has_header(request, name)).collect();
+    request.headers.extend(missing);
+    if !auth.query.is_empty() {
+        let mark = if !request.url.contains('?') {
+            "?"
+        } else if request.url.ends_with(['?', '&']) {
+            ""
+        } else {
+            "&"
+        };
+        request.url += &format!("{mark}{}", auth.query);
+    }
+    Ok(())
 }
 
 /// How compressed bodies start.
@@ -456,7 +523,7 @@ pub fn is_for(entry: &Entry, host: &str) -> bool {
     is_allowed(&entry.hosts, host) || ["github.com", "uploads.github.com"].contains(&host) && is_allowed(&entry.hosts, "api.github.com")
 }
 
-fn allows(rule: &str, host: &str) -> bool {
+pub fn allows(rule: &str, host: &str) -> bool {
     match rule.strip_prefix('*') {
         Some(suffix) => host.len() > suffix.len() && host.ends_with(suffix),
         None => rule == host,
@@ -470,16 +537,13 @@ pub fn prepare(request: &HttpRequest, entry: &Entry, in_body: bool) -> Result<Pr
     let filled = fill(&request.url, &fields, None, false, percent_encoded)?;
     let mut derived = filled.derived;
     let url = address(&filled.text)?;
-    let name = url.host_str().ok_or_else(|| Error("That URL has no host.".into()))?;
+    let (Some(name), Some(host)) = (url.host_str(), listed(&url)) else { bail!("That URL has no host.") };
     if !(url.scheme() == "https" || url.scheme() == "http" && is_local(name)) {
         bail!("Only https:// URLs are allowed, except on this computer.");
     }
     if !url.username().is_empty() || url.password().is_some() {
         bail!("Put the user and password in a header: Authorization: Basic {{{{basic USER:PASSWORD}}}}.");
     }
-    let port = url.port().or((url.scheme() == "http").then_some(80));
-    let host = format!("{name}{}", port.map(|p| format!(":{p}")).unwrap_or_default());
-
     let sign = services::sign_of(entry, &host);
     let method = request.method.to_uppercase();
     if !["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"].contains(&method.as_str()) {

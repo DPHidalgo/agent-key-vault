@@ -74,7 +74,7 @@ You don't have to learn any commands. That's what the agent is for.
 - **Help for agents**: a description to find the right one, instructions, and links to documentation.
 - **What it has access to**: an optional table of scopes, such as *Customers: read* and *Refunds: no access*.
 - **When it expires**: you're told in advance, and it can delete itself.
-- **How to check it**: a harmless request that says if it still works. It's filled in for more than 40 known services, and you can write your own. An SSH key is checked by logging in, and you hear whose it is.
+- **How to check it**: a harmless request that says if it still works. It's filled in for more than 40 known services, and you can write your own. The app learns from it where the key goes, so agents don't have to guess. An SSH key is checked by logging in, and you hear whose it is.
 - **How to renew it**: for temporary tokens. The app gets a new one with the refresh token when the old one is about to expire.
 - **How to sign with it**: for services that want a token signed with a private key. App Store Connect, in-app purchases, Apple Ads, Google service accounts and GitHub Apps are filled in, and you can write others.
 
@@ -102,10 +102,10 @@ It looks once a day without getting in the way, and nothing it reads leaves your
 | | |
 | --- | --- |
 | **Find the right one** | `akv list stripe refunds`, then `akv show Stripe`<br>Everything about it, except the values. |
-| **Call an API** | `akv http Stripe GET https://api.stripe.com/v1/balance -H 'Authorization: Bearer {{API_KEY}}'`<br>The app makes the request. The key never reaches the agent, even if the server repeats it. |
+| **Call an API** | `akv http Stripe GET https://api.stripe.com/v1/balance`<br>The app makes the request, and puts the key where Stripe wants it. It never reaches the agent, even if the server repeats it. |
 | **Run a command** | `akv run -e Cloudflare -- npx wrangler deploy`<br>Each line of the entry becomes an environment variable, hidden in the output. |
 | **Run it with fake keys** | `akv run --fake -e Stripe -- node report.js`<br>The app puts the real ones in its requests to Stripe. The command can print the fake ones, leak them or frame them. |
-| **Sign a token** | `akv http 'App Store' GET https://api.appstoreconnect.apple.com/v1/apps -H 'Authorization: Bearer {{jwt}}'`<br>A new one for each request. The private key stays home. |
+| **Sign a token** | `akv http 'App Store' GET https://api.appstoreconnect.apple.com/v1/apps`<br>A new one for each request. The private key stays home. |
 | **Use Git and SSH** | `git pull`, `git push`, `ssh my-server`<br>As always. Only the app has the key. |
 | **Move big files** | `akv http Storage PUT https://files.example.com/video.mp4 -d @video.mp4`<br>Any size, and up to an hour. `-o` saves the answer in a file. |
 | **Log in with two factors** | `akv code GitHub`<br>The current code, never the setup key. |
@@ -136,7 +136,8 @@ FIND
 USE
   akv http ENTRY METHOD URL [-H 'Name: value']... [-d DATA|@FILE|@-] [-F NAME=VALUE|NAME=@FILE]...
            [-o FILE] [-i] [--timeout SECONDS] [--save FIELD=path.in.json]...
-      Makes a web request from the app. Write {{FIELD}} where a value goes, in the URL or a header.
+      Makes a web request from the app, which adds the key if it knows how the service takes it:
+      `akv show` says so. If it doesn't, write {{FIELD}} where a value goes, in the URL or a header.
       Basic auth: -H 'Authorization: Basic {{basic USER_FIELD:PASSWORD_FIELD}}'
       Signed token: -H 'Authorization: Bearer {{jwt}}', if `akv show` says the entry signs them.
       -F sends a form, with files of any size. -o saves the answer in a file.
@@ -173,7 +174,8 @@ SAVE
       Describes an entry, or creates one. --repo says which code its SSH key is for: github.com/OWNER,
       or github.com/OWNER/CODE. Commits there use the text fields GIT_NAME and GIT_EMAIL, if it has them.
       --careful is for keys that move money: anything but reading asks. Only the user can undo it.
-      --json also takes how to check it, renew it and sign with it:
+      --json also takes how to check it, renew it and sign with it. From the test, the app also learns
+      how to put the key in other requests to that host:
       {"test": {"url": "https://api.example.com/me", "headers": {"Authorization": "Bearer {{TOKEN}}"}},
        "renew": {"request": {"method": "POST", "url": ..., "body": "refresh_token={{REFRESH_TOKEN}}"},
                  "save": {"ACCESS_TOKEN": "access_token"}, "lasts": "expires_in"},

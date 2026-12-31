@@ -530,13 +530,14 @@ impl Hub {
                 if !words.iter().all(|w| text.contains(w)) {
                     continue;
                 }
+                let whole = completed(entry);
                 entries.push(Summary {
                     vault: contents.name.clone(),
                     name: entry.name.clone(),
                     description: entry.description.clone(),
                     instructions: entry.instructions.clone(),
                     docs: entry.docs.clone(),
-                    fields: completed(entry)
+                    fields: whole
                         .fields
                         .iter()
                         .map(|f| FieldSummary { name: f.name.clone(), kind: f.kind, expires: f.expires, file: f.file.clone() })
@@ -545,8 +546,9 @@ impl Hub {
                     scopes,
                     expires: entry.expires,
                     tested: entry.tested.clone(),
-                    renews: completed(entry).renew.is_some(),
+                    renews: whole.renew.is_some(),
                     signs: services::sign_of(entry, "").is_some(),
+                    auth: services::auth_for(&whole),
                     ssh: super::ssh::public_line(entry).unwrap_or_default(),
                     repos: entry.repos.clone(),
                     exceptions: entry.exceptions.clone(),
@@ -560,7 +562,9 @@ impl Hub {
         Ok(Reply { entries: Some(entries), locked: state.locked(), ..Default::default() })
     }
 
-    fn http(&self, caller: &Caller, name: &str, request: HttpRequest, save: BTreeMap<String, String>, stream: bool) -> Result<Reply, Stop> {
+    fn http(&self, caller: &Caller, name: &str, mut request: HttpRequest, save: BTreeMap<String, String>, stream: bool) -> Result<Reply, Stop> {
+        let (_, entry) = self.find_for(caller, name)?;
+        http::sign_in(&mut request, &entry)?;
         let mut action = described(&request);
         let mut capabilities = vec![http::capability(&request)];
         if !save.is_empty() {
@@ -596,6 +600,14 @@ impl Hub {
             reply.message = Some(match result {
                 Ok(()) => format!("Saved {}.", names.join(", ")),
                 Err(error) => error.0,
+            });
+        }
+        if [401, 403].contains(&answer.status) && !http::is_signed_in(&request, &entry) {
+            reply.message = services::key_of(&entry).map(|key| {
+                format!(
+                    "None of the values of “{}” were in the request, and the app doesn't know where this service wants them. Its documentation does. In many it's Authorization: Bearer {{{{{key}}}}}.",
+                    entry.name
+                )
             });
         }
         reply.http = Some(http::hide(answer, &sent.ready, &saved));

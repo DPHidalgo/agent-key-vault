@@ -35,7 +35,8 @@ FIND
 USE
   akv http ENTRY METHOD URL [-H 'Name: value']... [-d DATA|@FILE|@-] [-F NAME=VALUE|NAME=@FILE]...
            [-o FILE] [-i] [--timeout SECONDS] [--save FIELD=path.in.json]...
-      Makes a web request from the app. Write {{FIELD}} where a value goes, in the URL or a header.
+      Makes a web request from the app, which adds the key if it knows how the service takes it:
+      `akv show` says so. If it doesn't, write {{FIELD}} where a value goes, in the URL or a header.
       Basic auth: -H 'Authorization: Basic {{basic USER_FIELD:PASSWORD_FIELD}}'
       Signed token: -H 'Authorization: Bearer {{jwt}}', if `akv show` says the entry signs them.
       -F sends a form, with files of any size. -o saves the answer in a file.
@@ -72,7 +73,8 @@ SAVE
       Describes an entry, or creates one. --repo says which code its SSH key is for: github.com/OWNER,
       or github.com/OWNER/CODE. Commits there use the text fields GIT_NAME and GIT_EMAIL, if it has them.
       --careful is for keys that move money: anything but reading asks. Only the user can undo it.
-      --json also takes how to check it, renew it and sign with it:
+      --json also takes how to check it, renew it and sign with it. From the test, the app also learns
+      how to put the key in other requests to that host:
       {\"test\": {\"url\": \"https://api.example.com/me\", \"headers\": {\"Authorization\": \"Bearer {{TOKEN}}\"}},
        \"renew\": {\"request\": {\"method\": \"POST\", \"url\": ..., \"body\": \"refresh_token={{REFRESH_TOKEN}}\"},
                  \"save\": {\"ACCESS_TOKEN\": \"access_token\"}, \"lasts\": \"expires_in\"},

@@ -335,6 +335,64 @@ fn files_go_through_without_being_kept() {
 }
 
 #[test]
+fn puts_the_key_where_its_service_wants_it() {
+    let app = app();
+    let port = echo_server();
+    let ask = |path: &str, headers: &[(&str, &str)]| {
+        let headers = headers.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+        let request = HttpRequest { method: "GET".into(), url: format!("http://localhost:{port}{path}"), headers, ..Default::default() };
+        Op::Http { entry: "Api".into(), request, save: BTreeMap::new(), stream: false }
+    };
+    let said = |op: Op| {
+        let reply = app.call(op, 0);
+        (String::from_utf8(reply.http.unwrap().body).unwrap().to_lowercase(), reply.message.unwrap_or_default())
+    };
+    let change = |edit: &dyn Fn(&mut Entry)| {
+        let mut entry = app.entry("Api");
+        edit(&mut entry);
+        app.hub.save_entry(&app.vault, entry).unwrap();
+    };
+    api(&app, port, |_| {});
+    // Nobody has said how it goes, and the service refuses it.
+    let (text, message) = said(ask("/refuses", &[]));
+    assert!(!text.contains("hidden") && message.contains("Bearer {{KEY}}"), "{text} {message}");
+    assert_eq!(said(ask("/refuses", &[("X-Key", "{{KEY}}")])).1, "");
+
+    let headers = [("X-Key", "{{KEY}}"), ("X-Version", "3"), ("Accept", "text/csv")].map(|(name, value)| (name.to_string(), value.to_string()));
+    let test = WebRequest { method: "GET".into(), url: format!("http://localhost:{port}/me"), headers: headers.into(), ..Default::default() };
+    change(&|e| e.test = Some(test.clone()));
+    let (text, message) = said(ask("/things?id=1", &[]));
+    assert!(text.contains("x-key: [key hidden]") && text.contains("x-version: 3") && !text.contains("text/csv"), "{text}");
+    assert_eq!(message, "");
+    // Whoever says something about it is the one who knows.
+    for (name, value) in [("Authorization", "Basic abc"), ("x-key", "mine"), ("X-Other", "{{KEY}}")] {
+        let (text, _) = said(ask("/things", &[(name, value)]));
+        assert!(!text.contains("x-version") && text.matches("hidden").count() == usize::from(name == "X-Other"), "{name}: {text}");
+    }
+    let auth = app.call(Op::List { search: String::new() }, 0).entries.unwrap().remove(0).auth.unwrap();
+    assert_eq!((auth.automatic, auth.parts().join(", "), auth.host), (true, "X-Key: {{KEY}}, X-Version: 3".into(), format!("localhost:{port}")));
+
+    // The person reads what the app adds.
+    change(&|e| e.access = [(Capability::Fetch, Decision::Ask)].into());
+    app.events.try_iter().for_each(drop);
+    let (call, request) = app.call_and_ask(ask("/things", &[]));
+    let RequestKind::Access { action, .. } = &request.kind else { panic!() };
+    assert!(action.ends_with("/things\nX-Key: {{KEY}}\nX-Version: 3"), "{action}");
+    app.hub.answer(&request.id, answer(true, Lasts::Once, false)).unwrap();
+    assert!(String::from_utf8(call.join().unwrap().http.unwrap().body).unwrap().contains("[KEY hidden]"));
+
+    // Before asking anyone, it's clear that it wouldn't work.
+    change(&|e| {
+        e.hosts = vec!["api.stripe.com".into()];
+        e.fields =
+            [("LIVE_KEY", "sk_live_0123456789"), ("TEST_KEY", "sk_test_0123456789")].map(|(name, value)| Field::new(name, value, FieldKind::Secret)).into();
+    });
+    let request = HttpRequest { method: "GET".into(), url: "https://api.stripe.com/v1/balance".into(), ..Default::default() };
+    let error = app.call(Op::Http { entry: "Api".into(), request, save: BTreeMap::new(), stream: false }, 0).error.unwrap();
+    assert!(error.contains("LIVE_KEY, TEST_KEY") && app.hub.view().requests.is_empty(), "{error}");
+}
+
+#[test]
 fn signs_tokens_with_a_key_nobody_sees() {
     let app = app();
     let port = echo_server();
