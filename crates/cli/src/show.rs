@@ -4,7 +4,7 @@ use akv_core::{
     leaks::Place,
     model::{Capability, Decision, Exception, FieldKind, Verdict},
     now,
-    proto::{FieldSummary, Outcome, Reply, Sighting, Summary},
+    proto::{FieldSummary, Flagged, Outcome, Problem, Reply, Sighting, Summary},
     when,
 };
 
@@ -201,6 +201,62 @@ pub fn outcomes(outcomes: &[Outcome]) -> String {
     }
     let count = |verdict| outcomes.iter().filter(|o| o.verdict == verdict).count();
     text + &format!("{} work, {} refused, {} can't be checked.\n", count(Verdict::Works), count(Verdict::Fails), count(Verdict::Unsure))
+}
+
+/// What a problem is, and what to do about it.
+fn about(problem: Problem) -> (&'static str, &'static str) {
+    match problem {
+        Problem::Refused => ("Refused by their service", "Ask the user for new ones with `akv request`, or delete them."),
+        Problem::Expired => ("Expired, or about to", "Ask the user for new ones with `akv request`, or delete them."),
+        Problem::Same => ("The same key in more than one entry", "Keep one and delete the others, once nothing uses their links."),
+        Problem::Loose => {
+            ("You can do this without asking", "If it's more than you need, tell the user. After `akv edit ENTRY --careful`, anything but reading asks.")
+        }
+        Problem::Nowhere => (
+            "Nobody has said where they go, so every web request asks",
+            "Add it with `akv edit ENTRY --host HOST`. If they're only for commands, they're fine.",
+        ),
+        Problem::Unused => ("Nobody has used them in 90 days", "Ask the user if they still need them."),
+        Problem::Undescribed => ("They don't say what they're for", "If you know, write it with `akv edit ENTRY --description TEXT`."),
+        Problem::Empty => ("There's nothing in them", "Ask the user to fill them in with `akv request`, or delete them."),
+        Problem::Unchecked => ("Not checked in the last 30 days", "`akv test ENTRY...` says if they still work."),
+    }
+}
+
+/// What could be better, and how.
+pub fn findings(reply: &Reply) -> String {
+    let findings = reply.findings.as_deref().unwrap_or_default();
+    if findings.is_empty() {
+        return format!("There's nothing to improve in the entries you can use.\n{}", locked(reply));
+    }
+    let name = |e: &Flagged| {
+        let fields = if e.fields.is_empty() { String::new() } else { format!(" ({})", e.fields.join(", ")) };
+        format!("{}/{}{fields}", e.vault, e.name)
+    };
+    let names = |entries: &[Flagged], between: &str| entries.iter().map(name).collect::<Vec<_>>().join(between);
+    let mut text = String::new();
+    for same in findings.chunk_by(|a, b| a.problem == b.problem) {
+        let (title, advice) = about(same[0].problem);
+        text += &format!("{title}\n");
+        for finding in same {
+            let each = |detail: &dyn Fn(&Flagged) -> String| finding.entries.iter().map(|e| format!("{}{}", name(e), detail(e))).collect::<Vec<_>>();
+            let lines = match finding.problem {
+                Problem::Refused => each(&|e| format!(": {} on {}", e.detail, when::date(e.time))),
+                Problem::Expired => each(&|e| format!(": {}", when::date(e.time))),
+                Problem::Unused => each(&|e| format!(": since {}", when::date(e.time))),
+                Problem::Nowhere => each(&|e| if e.hosts.is_empty() { String::new() } else { format!(": maybe {}", e.hosts.join(", ")) }),
+                Problem::Same => vec![names(&finding.entries, " = ")],
+                Problem::Loose => {
+                    let ways: Vec<_> = finding.capabilities.iter().map(|c| way(*c)).collect();
+                    vec![format!("{}: {}", ways.join(", "), names(&finding.entries, ", "))]
+                }
+                _ => vec![names(&finding.entries, ", ")],
+            };
+            text.extend(lines.iter().map(|line| format!("  {line}\n")));
+        }
+        text += &format!("  {advice}\n\n");
+    }
+    text + "Nothing has changed. `akv organize` renames, moves and deletes, and the user decides once about the whole plan.\n" + &locked(reply)
 }
 
 pub fn leaks(found: &[Sighting]) -> String {

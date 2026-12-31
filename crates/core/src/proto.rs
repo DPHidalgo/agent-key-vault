@@ -27,6 +27,8 @@ pub enum Op {
         #[serde(default)]
         search: String,
     },
+    /// What could be better in the vaults: copies, what has expired, what nobody uses…
+    Review,
     Http {
         entry: String,
         request: HttpRequest,
@@ -246,6 +248,62 @@ pub struct Outcome {
     pub saved: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Problem {
+    /// Its service doesn't accept it any more.
+    Refused,
+    /// It has expired, or will soon.
+    Expired,
+    /// The same key is in all of these entries.
+    Same,
+    /// An agent can do harm with it without asking.
+    Loose,
+    /// Nobody has said where it goes, so each request asks.
+    Nowhere,
+    /// Nobody has used it in a long time.
+    Unused,
+    /// Nobody has said what it's for, so agents can't tell when to use it.
+    Undescribed,
+    /// There's nothing in it.
+    Empty,
+    /// Nobody has checked in a while that it still works.
+    Unchecked,
+}
+
+/// Something that could be better, and where. Never includes values.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Finding {
+    pub problem: Problem,
+    /// Which agent has these permissions. Empty if they're for anyone, or for whoever asks.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<Capability>,
+    pub entries: Vec<Flagged>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Flagged {
+    pub vault: String,
+    pub name: String,
+    /// Only for the app's own windows.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// The lines it's about, if it isn't about all of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
+    /// When it was refused, checked or used for the last time, or when it expires. 0 if never.
+    pub time: u64,
+    /// What its service said.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    /// Where it probably goes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Reference {
     /// The environment variable to set.
@@ -336,6 +394,8 @@ pub struct Reply {
     pub http: Option<HttpAnswer>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcomes: Option<Vec<Outcome>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub findings: Option<Vec<Finding>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub leaks: Option<Vec<Sighting>>,
     /// The app is waiting for the file.

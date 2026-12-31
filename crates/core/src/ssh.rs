@@ -31,7 +31,7 @@ use crate::{
 pub use config::{changed, set_config};
 pub(crate) use config::{names, uses};
 pub(crate) use login::Login;
-pub(crate) use servers::{is_known as knows, page_of, visited};
+pub(crate) use servers::{is_known as knows, named, page_of, visited};
 
 const LARGEST_MESSAGE: usize = 256 * 1024;
 /// The `ssh` that came with the system. Any other could say one thing and do another.

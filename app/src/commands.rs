@@ -15,7 +15,7 @@ use akv_core::{
     model::{Access, Entry, Field, FieldKind, Icon, Tested},
     otp::Otp,
     programs::{self, Candidate, Proof},
-    proto::{Outcome, Step},
+    proto::{Finding, Outcome, Step},
     scan::{self, Found},
     services::{SERVICES, Service},
     sign, updates,
@@ -71,6 +71,7 @@ commands! {
     organize(steps: Vec<Step>) { hub => hub.organize(&steps) }
     restore_entry(vault: String, entry: String) -> String { hub => hub.restore_entry(&vault, &entry) }
     forget_entry(vault: String, entry: String) { hub => hub.forget_entry(&vault, &entry) }
+    review() -> Vec<Finding> { hub => hub.review() }
     reveal(vault: String, entry: String) -> Entry { hub => hub.reveal(&vault, &entry) }
     test_entries(entries: Vec<(String, String)>) -> Vec<Tested> { hub => hub.test_all(&entries).into_iter().collect() }
     renew_entry(vault: String, entry: String) { hub => hub.renew(&vault, &entry) }
@@ -417,6 +418,7 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         organize,
         restore_entry,
         forget_entry,
+        review,
         reveal,
         test_entries,
         renew_entry,

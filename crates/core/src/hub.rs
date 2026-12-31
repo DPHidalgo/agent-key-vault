@@ -12,6 +12,7 @@ mod guard;
 mod night;
 mod organize;
 mod rescue;
+mod review;
 mod ssh;
 mod who;
 
@@ -465,6 +466,11 @@ impl State {
     /// Every entry of the open vaults, with its vault.
     fn entries(&self) -> impl Iterator<Item = (&Vault, &Entry)> {
         self.vaults.iter().flat_map(|v| v.open.iter().flat_map(move |o| o.contents.entries.iter().map(move |e| (v, e))))
+    }
+
+    /// The names of the vaults that nobody has unlocked yet.
+    fn locked(&self) -> Vec<String> {
+        self.vaults.iter().filter(|v| v.open.is_none()).map(|v| v.name().to_string()).collect()
     }
 
     fn entry(&self, id: &str) -> Option<(&Vault, &Entry)> {

@@ -160,6 +160,7 @@ impl Hub {
         let caller = Caller { who: &who, agent: &who.name, deadline, line, is_mute: false };
         match op {
             Op::List { search } => self.list(&caller, &search),
+            Op::Review => self.review_for(&caller),
             Op::Http { entry, request, save, stream } => self.http(&caller, &entry, request, save, stream),
             Op::Run { entries, references, command, directory } => self.run(&caller, &entries, &references, &command, &directory),
             Op::Fake { entries, references, command, directory } => self.fake(&caller, &entries, &references, &command, &directory),
@@ -556,8 +557,7 @@ impl Hub {
                 });
             }
         }
-        let locked = state.vaults.iter().filter(|v| v.open.is_none()).map(|v| v.name().to_string()).collect();
-        Ok(Reply { entries: Some(entries), locked, ..Default::default() })
+        Ok(Reply { entries: Some(entries), locked: state.locked(), ..Default::default() })
     }
 
     fn http(&self, caller: &Caller, name: &str, request: HttpRequest, save: BTreeMap<String, String>, stream: bool) -> Result<Reply, Stop> {
