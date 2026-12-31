@@ -78,7 +78,6 @@ fn a_server_asks_for_what_everyone_here_can_do() {
     // What's about this computer isn't for others.
     let here = [
         Op::Why,
-        Op::Doctor { code: String::new() },
         Op::Share { host: "another.example.com".into() },
         Op::Clean { path: "/x/.env".into(), vault: None },
         Op::Leaks { paths: vec!["/".into()], pieces: vec![], is_commit: false },
@@ -122,6 +121,26 @@ fn a_server_asks_for_what_everyone_here_can_do() {
     for host in ["", "-oProxyCommand=x", "a b", "a\nb"] {
         assert!(app.ask_to_share(&signed("Codex"), host).1.error.unwrap().contains("Name one server"), "{host:?}");
     }
+}
+
+#[test]
+fn a_server_only_hears_if_it_can_ask() {
+    let app = app();
+    app.hub.create_vault("Other", Icon::default(), OTHER, &app.folder.path().join("vaults"), false).unwrap();
+    app.hub.lock();
+    app.hub.unlock(MAIN).unwrap();
+    let (_line, share) = app.share(&signed("Codex"), SERVER);
+    let told = || {
+        let checks = app.call_from(&share, Op::Doctor { code: "git@code.example.com:acme/app.git".into() }, &|| true).checks.unwrap();
+        checks.into_iter().map(|check| check.id).collect::<Vec<_>>()
+    };
+    let here = app.hub.doctor().into_iter().map(|check| check.id).collect::<Vec<_>>();
+    assert!(here.contains(&"vault".into()) && here.contains(&"terminal".into()), "{here:?}");
+    assert_eq!(told(), ["shared"]);
+    app.hub.set_paused(true);
+    assert_eq!(told(), ["paused", "shared"]);
+    app.hub.lock();
+    assert_eq!(told(), ["paused", "locked", "shared"]);
 }
 
 #[test]

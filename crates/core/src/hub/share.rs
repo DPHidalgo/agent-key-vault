@@ -68,7 +68,7 @@ pub(super) fn only_here(op: &Op) -> Option<&'static str> {
     match op {
         Op::Login { .. } => Some("The app can only log in to websites in a browser of its own computer."),
         Op::Leaks { .. } | Op::Clean { .. } => Some("The app can only look at files of its own computer."),
-        Op::Doctor { .. } | Op::Why => Some("That's about the computer with the app. Run it there."),
+        Op::Why => Some("That's about the computer with the app. Run it there."),
         Op::Share { .. } => Some("Only the computer with the app can share the vault."),
         _ => None,
     }

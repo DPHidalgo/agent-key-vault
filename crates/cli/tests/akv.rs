@@ -1103,8 +1103,10 @@ impl Server {
 
     /// What an agent in the server says.
     fn akv(&self, arguments: &[&str]) -> (i32, String) {
+        let path = format!("{}:{}", self.there().join(".local/bin").display(), std::env::var("PATH").unwrap());
         let mut command = Command::new(tool());
-        finish(command.args(arguments).env_remove("AKV_HOME").env("HOME", self.there()).current_dir(self.there()).output().unwrap())
+        command.args(arguments).env_remove("AKV_HOME").env("HOME", self.there()).env("PATH", path);
+        finish(command.current_dir(self.there()).output().unwrap())
     }
 
     /// The ways to a vault that there are now.
@@ -1155,7 +1157,9 @@ impl App {
     fn share(&self, server: &Server, name: &str) -> Sharing {
         let path = format!("{}:{}", server.folder.path().display(), std::env::var("PATH").unwrap());
         let agent = paths::ssh_endpoint(self.folder.path());
-        let mut process = self.command(&["share", name]).env("PATH", path).env("SSH_AUTH_SOCK", agent).spawn().unwrap();
+        // What it leaves behind when it's killed goes away with the rest.
+        let temporary = self.folder.path();
+        let mut process = self.command(&["share", name]).env("PATH", path).env("SSH_AUTH_SOCK", agent).env("TMPDIR", temporary).spawn().unwrap();
         let request = self.next_request();
         assert!(matches!(&request.kind, RequestKind::Share { host, .. } if host == name), "{request:?}");
         self.say_yes(&request, Lasts::Once);
@@ -1195,6 +1199,14 @@ fn shares_the_vault_with_a_server() {
     app.say_yes(&request, Lasts::Always);
     assert_eq!(server.akv(&run(&["-e", "Open"], &secret)), (0, "[API_KEY hidden]\n".into()));
     assert!(server.akv(&["why"]).1.contains("Run it there"));
+    // The doctor looks at the server, where the app can't do much.
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(server.there()).status().unwrap().success());
+    let (code, text) = server.akv(&["doctor"]);
+    assert!(code == 0 && text.starts_with("Could be better\n  Git doesn't know who the commits here are from\n"), "{text}");
+    for line in ["The vault is in another computer, which shares it with this one", "akv works in the terminal"] {
+        assert!(text.contains(&format!("\n  {line}\n")), "{line}: {text}");
+    }
+    assert!(!text.contains("GIT_NAME") && !text.contains("in Review"), "{text}");
 
     // Only the server gets in from here, and only the app is on this side.
     let arguments = std::fs::read_to_string(server.folder.path().join("arguments")).unwrap();
@@ -1202,7 +1214,8 @@ fn shares_the_vault_with_a_server() {
     let says_nothing = |way: &str, call: serde_json::Value| {
         let mut stream = ipc::connect(Path::new(way)).unwrap();
         let _ = ipc::write(&stream, &call);
-        std::io::Read::read(&mut stream, &mut [0]).is_ok_and(|count| count == 0)
+        // Whoever hangs up without listening gives an error in some systems.
+        !std::io::Read::read(&mut stream, &mut [0]).is_ok_and(|count| count > 0)
     };
     let list = serde_json::json!({ "op": "list" });
     assert!(says_nothing(here, list.clone()) && !says_nothing(there, list));
@@ -1240,7 +1253,11 @@ fn shares_the_vault_with_a_server() {
 #[test]
 fn says_why_a_server_cannot_have_the_vault() {
     let app = app(tool());
-    for (settings, allowed, expected) in [("AllowStreamLocalForwarding no", None, "AllowStreamLocalForwarding"), ("", Some(""), "Permission denied (")] {
+    for (settings, allowed, expected) in [
+        ("AllowStreamLocalForwarding no", None, "AllowStreamLocalForwarding yes"),
+        ("AllowTcpForwarding no", None, "AllowTcpForwarding remote"),
+        ("", Some(""), "Permission denied ("),
+    ] {
         let Some(server) = Server::start(settings, allowed) else { return };
         let (code, text) = app.share(&server, "server").end();
         assert!(code == 1 && text.contains(expected) && text.contains("Couldn't share the vault with server."), "{text}");

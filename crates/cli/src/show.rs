@@ -399,7 +399,7 @@ pub fn checks(checks: &[Check]) -> String {
     }
     if text.is_empty() {
         text += "Everything is in order.\n\n";
-    } else {
+    } else if checks.iter().all(|check| check.id != "shared") {
         text += "The app has a button for most of it, in Review. `akv why` says why Git or SSH didn't get a key.\n\n";
     }
     let fine = of(Health::Fine).map(|check| if check.detail.is_empty() { check.title.clone() } else { format!("{}: {}", check.title, check.detail) });
