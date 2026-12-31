@@ -5,33 +5,56 @@ use akv_core::{
     model::{Capability, Decision, Exception, FieldKind, Verdict},
     now,
     proto::{FieldSummary, Flagged, Outcome, Problem, Reply, Sighting, Summary},
-    when,
+    ssh, when,
 };
 
-pub fn entries(reply: &Reply, search: &str) -> String {
+/// How much of something fits in a line that has more.
+const LONGEST: usize = 100;
+const DAY: u64 = 24 * 60 * 60 * 1000;
+
+/// What there is, with a line for each one. `more` is how to know everything about one.
+pub fn entries(reply: &Reply, search: &str, more: &str) -> String {
     let entries = reply.entries.as_deref().unwrap_or_default();
-    let mut text = match (entries.is_empty(), search) {
-        (true, "") => "No entries are available to you. Ask for one with `akv request`.\n".into(),
-        (true, _) => format!("Nothing matches “{search}”. Run `akv list` to see everything.\n"),
-        _ => String::new(),
+    let text = match entries {
+        [] if search.is_empty() => "No entries are available to you. Ask for one with `akv request`.\n".into(),
+        [] => format!("Nothing matches “{search}”. Run `akv list` to see everything.\n"),
+        // Whoever looks for one wants to use it.
+        [one] if !search.is_empty() => entry(one),
+        _ => {
+            let vaults = entries.chunk_by(|a, b| a.vault == b.vault);
+            let lines = vaults.map(|same| format!("Vault {}\n{}", same[0].vault, same.iter().map(|e| format!("  {}\n", line(e))).collect::<String>()));
+            lines.collect::<String>() + &format!("Before you use one, {more}: what you may do, the user's instructions and examples.\n")
+        }
     };
-    let mut vault = "";
-    for entry in entries {
-        if entry.vault != vault {
-            vault = &entry.vault;
-            text += &format!("Vault {vault}\n");
-        }
-        text += &format!("  {}\n", entry.name);
-        for line in summary(entry) {
-            text += &format!("    {line}\n");
-        }
-        let more = [(!entry.instructions.is_empty(), "instructions"), (!entry.docs.is_empty(), "documentation"), (!entry.scopes.is_empty(), "scopes")];
-        let more: Vec<_> = more.into_iter().filter(|(has, _)| *has).map(|(_, what)| what).collect();
-        if !more.is_empty() {
-            text += &format!("    {}: akv show \"{}\"\n", more.join(", "), entry.name);
-        }
-    }
     text + &locked(reply)
+}
+
+/// Enough to choose it: `Stripe: Payments of the shop. api.stripe.com [API_KEY]`.
+fn line(entry: &Summary) -> String {
+    let some = |all: &[&str], most: usize| {
+        let rest = if all.len() > most { format!(" +{}", all.len() - most) } else { String::new() };
+        format!("{}{rest}", all[..all.len().min(most)].join(", "))
+    };
+    let mut text = entry.name.clone();
+    let about = entry.description.lines().next().unwrap_or_default().trim_end_matches('.');
+    if !about.is_empty() {
+        let is_long = about.chars().count() > LONGEST;
+        text += &format!(": {}{}", about.chars().take(LONGEST).collect::<String>().trim_end(), if is_long { "…" } else { "." });
+    }
+    // The code says more than the server where it is.
+    let is_said = |host: &str| entry.repos.iter().any(|repo| repo.split('/').next() == Some(host));
+    let places: Vec<_> = entry.repos.iter().chain(entry.hosts.iter().filter(|host| !is_said(host))).map(String::as_str).collect();
+    if !places.is_empty() {
+        text += &format!(" {}", some(&places, 2));
+    }
+    text += &format!(" [{}]", some(&entry.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), 4));
+    if let Some(tested) = entry.tested.as_ref().filter(|t| t.verdict == Verdict::Fails) {
+        text += &format!(" REFUSED on {}", when::date(tested.time));
+    }
+    if entry.expires != 0 && entry.expires < now() + 30 * DAY {
+        text += &format!(" {} {}", if entry.expires <= now() { "EXPIRED" } else { "expires" }, when::date(entry.expires));
+    }
+    text
 }
 
 fn locked(reply: &Reply) -> String {
@@ -80,24 +103,40 @@ fn summary(entry: &Summary) -> Vec<String> {
     lines
 }
 
-/// What the agent may do, from the most to the least.
+/// What the agent may do, from the most to the least, without what makes no sense for this entry.
 fn access(entry: &Summary) -> Vec<String> {
-    let mut lines = Vec::new();
     let has_code = entry.fields.iter().any(|f| f.kind == FieldKind::Otp);
-    let has_git = !entry.ssh.is_empty() || entry.hosts.iter().any(|h| h.contains("git"));
+    let has_key = !entry.ssh.is_empty();
+    let is_about_it = |capability: Capability| match capability {
+        Capability::Code => has_code,
+        Capability::Pull | Capability::Push => has_key || entry.hosts.iter().any(|h| h.contains("git")),
+        Capability::Login | Capability::Sign => has_key,
+        _ => !WEB.contains(&capability) || entry.auth.is_some() || !has_key,
+    };
+    let mut lines = Vec::new();
     for (decision, title) in [(Decision::Always, "allowed"), (Decision::Ask, "asks the user"), (Decision::Never, "not allowed")] {
-        let names: Vec<_> = entry
-            .access
-            .iter()
-            .filter(|(capability, d)| **d == decision && (**capability != Capability::Code || has_code) && (!capability.is_git() || has_git))
-            .map(|(capability, _)| way(*capability))
-            .collect();
+        let is_it = |c: Capability| is_about_it(c) && entry.access.get(&c) == Some(&decision);
+        let mut names = Vec::new();
+        for (name, all) in [("web requests", WEB), ("Git and SSH", GIT)] {
+            let some: Vec<_> = all.into_iter().filter(|c| is_about_it(*c)).collect();
+            if some.len() > 1 && some.iter().all(|c| is_it(*c)) {
+                names.push(name);
+            } else {
+                names.extend(some.into_iter().filter(|c| is_it(*c)).map(way));
+            }
+        }
+        // Nobody can read values unless the person says so, and `akv get` explains it.
+        let is_usual = |c: Capability| c == Capability::See && decision == Decision::Never;
+        names.extend([Capability::Run, Capability::Code, Capability::Change, Capability::See].into_iter().filter(|c| is_it(*c) && !is_usual(*c)).map(way));
         if !names.is_empty() {
             lines.push(format!("{title}: {}", names.join(", ")));
         }
     }
     lines
 }
+
+const WEB: [Capability; 4] = [Capability::Fetch, Capability::Send, Capability::Delete, Capability::Elsewhere];
+const GIT: [Capability; 4] = [Capability::Pull, Capability::Push, Capability::Login, Capability::Sign];
 
 /// How an agent does something.
 fn way(capability: Capability) -> &'static str {
@@ -160,8 +199,12 @@ pub fn entry(entry: &Summary) -> String {
         part("Public key, for Git and SSH", vec![entry.ssh.clone()]);
     }
     let name = if entry.name.contains(' ') { format!("\"{}\"", entry.name) } else { entry.name.clone() };
-    let mut examples = web(entry, &name);
-    examples.push(format!("akv run -e {name} -- COMMAND"));
+    let mut examples = git_and_ssh(entry);
+    examples.extend(web(entry, &name));
+    // What only has an SSH key has nothing for a command.
+    if entry.ssh.is_empty() || entry.auth.is_some() {
+        examples.push(format!("akv run -e {name} -- COMMAND"));
+    }
     if entry.fields.iter().any(|f| f.kind == FieldKind::Otp) {
         examples.push(format!("akv code {name}"));
     }
@@ -169,29 +212,47 @@ pub fn entry(entry: &Summary) -> String {
     text
 }
 
+/// What to write to use its SSH key.
+fn git_and_ssh(entry: &Summary) -> Vec<String> {
+    if entry.ssh.is_empty() {
+        return vec![];
+    }
+    let host = |host: &str| if host == "api.github.com" { "github.com".to_string() } else { host.replace('*', "NAME") };
+    let hosts: Vec<_> = entry.hosts.iter().map(|h| host(h)).collect();
+    let code = entry.repos.first().map(|repo| if repo.matches('/').count() > 1 { repo.clone() } else { format!("{repo}/CODE") });
+    let code = code.or_else(|| hosts.iter().find(|h| ssh::is_git(h)).map(|host| format!("{host}/OWNER/CODE")));
+    let mut examples: Vec<_> = code.iter().filter_map(|code| code.split_once('/')).map(|(host, path)| format!("git clone git@{host}:{path}.git")).collect();
+    let user = entry.fields.iter().find(|f| f.kind == FieldKind::Text && ["USER", "LOGIN"].iter().any(|word| f.name.contains(word)));
+    if let Some(server) = hosts.iter().find(|h| !ssh::is_git(h)) {
+        let (server, port) = server.rsplit_once(':').map_or((server.as_str(), String::new()), |(server, port)| (server, format!("-p {port} ")));
+        examples.push(format!("ssh {port}{}{server}", user.map(|f| format!("{}@", f.name)).unwrap_or_default()));
+    }
+    if examples.is_empty() {
+        examples.push("git pull".into());
+    }
+    examples.push("  As always, without options or settings about keys: Git and SSH ask the app for it".into());
+    examples
+}
+
 /// A web request with its key, and what the app knows about it.
 fn web(entry: &Summary, name: &str) -> Vec<String> {
-    let address = |host: &str| format!("{}://{}/...", if host.starts_with("localhost") { "http" } else { "https" }, host.replace('*', "NAME"));
-    let header = |header: &str| format!("-H '{header}'");
-    let Some(auth) = &entry.auth else {
-        let secret = entry.fields.iter().find(|f| f.kind == FieldKind::Secret);
-        let (Some(host), Some(secret)) = (entry.hosts.first(), secret) else { return vec![] };
-        let guess = header(&format!("Authorization: Bearer {{{{{}}}}}", secret.name));
-        return vec![
-            format!("akv http {name} GET {} {guess}", address(host)),
-            "  The app doesn't know how this service takes its key. Its documentation says if it's like that.".into(),
-        ];
-    };
+    let Some(auth) = &entry.auth else { return vec![] };
     if !auth.url.is_empty() {
         return vec![format!("akv http {name} GET '{}'", auth.url)];
     }
-    let request = format!("akv http {name} GET {}", address(&auth.host));
+    let host = if auth.host.is_empty() { "HOST".into() } else { auth.host.replace('*', "NAME") };
+    let request = format!("akv http {name} GET {}://{host}/...", if host.starts_with("localhost") { "http" } else { "https" });
     if auth.automatic {
         return vec![request, format!("  The app adds {}", auth.parts().join(" and "))];
     }
-    let headers: Vec<_> = auth.headers.iter().map(|(name, value)| header(&format!("{name}: {value}"))).collect();
+    let headers: String = auth.headers.iter().map(|(name, value)| format!(" -H '{name}: {value}'")).collect();
     let query = if auth.query.is_empty() { String::new() } else { format!("?{}", auth.query) };
-    vec![format!("{request}{query} {}", headers.join(" ")).trim_end().into(), format!("  It has more than one key, so say which: {}", auth.keys.join(", "))]
+    let about = if auth.guess {
+        "The app doesn't know how this service takes its key. Its documentation says if it's like that.".into()
+    } else {
+        format!("It has more than one key, so say which: {}", auth.keys.join(", "))
+    };
+    vec![format!("{request}{query}{headers}"), format!("  {about}")]
 }
 
 pub fn outcomes(outcomes: &[Outcome]) -> String {

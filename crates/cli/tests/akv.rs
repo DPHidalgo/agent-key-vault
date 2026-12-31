@@ -94,15 +94,23 @@ fn readme_has_every_command() {
 #[test]
 fn lists_without_values() {
     let app = app(tool());
+    let mut shop = Entry { description: "Payments of the shop.\nAsk Ana about it.".into(), repos: vec!["github.com/acme".into()], ..Entry::new("Shop") };
+    ["A", "B", "C", "D", "E"].iter().for_each(|name| shop.set(name, SECRET, FieldKind::Secret, 0));
+    shop.hosts = ["github.com", "api.example.com", "*.example.com"].map(String::from).into();
+    shop.expires = 1000;
+    app.hub.save_entry(&app.vault, shop).unwrap();
     let (code, text) = app.akv(&["list"]);
-    assert_eq!(code, 0, "{text}");
-    assert!(
-        text.contains("Vault Main")
-            && text.contains("fields: API_KEY, ACCOUNT (text)")
-            && text.contains("allowed: run, set and edit")
-            && !text.contains(SECRET),
-        "{text}"
-    );
+    let lines = "Vault Main
+  Careful [API_KEY]
+  Open [API_KEY, ACCOUNT]
+  Shop: Payments of the shop. github.com/acme, *.example.com +1 [A, B, C, D +1] EXPIRED 1970-01-01
+Before you use one, read `akv show ENTRY`: what you may do, the user's instructions and examples.
+";
+    assert_eq!((code, text.as_str()), (0, lines));
+    // Whoever finds only one wants to use it.
+    let text = app.akv(&["list", "account"]).1;
+    let parts = ["Main/Open", "fields: API_KEY, ACCOUNT (text)", "  allowed: run, set and edit\n  asks the user: web requests\n"];
+    assert!(parts.iter().all(|part| text.contains(part)) && !text.contains("not allowed") && !text.contains(SECRET), "{text}");
     assert!(app.akv(&["list", "nothing", "like", "this"]).1.contains("Nothing matches"));
     let (_, json) = app.akv(&["list", "--json"]);
     let json: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -202,7 +210,7 @@ fn describes_checks_and_gives_codes() {
         "--expires",
         "2099-01-31",
     ]);
-    assert!(done(&["list", "weekly"]).contains("instructions, documentation, scopes: akv show \"Open\""));
+    assert!(done(&["list", "weekly"]).contains("Instructions\n  Only read."));
     // In any order, the JSON doesn't undo the rest.
     app.hub
         .save_entry(
@@ -255,6 +263,24 @@ fn shows_where_each_key_goes() {
     ] {
         let text = app.akv(&["show", name]).1;
         assert!(lines.iter().all(|line| text.contains(line)), "{text}");
+    }
+    // A private key isn't for web requests, and Git and SSH find it by themselves.
+    let mut server = Entry::new("Server");
+    server.set("SSH_KEY", &akv_core::sign::new_ssh_key("me"), FieldKind::Secret, 0);
+    server.set("USER", "deploy", FieldKind::Text, 0);
+    for (hosts, repos, lines) in [
+        (vec!["github.com", "deploy.example.com:2222"], vec![], vec!["git clone git@github.com:OWNER/CODE.git", "ssh -p 2222 USER@deploy.example.com"]),
+        (vec!["api.github.com"], vec!["github.com/acme"], vec!["git clone git@github.com:acme/CODE.git"]),
+        (vec!["gitlab.com"], vec!["gitlab.com/acme/web/app"], vec!["git clone git@gitlab.com:acme/web/app.git"]),
+        (vec![], vec![], vec!["git pull"]),
+    ] {
+        server.hosts = hosts.into_iter().map(String::from).collect();
+        server.repos = repos.into_iter().map(String::from).collect();
+        server.id = app.hub.save_entry(&app.vault, server.clone()).unwrap();
+        let text = app.akv(&["show", "Server"]).1;
+        let examples: Vec<_> = text.split_once("Examples\n").unwrap().1.lines().map(str::trim).collect();
+        assert_eq!(examples[..examples.len() - 1], lines, "{text}");
+        assert!(text.contains("asks the user: Git and SSH, run, set and edit") && !text.contains("web requests"), "{text}");
     }
 }
 

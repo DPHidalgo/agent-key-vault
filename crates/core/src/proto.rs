@@ -462,6 +462,9 @@ pub struct Auth {
     pub host: String,
     /// The app adds it to the requests that say nothing about it.
     pub automatic: bool,
+    /// Nobody has said how it goes there, so this is only what most services want.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guess: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
     /// For the services that want it at the end of the address: `apikey={{KEY}}`.
