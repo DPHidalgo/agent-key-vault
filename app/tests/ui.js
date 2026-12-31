@@ -485,6 +485,15 @@
     requestList({ requests: [] });
     card.remove();
 
+    // An agent that wants to log in to a website, in its browser.
+    card = requestList({ requests: [{ id: 'site', kind: 'access', agent: 'Codex', trust: 'verified', file: '', vault: personal, vaultName: 'Personal', entry: 'shop', entryName: 'Shop', icon: {},
+      capabilities: ['run'], action: 'Log in to shop.example.com in its browser', directory: null, newHost: null, allowed: 0, isOnce: false, same: 'Log in to shop.example.com in its browser', used: null, isCareful: false, outside: null, site: 'shop.example.com' }] });
+    document.body.append(card);
+    expect(card.innerText.includes('the agent isn’t told them') && !card.innerText.includes('The command receives'), 'It says what logging in means');
+    expect([...card.querySelector('select').options].some(({ text }) => text === 'Always, but only this website'), 'It can be only for that website');
+    requestList({ requests: [] });
+    card.remove();
+
     // The plan of an agent.
     const planned = (action, entryName, to) => ({ action, vault: personal, vaultName: 'Personal', entry: entryName, entryName, icon: {}, to, toName: to });
     card = requestList({ requests: [{ id: 'a-plan', kind: 'organize', agent: 'Codex', trust: 'verified', file: '',

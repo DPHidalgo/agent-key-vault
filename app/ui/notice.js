@@ -5,7 +5,7 @@ import { CAPABILITIES } from './access.js';
 import { agentName, button, call, doubt, filler, h, hostOf, icon, iconButton, nameOf, numberButtons, passwordInput, place, plural, say, toggle, whyNumber } from './dom.js';
 import { emblem, glyph } from './glyphs.js';
 import { planParts, PLAN_ENDS } from './plan.js';
-import { codeName, fillIn, keyButtons, notNeeded, plannedFor, planNotes, waysToLast, whyOnce, WITH_CARE } from './requests.js';
+import { codeName, fillIn, IN_BROWSER, keyButtons, notNeeded, plannedFor, planNotes, waysToLast, whyOnce, WITH_CARE } from './requests.js';
 
 const SETTLES_AFTER = 800;
 const SAYS_SO_FOR = 1300;
@@ -188,7 +188,8 @@ function splitLink(link) {
 }
 
 /** What an agent wants to do, in one place and one line. */
-function describe({ action, capabilities, newHost, outside }) {
+function describe({ action, capabilities, newHost, outside, site }) {
+  if (site) return { drawing: 'globe', tag: outside ? 'Not this project' : 'Log in', isRisky: Boolean(outside), title: site, text: action, line: action.split('\n')[0], warning: IN_BROWSER };
   const main = ['see', 'run', 'delete', 'send', 'push', 'login', 'sign', 'pull', 'fetch', 'code', 'change'].find((key) => capabilities.includes(key)) ?? capabilities[0];
   const [short, drawing, name] = USES[main];
   const [, method, link] = /^(\S+) (https?:\/\/\S+)/.exec(action) ?? [];

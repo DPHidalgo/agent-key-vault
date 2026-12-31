@@ -293,6 +293,34 @@ fn describes_checks_and_gives_codes() {
 }
 
 #[test]
+fn logs_in_to_websites() {
+    let app = app(tool());
+    let mut entry = Entry::new("Shop admin");
+    entry.set("USER", "me", FieldKind::Text, 0);
+    entry.set("PASSWORD", SECRET, FieldKind::Secret, 0);
+    entry.hosts = vec!["admin.example.com".into()];
+    app.hub.save_entry(&app.vault, entry).unwrap();
+    let text = app.akv(&["show", "Shop admin"]).1;
+    assert!(text.contains("akv login \"Shop admin\"") && text.contains("With the login page open in your browser"), "{text}");
+    assert!(!app.akv(&["show", "Open"]).1.contains("akv login"));
+    let cases: &[(&[&str], &str)] = &[
+        (&[], "Usage: akv login ENTRY"),
+        (&["Shop admin", "--fill", "PASSWORD"], "--fill takes FIELD=CSS_SELECTOR."),
+        (&["Shop admin", "--submit"], "Unknown option --submit."),
+        (&["Open"], "doesn't say which sites it's for"),
+        (&["Shop admin", "--fill", "NOPE=#new"], "no field named NOPE"),
+        (&["Shop admin", "--browser", "example.com:9222"], "has to be on this computer"),
+        // Nobody listens there, so the person isn't asked either.
+        (&["Shop admin", "--browser", "1", "--fill", "PASSWORD=input[name=\"new\"]", "--no-submit"], "There's no browser to control at port 1."),
+    ];
+    for (arguments, says) in cases {
+        let (code, text) = app.akv(&[&["login"], *arguments].concat());
+        assert!(code == 1 && text.contains(says), "{arguments:?}: {code} {text}");
+    }
+    assert!(app.hub.view().requests.is_empty());
+}
+
+#[test]
 fn shows_where_each_key_goes() {
     let app = app(tool());
     let add = |name: &str, host: &str, keys: &[&str]| {
@@ -384,7 +412,7 @@ fn speaks_mcp() {
     let replies: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let reply = |id: u64| replies.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no reply {id}: {text}"));
     assert_eq!(replies.len(), 13);
-    assert_eq!(reply(2)["result"]["tools"].as_array().unwrap().len(), 17);
+    assert_eq!(reply(2)["result"]["tools"].as_array().unwrap().len(), 18);
     assert!(reply(3)["result"]["content"][0]["text"].as_str().unwrap().contains("Careful"));
     assert!(reply(4)["result"]["content"][0]["text"].as_str().unwrap().contains("Saved NEW"));
     assert_eq!(reply(5)["result"]["isError"], true);

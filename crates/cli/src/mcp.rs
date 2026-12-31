@@ -74,6 +74,7 @@ fn instructions() -> String {
          - To send or save files, or for answers that take more than a minute, run in your shell `akv http ENTRY METHOD URL -F file=@PATH -o FILE`\n\
          - For command line tools that need a key, run in your shell `akv run -e ENTRY -- COMMAND`\n\
          - Git and SSH can take their keys from the app by themselves. Run them as always, without options or settings about keys. If one fails, `akv why` says what happened and what to do, and `akv doctor` what this computer lacks.\n\
+         - To log in to a website in your browser, open its login page and call log_in, or run `akv login ENTRY`. Don't type passwords yourself.\n\
          - If you don't trust what a command does with a key, add --fake after run: it gets a made-up one, and the app puts the real one in its https requests.\n\
          - In .env files, write links instead of values: API_KEY=akv://Entry/FIELD, and run `akv run --env-file .env -- COMMAND`\n\
          - An MCP server that needs a key gets it like that, too: links in its env, and `akv run -- COMMAND` to start it.\n\
@@ -221,6 +222,29 @@ fn tools() -> Value {
             "description": "Get the current one-time code (2FA) of an entry, to type it in a login.",
             "inputSchema": { "type": "object", "properties": { "entry": entry, "field": text("Only needed if the entry has several codes") }, "required": ["entry"] },
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        },
+        {
+            "name": "log_in",
+            "description": "Log in to a website in your browser with an entry: it fills in the user name, the password and the one-time code, and presses the button at each step. You don't see the values, so never ask the user to type them for you. Open the login page first. It has to be at one of the hosts of the entry, in Chrome or a relative with its DevTools port open.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "entry": entry,
+                    "browser": text("The DevTools port of your browser, such as 9222, or its address. Only needed if the app doesn't find it by itself"),
+                    "fill": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": { "field": text("A field of the entry"), "selector": text("The CSS selector of its text box") },
+                            "required": ["field", "selector"]
+                        },
+                        "description": "Only for pages that the app doesn't understand, and to sign up: puts each field where you say, and then you press the button"
+                    },
+                    "no_submit": { "type": "boolean", "description": "true to press the button yourself. Until the page moves on, don't take a snapshot of it: it could show the password" }
+                },
+                "required": ["entry"]
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true }
         },
         {
             "name": "test_credentials",
@@ -420,6 +444,12 @@ fn use_tool(name: &str, arguments: &Value) -> Result<String> {
             file: String::new(),
         },
         "get_code" => code_op(text("entry"), text("field"), WAIT)?,
+        "log_in" => Op::Login {
+            entry: text("entry"),
+            browser: arguments["browser"].as_u64().map_or(text("browser"), |port| port.to_string()),
+            spots: serde_json::from_value::<Option<_>>(arguments["fill"].clone()).map_err(|e| Error(format!("fill isn't valid: {e}")))?.unwrap_or_default(),
+            stay: arguments["no_submit"] == true,
+        },
         "test_credentials" => Op::Test { entries: list("entries"), all },
         "check_leaks" => leaks_op(list("paths"))?,
         "clean_file" => clean_op(&text("path"), Some(text("vault")).filter(|v| !v.is_empty()))?,

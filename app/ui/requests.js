@@ -17,6 +17,8 @@ const THIS = {
   fetch: web, send: web, delete: web, pull: code, push: code, run: ['command', 'If the command runs a script, the script can change.'],
   login: ['login'], sign: ['kind of signature'], code: ['code'], see: ['value'], change: ['change', 'The value can be different each time.'],
 };
+/** What it means to log in to a website in the browser of an agent. */
+export const IN_BROWSER = 'The app types the values in the page, and the agent isn’t told them. It controls that browser, though, so a bad one could still read them there.';
 /** For how long it can be allowed. “Only this” needs something that stays the same. What's handled with care goes on asking, and so does what a project doesn't need. */
 export const waysToLast = (options, requests) => options.filter(([key]) =>
   (key !== 'same' || (requests.length > 0 && requests.every(({ same }) => same))) && (key !== 'always' || !requests.some(({ isCareful, outside }) => isCareful || outside)));
@@ -185,11 +187,11 @@ const cards = {
   },
 
   access(request) {
-    const { entryName, vaultName, newHost, capabilities } = request;
+    const { entryName, vaultName, newHost, capabilities, site } = request;
     const message = messageBox();
     const scope = select([['entry', `Only ${entryName}`], ['vault', `Everything in ${vaultName}`]], 'entry', null, { hidden: true, 'aria-label': 'For what' });
     const why = whyOnce(request);
-    const [thing, change] = THIS[capabilities[0]] ?? [];
+    const [thing, change] = site ? ['website'] : THIS[capabilities[0]] ?? [];
     const only = h('p', { class: 'hint', hidden: true }, 'It won’t ask again to do this: ', h('code', {}, request.same), change && `. ${change}`);
     const lasts = select(waysToLast(LASTS, [request]).map(([key, label]) => [key, key === 'same' ? `Always, but only this ${thing}` : label]), 'once', null, { hidden: Boolean(why), 'aria-label': 'For how long', onchange: () => {
       scope.hidden = request.isCareful || Boolean(request.outside) || ['once', 'same'].includes(lasts.value);
@@ -204,7 +206,7 @@ const cards = {
       request.directory && h('p', { class: 'path' }, request.directory),
       newHost && h('p', { class: 'banner' }, h('strong', {}, newHost), ' isn’t on the list of this entry. Refuse if you don’t recognize it.'),
       request.outside && h('p', { class: 'banner' }, notNeeded(request.outside)),
-      capabilities.map((key) => h('p', { class: 'hint' }, `${CAPABILITIES[key][0]}: ${CAPABILITIES[key][1]}`)),
+      site ? h('p', { class: 'hint' }, IN_BROWSER) : capabilities.map((key) => h('p', { class: 'hint' }, `${CAPABILITIES[key][0]}: ${CAPABILITIES[key][1]}`)),
       why && h('p', { class: 'hint' }, why),
       request.isCareful && !why && h('p', { class: 'hint' }, WITH_CARE),
       request.allowed > 1 && !newHost && h('p', { class: 'hint' }, `You’ve already allowed it ${request.allowed} times.`),

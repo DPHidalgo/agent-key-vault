@@ -16,7 +16,9 @@ use std::{
 };
 
 use akv_core::{
-    Error, Result, bail, git, ipc,
+    Error, Result, bail,
+    browser::Spot,
+    git, ipc,
     model::{Capability, Field, FieldKind, LARGEST_FILE, OAuth, Scopes, Verdict},
     oauth,
     otp::Otp,
@@ -72,6 +74,13 @@ USE
 
   akv code ENTRY [FIELD]
       Prints the current one-time code.
+
+  akv login ENTRY [--browser PORT] [--fill FIELD=SELECTOR]... [--no-submit]
+      Logs in to a website in your browser: fills in the user name, the password and the one-time code,
+      and presses the button at each step. Open the login page first. It has to be at one of the hosts of
+      the entry, in Chrome or a relative started with --remote-debugging-port. If the app doesn't find
+      it by itself, say its port. --fill puts a field where a CSS selector says, for odd pages and new
+      accounts, and then you press the button. With --no-submit, too.
 
   akv get ENTRY FIELD
       Prints a value. Off unless the user allowed it for this entry.
@@ -195,6 +204,7 @@ fn main() -> ExitCode {
         "test" => test(rest, wait),
         "renew" => rest.exactly("akv renew ENTRY").and_then(|[entry]| message(&ask(Op::Renew { entry }, wait)?)),
         "code" => code(rest, wait),
+        "login" => login(rest, wait),
         "get" => rest.exactly("akv get ENTRY FIELD").and_then(|[entry, field]| {
             std::io::stdout().write_all(&ask(Op::Get { entry, field }, wait)?.values.unwrap_or_default()[0].bytes())?;
             Ok(0)
@@ -625,6 +635,25 @@ fn code(arguments: Arguments, wait: u64) -> Result<u8> {
         eprintln!("akv: {message}");
     }
     Ok(0)
+}
+
+fn login(mut arguments: Arguments, wait: u64) -> Result<u8> {
+    let (mut names, mut browser, mut spots, mut stay) = (Vec::new(), String::new(), Vec::new(), false);
+    while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            "--browser" => browser = arguments.value("--browser")?,
+            "--fill" => {
+                let text = arguments.value("--fill")?;
+                let (field, selector) = text.split_once('=').ok_or_else(|| Error("--fill takes FIELD=CSS_SELECTOR.".into()))?;
+                spots.push(Spot { field: field.into(), selector: selector.into() });
+            }
+            "--no-submit" => stay = true,
+            option if option.starts_with('-') => bail!("Unknown option {option}."),
+            _ => names.push(argument),
+        }
+    }
+    let [entry] = names.try_into().map_err(|_| Error("Usage: akv login ENTRY [--browser PORT] [--fill FIELD=SELECTOR]... [--no-submit]".into()))?;
+    message(&ask(Op::Login { entry, browser, spots, stay }, wait)?)
 }
 
 /// `Customers=read,write`, or just `Customers`.

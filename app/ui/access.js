@@ -17,7 +17,7 @@ const GROUPS = {
     sign: ['Sign as you', 'Put your signature on commits, tags or files. The key stays in the app.'],
   },
   'Everything else': {
-    run: ['Run commands', 'The command receives the values. They’re hidden in its output, but a program could still leak them.'],
+    run: ['Run commands', 'The command receives the values. They’re hidden in its output, but a program could still leak them. Logging in to websites needs this too.'],
     code: ['Read one-time codes', 'Only the current code, never its setup.'],
     change: ['Save and describe', 'New values, descriptions and new entries. Earlier values are kept.'],
     see: ['See the values', 'The agent reads them, so they end up in its conversation.'],

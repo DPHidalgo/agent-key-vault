@@ -1,6 +1,7 @@
 //! What agents read about entries. Never values.
 
 use akv_core::{
+    browser::Login,
     hub::quoted,
     leaks::Place,
     model::{Capability, Decision, Exception, FieldKind, Verdict},
@@ -245,6 +246,12 @@ pub fn entry(entry: &Summary) -> String {
     }
     if entry.fields.iter().any(|f| f.kind == FieldKind::Otp) {
         examples.push(format!("akv code {name}"));
+    }
+    // Nobody logs in at the address of an API.
+    let has_password = Login::of(entry.fields.iter().map(|f| (f.name.as_str(), f.kind))).password.is_some();
+    if has_password && entry.hosts.iter().any(|host| !host.starts_with("api.")) {
+        examples.push(format!("akv login {name}"));
+        examples.push("  With the login page open in your browser".into());
     }
     part("Examples", examples);
     text
