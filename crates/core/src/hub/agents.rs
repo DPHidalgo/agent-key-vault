@@ -1162,10 +1162,10 @@ impl Hub {
         };
         let hidden = plan.hidden().join(", ");
         let Some((known_vault, title)) = plan.title() else {
-            return stop(if hidden.is_empty() {
-                "There are no keys in plain text in that file.".into()
-            } else {
-                format!("The keys in that file belong to entries you can't use: {hidden}.")
+            return stop(match &plan.stuck[..] {
+                _ if !hidden.is_empty() => format!("The keys in that file belong to entries you can't use: {hidden}."),
+                [] => "There are no keys in plain text in that file.".into(),
+                stuck => format!("A link only works in the environment of a command, so these keys have to stay: {}.", stuck.join(", ")),
             });
         };
         let (vault, title) = {
@@ -1176,8 +1176,10 @@ impl Hub {
         };
         let name = vault.map_or(title.clone(), |v| format!("{v}/{title}"));
         let short = scan::short(path, &self.user);
-        let action = format!("Move the keys in {short} to the vault, and leave links in their place:\n{}", guard::list(&plan.names()));
-        let digest = digest(&(caller.agent, "clean", path, &name, plan.names()));
+        let is_env = scan::is_env_file(path);
+        let what = if is_env { "and leave links in their place" } else { "leave links in their place, and start those servers with akv" };
+        let action = format!("Move the keys in {short} to the vault, {what}:\n{}", guard::list(&plan.names));
+        let digest = digest(&(caller.agent, "clean", path, &name, &plan.names));
         let need = Need {
             entry: &name,
             capabilities: vec![Capability::Change],
@@ -1191,15 +1193,20 @@ impl Hub {
         let permit = self.authorize(caller, &need)?;
         self.begin(caller, std::slice::from_ref(&permit), &digest)?;
         // The person may have taken a while, so look at the file again.
-        let plan = self.lock_state().plan(path, &self.user, caller.agent)?;
+        let mut plan = self.lock_state().plan(path, &self.user, caller.agent)?;
+        let stuck = std::mem::take(&mut plan.stuck).join(", ");
         let cleaned = self.clean(plan, &permit.vault, caller.agent)?;
         self.used(caller, &[permit], &action, "Saved");
-        let mut message = format!(
-            "{} moved to {}. {short} has links now, so start the program with `akv run --env-file {} -- COMMAND`. The user can undo it in the app.",
-            guard::list(&cleaned.names),
-            guard::list(&cleaned.entries),
-            path.file_name().unwrap_or_default().to_string_lossy()
-        );
+        let next = if is_env {
+            format!("so start the program with `akv run --env-file {} -- COMMAND`", path.file_name().unwrap_or_default().to_string_lossy())
+        } else {
+            "and akv starts those servers from the next session on, once the user allows each one".into()
+        };
+        let (names, entries) = (guard::list(&cleaned.names), guard::list(&cleaned.entries));
+        let mut message = format!("{names} moved to {entries}. {short} has links now, {next}. The user can undo it in the app.");
+        if !stuck.is_empty() {
+            message += &format!(" Still in plain text, because a link only works in the environment of a command: {stuck}.");
+        }
         if !hidden.is_empty() {
             message += &format!(" Still in plain text, because they belong to entries you can't use: {hidden}.");
         }

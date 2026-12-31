@@ -6,7 +6,6 @@ use zeroize::Zeroizing;
 
 use super::*;
 use crate::{
-    dotenv,
     leaks::{Finder, Progress, Search, Secret},
     scan,
     sign::Key as PrivateKey,
@@ -206,11 +205,11 @@ impl Hub {
         let ours = self.ours();
         let search = Search { paths: &[], home: &self.user, since: 0, conversations: false, gently: false, ours: &ours };
         let found = Finder::new(secrets).map(|finder| search.run(&finder, &Progress::default()).leaks).unwrap_or_default();
-        let texts: Vec<_> = scan::env_files(&self.user).into_iter().filter_map(|p| Some((fs::read_to_string(&p).ok()?, p))).collect();
+        let texts: Vec<_> = scan::linkable(&self.user).into_iter().filter_map(|p| Some((fs::read_to_string(&p).ok()?, p))).collect();
 
         let mut state = self.lock_state();
         let points_here = |(name, value): &(String, String)| state.follow(name, value).is_some_and(|(entry, _)| entry.id == id);
-        let linked = texts.iter().filter(|(text, _)| dotenv::parse(text).iter().any(points_here)).map(|(_, p)| scan::short(p, &self.user)).collect();
+        let linked = texts.iter().filter(|(text, path)| guard::values(path, text).iter().any(points_here)).map(|(_, p)| scan::short(p, &self.user)).collect();
         let places = found.iter().filter_map(|leak| state.exposed(leak, &self.user)).collect();
         state.add_leaks(found);
         drop(state);

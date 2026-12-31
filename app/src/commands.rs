@@ -14,6 +14,7 @@ use akv_core::{
     hub::{Answer, Changed, Hub, NightChoice, Settings, Sheet, Users, View, random_text},
     model::{Access, Capability, Entry, Field, FieldKind, Icon, Tested},
     otp::Otp,
+    paths,
     programs::{self, Candidate, Proof},
     proto::{Finding, Outcome, Step},
     scan::{self, Found},
@@ -93,7 +94,7 @@ commands! {
     clean_env(path: PathBuf, vault: Option<String>) -> Vec<String> { hub => hub.clean_env(&path, vault.as_deref()) }
     undo_clean(path: PathBuf) { hub => hub.undo_clean(&path) }
     leave_env(path: PathBuf) { hub => hub.leave_env(&path) }
-    set_commit_hook(on: bool) { _hub => git::set_hook(&crate::tool(), on) }
+    set_commit_hook(on: bool) { _hub => git::set_hook(&paths::tool(), on) }
     start_night(until: u64, choice: NightChoice) { hub => hub.start_night(until, choice) }
     stop_night() { hub => hub.stop_night() }
     resume(agent: String) { hub => hub.resume(&agent) }
@@ -153,7 +154,7 @@ fn view(app: AppHandle, hub: App<'_>) -> Screen {
         notifications_blocked: alerts::are_blocked(),
         connections: connect::agents(),
         version: updates::CURRENT,
-        tool: crate::tool(),
+        tool: paths::tool(),
     }
 }
 
@@ -369,7 +370,7 @@ fn go(app: AppHandle, page: String) {
 /// Whether git checks every commit. It takes a moment, so it isn't part of [`view`].
 #[tauri::command(async)]
 fn commit_hook() -> git::Hook {
-    git::hook(&crate::tool())
+    git::hook(&paths::tool())
 }
 
 /// The page has the rescue sheet on it. It goes straight to the system's own window for printing.

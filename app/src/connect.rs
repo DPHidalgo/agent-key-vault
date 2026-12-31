@@ -2,7 +2,7 @@
 
 use std::process::{Command, Stdio};
 
-use akv_core::{Error, Result, bail};
+use akv_core::{Error, Result, bail, paths};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -13,7 +13,7 @@ pub struct Agent {
 }
 
 pub fn agents() -> Vec<Agent> {
-    let tool = quoted(&crate::tool().to_string_lossy());
+    let tool = quoted(&paths::tool().to_string_lossy());
     vec![
         Agent { id: "claude", name: "Claude Code", command: format!("claude mcp add --scope user agent-key-vault -- {tool} mcp") },
         Agent { id: "codex", name: "Codex", command: format!("codex mcp add agent-key-vault -- {tool} mcp") },
@@ -23,7 +23,7 @@ pub fn agents() -> Vec<Agent> {
 
 /// Runs the agent's own setup command. Uses the person's shell, because apps don't get their PATH.
 pub fn connect(id: &str) -> Result<String> {
-    stays_put()?;
+    paths::lasting_tool()?;
     let agent = agents().into_iter().find(|a| a.id == id && id != "other").ok_or_else(|| Error("Copy the command instead.".into()))?;
     let mut shell = if cfg!(windows) {
         let mut shell = Command::new("cmd");
@@ -46,23 +46,14 @@ pub fn connect(id: &str) -> Result<String> {
     bail!("{reason}")
 }
 
-/// macOS runs an app from a temporary copy until it's moved out of the disk image or Downloads.
-fn stays_put() -> Result<()> {
-    let path = crate::tool().to_string_lossy().into_owned();
-    if cfg!(target_os = "macos") && (path.contains("/AppTranslocation/") || path.starts_with("/Volumes/")) {
-        bail!("Move Agent Key Vault to Applications and open it from there first.")
-    }
-    Ok(())
-}
-
 fn quoted(path: &str) -> String {
     if cfg!(windows) { format!("\"{path}\"") } else { format!("'{}'", path.replace('\'', r"'\''")) }
 }
 
 #[cfg(unix)]
 pub fn install_tool() -> Result<String> {
-    stays_put()?;
-    let folder = akv_core::paths::user_home().join(".local/bin");
+    let tool = paths::lasting_tool()?;
+    let folder = paths::user_home().join(".local/bin");
     let link = folder.join("akv");
     std::fs::create_dir_all(&folder)?;
     match std::fs::read_link(&link) {
@@ -70,14 +61,14 @@ pub fn install_tool() -> Result<String> {
         _ if link.exists() => bail!("There's already something else at {}.", link.display()),
         _ => {}
     }
-    std::os::unix::fs::symlink(crate::tool(), &link)?;
+    std::os::unix::fs::symlink(tool, &link)?;
     Ok(format!("Added {}.", link.display()))
 }
 
 #[cfg(windows)]
 pub fn install_tool() -> Result<String> {
     // Adds the app's folder to the person's PATH, once.
-    let folder = crate::tool().parent().map(|p| p.to_string_lossy().replace('\'', "''")).unwrap_or_default();
+    let folder = paths::tool().parent().map(|p| p.to_string_lossy().replace('\'', "''")).unwrap_or_default();
     let script = format!(
         "$p = [Environment]::GetEnvironmentVariable('Path', 'User'); if (($p -split ';') -notcontains '{folder}') {{ [Environment]::SetEnvironmentVariable('Path', ($p.TrimEnd(';') + ';{folder}').TrimStart(';'), 'User') }}"
     );

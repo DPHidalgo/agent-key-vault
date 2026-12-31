@@ -1,4 +1,5 @@
-//! Runs a command with values in its environment and hides them in its output, or with fake ones.
+//! Runs a command with values in its environment and hides them in its output, or with fake ones. They come from entries,
+//! and from links in a file or in the environment this was started with, such as the one that an agent gives its MCP servers.
 
 use std::{
     collections::BTreeMap,
@@ -37,18 +38,25 @@ pub fn run(mut arguments: Arguments, wait: u64) -> Result<u8> {
     }
     let mut variables = BTreeMap::new();
     let mut references = Vec::new();
+    // What a file says goes before what was already there, and the last file before the others.
+    let mut said: BTreeMap<_, _> = std::env::vars_os().filter_map(|(n, v)| Some((n.into_string().ok()?, v.into_string().ok()?))).collect();
+    said.retain(|_, value| value.starts_with("akv://"));
     for path in env_files {
         let text = std::fs::read_to_string(&path).map_err(|e| Error(format!("Couldn't read {path}: {e}")))?;
-        for (name, value) in dotenv::parse(&text) {
-            match dotenv::reference(&name, &value) {
-                Some(reference) => references.push(reference),
-                None if value.starts_with("akv://") => bail!("{name} should look like akv://Entry/FIELD."),
-                None => _ = variables.insert(name, value),
-            }
+        said.extend(dotenv::parse(&text));
+    }
+    for (name, value) in said {
+        match dotenv::reference(&name, &value) {
+            Some(reference) => references.push(reference),
+            None if value.starts_with("akv://") => bail!("{name} should look like akv://Entry/FIELD."),
+            None => _ = variables.insert(name, value),
         }
     }
-    if command.is_empty() || (entries.is_empty() && references.is_empty()) {
+    if command.is_empty() {
         bail!("Usage: akv run -e ENTRY -- COMMAND");
+    }
+    if entries.is_empty() && references.is_empty() {
+        bail!("Nothing says what the command needs: use -e ENTRY, --env-file FILE, or a link in its environment, such as KEY=akv://Entry/FIELD.");
     }
     let directory = std::env::current_dir()?.to_string_lossy().into_owned();
     let called = command.clone();

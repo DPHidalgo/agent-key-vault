@@ -10,7 +10,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    dotenv,
+    dotenv, mcp,
     model::{Field, FieldKind, Tested, field_name},
     services::{self, Service, recognize},
     sign, ssh,
@@ -48,7 +48,7 @@ pub fn look(paths: &[PathBuf], home: &Path, environment: impl Iterator<Item = (S
     let mut walk = Walk { files: vec![], deadline: Instant::now() + LONGEST_LOOK, late: false };
     let mut skipped = Vec::new();
     if paths.is_empty() {
-        walk.files.extend(PROFILES.iter().map(|name| home.join(name)).filter(|p| p.is_file()));
+        walk.files.extend(PROFILES.iter().map(|name| home.join(name)).filter(|p| p.is_file()).chain(mcp::of_person(home)));
         for folder in [".config", ".appstoreconnect", ".private_keys", "private_keys"] {
             walk.folder(&home.join(folder), DEEPEST - 3, true);
         }
@@ -71,7 +71,7 @@ pub fn look(paths: &[PathBuf], home: &Path, environment: impl Iterator<Item = (S
     let mut groups = Groups::default();
     let mut seen = std::collections::BTreeSet::new();
     for path in walk.files.iter().filter(|p| seen.insert((*p).clone())) {
-        if fs::metadata(path).is_ok_and(|m| m.len() <= LARGEST_FILE)
+        if fs::metadata(path).is_ok_and(|m| m.len() <= largest(path))
             && let Ok(text) = fs::read_to_string(path)
         {
             read(path, &text, home, &mut groups);
@@ -85,12 +85,18 @@ pub fn look(paths: &[PathBuf], home: &Path, environment: impl Iterator<Item = (S
     Looked { found: groups.finish(), skipped, ran_out_of_time: walk.late }
 }
 
-/// The `.env` files in the person's projects.
-pub(crate) fn env_files(home: &Path) -> Vec<PathBuf> {
-    let mut walk = Walk { files: vec![], deadline: Instant::now() + LONGEST_LOOK, late: false };
+/// Files where a link can take the place of a key: the `.env` ones in the person's projects, and the settings of agents.
+pub(crate) fn linkable(home: &Path) -> Vec<PathBuf> {
+    let mut walk = Walk { files: mcp::of_person(home), deadline: Instant::now() + LONGEST_LOOK, late: false };
     walk.projects(home);
-    walk.files.retain(|path| is_env_file(path) && path.to_str().is_some());
+    let mut seen = std::collections::BTreeSet::new();
+    walk.files.retain(|path| (is_env_file(path) || mcp::is_settings(path)) && path.to_str().is_some() && seen.insert(path.clone()));
     walk.files
+}
+
+/// Some agents keep more than settings in theirs.
+pub(crate) fn largest(path: &Path) -> u64 {
+    if mcp::is_settings(path) { mcp::LARGEST } else { LARGEST_FILE }
 }
 
 /// The credentials in one file that has already been read.
@@ -117,13 +123,9 @@ const PROFILES: &[&str] = &[
     ".netrc",
     ".npmrc",
     ".pypirc",
-    ".claude.json",
     ".aws/credentials",
-    ".codex/config.toml",
     ".codex/auth.json",
-    ".cursor/mcp.json",
     ".gemini/.env",
-    ".gemini/settings.json",
     ".gradle/gradle.properties",
     ".cargo/credentials.toml",
     ".claude/settings.json",
@@ -225,10 +227,11 @@ fn is_interesting(path: &Path) -> bool {
     }
     let exact = [".envrc", ".npmrc", ".dev.vars", ".mcp.json", "mcp.json", "credentials.json", "local.properties", "auth.json"];
     let is_secrets = name.starts_with("secrets.") || name.starts_with(".secrets");
-    name == ".env" || name.starts_with(".env.") || name.ends_with(".env") || name.ends_with(".p8") || is_secrets || exact.contains(&&*name)
+    let is_env = name == ".env" || name.starts_with(".env.") || name.ends_with(".env");
+    is_env || name.ends_with(".p8") || is_secrets || exact.contains(&&*name) || mcp::is_settings(path)
 }
 
-/// Where a link can take the place of a value, because `akv run` reads them.
+/// Where a link can take the place of any value, because `akv run` reads them.
 pub(crate) fn is_env_file(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
     is_interesting(path) && (name == ".env" || name.starts_with(".env.") || name.ends_with(".env"))
@@ -298,16 +301,20 @@ fn read(path: &Path, text: &str, home: &Path, groups: &mut Groups) {
         }
         return;
     }
-    if let Ok(json) = serde_json::from_str::<serde_json::Value>(text)
-        && (json.is_object() || json.is_array())
+    if (mcp::is_settings(path) || !file.ends_with(".toml"))
+        && let Some(texts) = mcp::texts(path, text)
     {
-        from_json(&json, &mut Vec::new(), &mut |path: &[String], value: &str| {
+        for (path, value) in texts {
             let name = path.last().map(String::as_str).unwrap_or_default();
+            // This one is also where Claude Code writes down whatever it wants to remember.
+            if file == ".claude.json" && !path.iter().any(|part| part == "mcpServers") && name != "primaryApiKey" {
+                continue;
+            }
             // The names above say more than the name itself: mcpServers, stripe, env, API_KEY.
             let above = path[..path.len().saturating_sub(1)].iter().rfind(|p| !["env", "headers"].contains(&p.as_str())).cloned().unwrap_or_default();
-            let value = ["Bearer ", "Token ", "Basic "].iter().find_map(|start| value.strip_prefix(start)).unwrap_or(value);
+            let value = ["Bearer ", "Token ", "Basic "].iter().find_map(|start| value.strip_prefix(start)).unwrap_or(&value);
             add(if name == "Authorization" { "TOKEN" } else { name }, value, &above, &format!("{source} {}", path.join(" ")));
-        });
+        }
         return;
     }
     if is_env_file(path) {
@@ -373,21 +380,6 @@ fn ssh_key(path: &Path, text: &str, source: String, home: &Path) -> Option<Found
     Some(Found { name: format!("SSH key {file}"), fields, sources: vec![source], is_ssh: true, hosts, ..Default::default() })
 }
 
-fn from_json(value: &serde_json::Value, path: &mut Vec<String>, add: &mut impl FnMut(&[String], &str)) {
-    match value {
-        serde_json::Value::Object(map) => {
-            for (name, inner) in map {
-                path.push(name.clone());
-                from_json(inner, path, add);
-                path.pop();
-            }
-        }
-        serde_json::Value::Array(items) => items.iter().for_each(|inner| from_json(inner, path, add)),
-        serde_json::Value::String(text) => add(path, text),
-        _ => {}
-    }
-}
-
 /// `NAME=value`, `export NAME="value"`, `name: value` and `name = 'value'`.
 fn pair(line: &str) -> Option<(String, String)> {
     let line = line.strip_prefix("set -gx ").map_or(line.to_string(), |rest| rest.replacen(' ', "=", 1));
@@ -418,7 +410,7 @@ fn words(name: &str) -> Vec<String> {
     words
 }
 
-fn is_secret_name(name: &str) -> bool {
+pub(crate) fn is_secret_name(name: &str) -> bool {
     const SECRET: &[&str] = &["KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASS", "PASSPHRASE", "CREDENTIAL", "CREDENTIALS", "AUTHTOKEN", "PAT"];
     const PLAIN: &[&str] = &[
         "PUBLIC",
@@ -445,7 +437,7 @@ fn is_secret_name(name: &str) -> bool {
     words.iter().any(|w| SECRET.contains(&w.as_str())) && !words.iter().any(|w| PLAIN.contains(&w.as_str()))
 }
 
-fn is_real(value: &str) -> bool {
+pub(crate) fn is_real(value: &str) -> bool {
     let lower = value.to_lowercase();
     let is_placeholder = ["your", "example", "xxxx", "changeme", "change_me", "placeholder", "replace", "process.env", "...", "***", "todo", "dummy", "insert"];
     let is_reference = ["$", "<", "{", "akv://", "op://", "/", "~", "./", "../", "file:"].iter().any(|start| value.starts_with(start));

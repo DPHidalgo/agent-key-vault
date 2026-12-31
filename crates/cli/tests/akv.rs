@@ -132,6 +132,12 @@ fn runs_commands_and_hides_values() {
     let env = env.to_str().unwrap();
     assert_eq!(app.akv(&run(&["--env-file", env], &print_variable("TOKEN"))).1, "[TOKEN hidden]\n");
     assert_eq!(app.akv(&run(&["--env-file", env], &print_variable("PLAIN"))).1, "visible\n");
+    // Links can also come with the environment, but what a file says goes first.
+    let inherited = |options: &[&str], link: &str| finish(app.command(&run(options, &print_variable("TOKEN"))).env("TOKEN", link).output().unwrap());
+    assert_eq!(inherited(&[], "akv://Main/Open/API_KEY"), (0, "[TOKEN hidden]\n".into()));
+    assert_eq!(inherited(&["--env-file", env], "akv://Main/Nothing/KEY").1, "[TOKEN hidden]\n");
+    assert!(inherited(&[], "akv://Open").1.contains("TOKEN should look like akv://Entry/FIELD"));
+    assert!(app.akv(&run(&[], &secret)).1.contains("Nothing says what the command needs"));
 
     let (code, path) = app.akv(&run(&["-e", "Open", "--file", "API_KEY"], &secret));
     assert!(code == 0 && path.contains("akv-") && !Path::new(path.trim()).exists(), "{path}");
@@ -506,6 +512,44 @@ fn finds_copies_and_cleans_env_files() {
     assert!(text.starts_with("PORT=3000\nKEY=akv://Main/") && !text.contains(SECRET), "{text}");
     let env = env.to_str().unwrap();
     assert!(app.akv(&["clean", env]).1.contains("no keys in plain text"));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_mcp_server_gets_its_keys_from_links() {
+    use std::io::{BufRead, BufReader};
+    let app = app(tool());
+    let mut seo = Entry::new("Seo");
+    let password = "0f1e2d3c4b5a69788796";
+    seo.set("PASSWORD", password, FieldKind::Secret, 0);
+    seo.access = [(Run, Decision::Always), (Change, Decision::Always)].into();
+    app.hub.save_entry(&app.vault, seo).unwrap();
+    let settings = app.folder.path().join(".mcp.json");
+    let script = "while read line; do echo \"$line $PASSWORD ${#PASSWORD}\"; done";
+    let server = serde_json::json!({ "command": "sh", "args": ["-c", script], "env": { "PASSWORD": password } });
+    std::fs::write(&settings, serde_json::to_string_pretty(&serde_json::json!({ "mcpServers": { "seo": server } })).unwrap()).unwrap();
+    let (code, text) = app.akv(&["clean", settings.to_str().unwrap(), "--wait", "5"]);
+    assert!(code == 0 && text.contains("PASSWORD of seo moved to Main/Seo") && text.contains("akv starts those servers"), "{text}");
+
+    // An agent does exactly what the file says, and waits for each answer before it sends anything else.
+    let text = std::fs::read_to_string(&settings).unwrap();
+    assert!(!text.contains(password), "{text}");
+    let seo = &serde_json::from_str::<serde_json::Value>(&text).unwrap()["mcpServers"]["seo"];
+    let words = seo["args"].as_array().unwrap().iter().map(|word| word.as_str().unwrap());
+    let folders: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect();
+    let path = std::env::join_paths([tool().parent().unwrap().to_path_buf()].into_iter().chain(folders)).unwrap();
+    let mut server = Command::new(seo["command"].as_str().unwrap());
+    server.args(words).env("PATH", path).env("PASSWORD", seo["env"]["PASSWORD"].as_str().unwrap()).env("AKV_HOME", app.folder.path());
+    let mut server = server.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let (mut input, mut output) = (server.stdin.take().unwrap(), BufReader::new(server.stdout.take().unwrap()));
+    for word in ["one", "two"] {
+        writeln!(input, "{word}").unwrap();
+        let mut answer = String::new();
+        output.read_line(&mut answer).unwrap();
+        assert_eq!(answer, format!("{word} [PASSWORD hidden] {}\n", password.len()));
+    }
+    drop(input);
+    assert!(server.wait().unwrap().success());
 }
 
 #[test]

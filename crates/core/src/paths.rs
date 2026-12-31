@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::{Result, bail};
+
 /// Moves everything somewhere else, for tests.
 pub fn overridden() -> Option<PathBuf> {
     std::env::var_os("AKV_HOME").map(PathBuf::from)
@@ -50,6 +52,26 @@ pub fn endpoint(home: &Path) -> PathBuf {
 /// The one Git and SSH connect to.
 pub fn ssh_endpoint(home: &Path) -> PathBuf {
     if cfg!(windows) { PathBuf::from(format!("{}-ssh", endpoint(home).display())) } else { home.join("ssh.sock") }
+}
+
+/// The `akv` tool that came with this app.
+pub fn tool() -> PathBuf {
+    let app = std::env::current_exe().unwrap_or_default();
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("APPDIR").is_some_and(|folder| app.starts_with(folder)) {
+        return home().join("akv");
+    }
+    app.with_file_name(format!("akv{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// The same, to write it in the settings of other programs. macOS runs an app from a temporary copy until it's moved out
+/// of the disk image or Downloads.
+pub fn lasting_tool() -> Result<PathBuf> {
+    let tool = tool();
+    if cfg!(target_os = "macos") && (tool.to_string_lossy().contains("/AppTranslocation/") || tool.starts_with("/Volumes")) {
+        bail!("Move Agent Key Vault to Applications and open it from there first.")
+    }
+    Ok(tool)
 }
 
 #[derive(Serialize, Clone, Debug)]

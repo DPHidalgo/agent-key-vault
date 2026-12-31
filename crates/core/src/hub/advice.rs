@@ -28,7 +28,7 @@ pub enum Suggestion {
         id: String,
         report: NightReport,
     },
-    /// Keys in `.env` files.
+    /// Keys in `.env` files and in the settings of agents.
     Loose {
         id: String,
         files: Vec<guard::Loose>,

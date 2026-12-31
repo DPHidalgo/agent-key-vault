@@ -375,7 +375,7 @@ pub fn leaks(found: &[Sighting]) -> String {
         text += &format!("  {place}  {what}{}{times}\n", if leak.is_old { ", the old value" } else { "" });
     }
     if found.iter().any(|l| l.place == Place::Env) {
-        text += "In a .env file, `akv clean FILE` swaps the keys for links.\n";
+        text += "In a .env file, or in what an agent starts its MCP servers with, `akv clean FILE` swaps the keys for links.\n";
     }
     if found.iter().any(|l| matches!(l.place, Place::History | Place::Conversation)) {
         text += "The user can cross out the ones in histories and conversations from the app.\n";

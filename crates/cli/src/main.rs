@@ -63,6 +63,8 @@ USE
       --fake gives it made-up values, and the app puts the real ones in its https requests. Each
       request needs the same permission as with `akv http`.
       --env-file reads a .env where values can be links: STRIPE_KEY=akv://Stripe/API_KEY
+      Links in the environment it starts with work too. That's how an MCP server gets its keys:
+      \"command\": \"akv\", \"args\": [\"run\", \"--\", \"npx\", \"stripe-mcp\"], \"env\": {\"STRIPE_KEY\": \"akv://Stripe/API_KEY\"}
       --file writes a field to a temporary file and sets the variable to its path. Certificates and
       other files always go like that.
 
@@ -107,7 +109,9 @@ SAVE
       --save keeps the ones that still work. --save-all also keeps the ones that can't be checked.
 
   akv clean FILE [--vault VAULT]
-      Moves the keys of a .env file to the vault and leaves links in their place. The user can undo it.
+      Moves the keys of a .env file to the vault and leaves links in their place. Also the ones that an agent
+      has in its settings for its MCP servers (.mcp.json, ~/.claude.json, ~/.codex/config.toml and others), and
+      akv starts those servers from then on. The user can undo it.
 
 CHECK
   akv review [--all] [--json]
@@ -437,7 +441,7 @@ pub fn look(paths: &[PathBuf], only: &[String], vault: Option<String>, save: Sav
     }
     let reply = call(Op::Import { vault, found: looked.found, save }, wait.saturating_sub(started.elapsed().as_secs()))?;
     if save != Save::Nothing && reply.pending.is_none() {
-        notes += "The original files haven't been touched. In a .env, a value can become a link: NAME=akv://Entry/FIELD\n";
+        notes += "The original files haven't been touched. `akv clean FILE` puts links in a .env, and in what an agent starts its MCP servers with.\n";
     }
     Ok((reply, notes))
 }
