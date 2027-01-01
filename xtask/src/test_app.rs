@@ -63,7 +63,8 @@ pub fn run() -> Result {
     // An agent that was connected before the app was moved.
     let codex = home.join("user/.codex/config.toml");
     fs::create_dir_all(codex.parent().expect("a folder")).map_err(|e| e.to_string())?;
-    fs::write(&codex, "[mcp_servers.agent-key-vault]\ncommand = \"/gone/akv\"\nargs = [\"mcp\"]\n").map_err(|e| e.to_string())?;
+    let gone = if cfg!(windows) { "C:/gone/akv" } else { "/gone/akv" };
+    fs::write(&codex, format!("[mcp_servers.agent-key-vault]\ncommand = \"{gone}\"\nargs = [\"mcp\"]\n")).map_err(|e| e.to_string())?;
 
     let binary = |name: &str| root().join("target/debug").join(format!("{name}{}", env::consts::EXE_SUFFIX));
     let process = Command::new(binary("agent-key-vault")).env("AKV_HOME", &home).env("AKV_TEST_SCRIPT", &script).stdout(Stdio::piped()).spawn();
@@ -160,7 +161,8 @@ pub fn run() -> Result {
     check(text.contains("Host git.localhost\n"), "The SSH settings say to ask the app", &text)?;
     let git = || fs::read_to_string(app.home.join("user/.gitconfig")).unwrap_or_default();
     let about = fs::read_to_string(app.home.join("git/config")).unwrap_or_default();
-    let is_there = git().contains("git/config\"\n") && about.contains("insteadOf = https://git.localhost/acme/\n") && about.contains("path = person-");
+    let is_there =
+        slashes(&git()).contains("git/config\"\n") && about.contains("insteadOf = https://git.localhost/acme/\n") && about.contains("path = person-");
     check(is_there, "Git knows about the account", &format!("{}\n{about}", git()))?;
     let endpoint = text.split('"').nth(1).unwrap_or_default().replace(r"\\", r"\");
     let output = Command::new(ssh_add).arg("-L").env("SSH_AUTH_SOCK", endpoint).stdin(Stdio::null()).output();
@@ -235,14 +237,11 @@ pub fn run() -> Result {
     check(env.starts_with("PORT=3000\nSESSION_SECRET=akv://") && !env.contains("left-in"), "The .env has a link, and the rest is as it was", &env)?;
     let servers = fs::read_to_string(plain(&app.home).join(".mcp.json")).map_err(|e| e.to_string())?;
     let is_right = [r#""args": ["run", "--", "echo-mcp", "-v"]"#, r#""ECHO_TOKEN": "akv://"#].iter().all(|part| servers.contains(part));
-    check(is_right && servers.contains(&*binary("akv").to_string_lossy()), "The MCP server starts with akv, and gets its key from a link", &servers)?;
+    let tool = slashes(&binary("akv").to_string_lossy());
+    check(is_right && slashes(&servers).contains(&tool), "The MCP server starts with akv, and gets its key from a link", &servers)?;
 
     let text = fs::read_to_string(codex).map_err(|e| e.to_string())?;
-    check(
-        !text.contains("/gone/") && text.contains(&binary("akv").to_string_lossy().replace('\\', "\\\\")),
-        "The agent starts the akv of this app again",
-        &text,
-    )?;
+    check(!text.contains("/gone/") && slashes(&text).contains(&tool), "The agent starts the akv of this app again", &text)?;
     check(git().contains("name = Ana") && git().contains("email = ana@example.com"), "Git knows who the commits are from", &git())?;
     #[cfg(unix)]
     {
@@ -322,6 +321,11 @@ fn said(file: &Path, words: &str) -> Result<String> {
     }
 }
 
+/// Windows writes paths with another separator, and the settings of other programs have each one twice.
+fn slashes(text: &str) -> String {
+    text.replace(r"\\", "/").replace('\\', "/")
+}
+
 fn check(is: bool, what: &str, otherwise: &str) -> Result {
     if !is {
         return Err(format!("FAIL {what}\n{otherwise}"));
@@ -345,9 +349,9 @@ fn say_yes(page: &str) -> Result<String> {
 
 /// Prints what the window's script says until it says `wanted`, and returns that.
 fn until(lines: &Receiver<String>, wanted: &str) -> Result<String> {
-    let deadline = Instant::now() + PATIENCE;
     loop {
-        let line = lines.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|_| format!("FAIL The window never said “{wanted}”."))?;
+        // Each line has its own time, because a slow computer can need a while for all the ones before this.
+        let line = lines.recv_timeout(PATIENCE).map_err(|_| format!("FAIL The window never said “{wanted}”."))?;
         if line.starts_with("FAIL") {
             return Err(line);
         }

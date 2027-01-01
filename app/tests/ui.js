@@ -26,6 +26,8 @@
   };
   const box = () => until('a dialog', () => document.querySelector('dialog[open]'));
   const closed = () => until('the dialog to close', () => !document.querySelector('dialog'));
+  /** Only looks at this card, because the next request can be there at the same moment that it goes. */
+  const answered = (card) => until('the card to go', () => !card.isConnected);
   const text = () => document.body.innerText;
   const labeled = (label, scope = document) => [...scope.querySelectorAll('label')].find((item) => item.querySelector('span')?.textContent.startsWith(label));
 
@@ -97,7 +99,7 @@
     expect(card.innerText.includes('It won’t ask again to do this: GET http://localhost:PORT/first'), 'It says what won’t ask again');
     expect(card.querySelectorAll('select')[1].hidden, 'There’s no way to do it for the whole vault');
     await press('Allow', card);
-    await until('the card to go', () => !document.querySelector('article'));
+    await answered(card);
     // That one goes through from then on, and anything else needs another yes.
     (await until('another request', () => document.querySelector('#go-requests'))).click();
     card = await until('its card', () => [...document.querySelectorAll('article')].find((item) => item.innerText.includes('/second')));
@@ -105,7 +107,7 @@
     type(card.querySelector('select'), 'always');
     expect(!card.querySelectorAll('select')[1].hidden, 'It can be for the whole vault');
     await press('Allow', card);
-    await until('the card to go', () => !document.querySelector('article'));
+    await answered(card);
     await log('ok   A request is approved from its card');
 
     // An agent asks for credentials
@@ -116,7 +118,7 @@
     type(token, 'filled-in-secret');
     type(account, 'account-7');
     card.requestSubmit();
-    await until('the form to go', () => !document.querySelector('article'));
+    await answered(card);
     await until('the new entry', () => buttons().some((item) => item.classList.contains('row-entry') && item.textContent.includes('Weekly')));
     await log('ok   A credentials form is filled in');
 
@@ -141,7 +143,7 @@
     chips[0].click();
     expect(card.querySelector('select').value === '30' && card.querySelector('input[type=number]').value === '5', 'It starts with what the agent said');
     await press('Allow', card);
-    await until('the card to go', () => !document.querySelector('article'));
+    await answered(card);
     (await until('its first use', () => [...document.querySelectorAll('.item.plan')].find((item) => item.textContent.includes('1 / 5')))).click();
     form = await box();
     expect(form.innerText.includes('The report of the week') && form.innerText.includes('Echo') && !form.innerText.includes('Weekly'), 'It says what’s in it');
@@ -163,7 +165,7 @@
     card.querySelector('form').requestSubmit();
     expect((await box()).innerText.includes('Say yes on the page that’s open in your browser'), 'It waits for the person');
     await closed();
-    await until('the card to go', () => !document.querySelector('article'));
+    await answered(card);
     const signedIn = (await invoke('view')).vaults[0].entries.filter(({ name }) => name === 'Music');
     expect(signedIn.length === 1 && signedIn[0].isSignedIn && signedIn[0].renews && !JSON.stringify(signedIn).includes('signed-in-token'), `There’s one entry with the tokens, and the window isn’t given them: ${JSON.stringify(signedIn)}`);
     // By hand, for a service that the app knows
@@ -507,7 +509,8 @@
     card = requestList({ requests: [{ id: 'a-plan', kind: 'organize', agent: 'Codex', trust: 'verified', file: '',
       steps: [planned('rename', 'key1', 'Stripe test'), planned('move', 'key1', 'Client'), planned('rename', 'Other', 'Another'), planned('delete', 'Old', '')] }] });
     document.body.append(card);
-    expect([...card.querySelectorAll('li')].map((item) => item.innerText.replace(/\s+/g, ' ')).join() === 'O Old Delete From Personal,K key1 Move from Personal to Client · Rename to Stripe test,O Other Rename to Another', `One line for each entry: ${card.innerText}`);
+    const changes = [...card.querySelectorAll('li')].map((item) => [...item.querySelectorAll('strong, .badge, small')].map((part) => part.textContent).join(' ')).join(', ');
+    expect(changes === 'Old Delete From Personal, key1 Move from Personal to Client · Rename to Stripe test, Other Rename to Another', `One line for each entry: ${changes}`);
     expect(['wants to tidy up 3 entries', 'can put back what’s deleted', 'about all of it at once'].every((part) => card.innerText.includes(part)), 'It says what it means');
     requestList({ requests: [] });
     card.remove();
@@ -604,7 +607,7 @@
     expect(card.innerText.includes('is stopped') && card.innerText.includes('times in a minute'), 'It says why');
     await until('the buttons', () => getComputedStyle(buttons(card).find((item) => item.textContent === 'Let it go on')).pointerEvents !== 'none');
     await press('Let it go on', card);
-    await until('the card to go', () => !document.querySelector('article'));
+    await answered(card);
     await log('ok   An agent in a loop is stopped, and can go on');
 
     // Agents that can't prove who they are
@@ -626,7 +629,7 @@
     expect(card.innerText.includes('Gemini') && card.querySelector('.proven.told'), 'It’s confirmed, and not by its signature');
     await until('the buttons', () => getComputedStyle(buttons(card).find((item) => item.textContent === 'Allow')).pointerEvents !== 'none');
     await press('Allow', card);
-    await until('the card to go', () => !document.querySelector('article'));
+    await answered(card);
     await log('ok   An agent that can’t prove who it is shows a number');
     // It only gets it when it asks again.
     for (let turn = 0, used = false; !used; turn += 1) {

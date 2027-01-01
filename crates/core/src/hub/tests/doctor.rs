@@ -49,8 +49,10 @@ fn knows_which_agents_can_use_the_vault() {
     app.write(".claude-work/.claude.json", r#"{"mcpServers": {"other": {"command": "npx", "args": ["mcp"]}}}"#);
     // One that can't be told to add a server isn't told about it either.
     app.write(".cursor/mcp.json", r#"{"mcpServers": {"other": {"command": "npx"}}}"#);
-    let lost = "[mcp_servers.vault] # mine\ncommand = \"/gone/akv\"\nargs = [\"mcp\"]\n\n[mcp_servers.shop]\ncommand = \"/gone/akv\"\nargs = [\"run\", \"--\", \"shop\"]\n";
-    let codex = app.write(".codex/config.toml", lost);
+    let gone = if cfg!(windows) { "C:/gone/akv" } else { "/gone/akv" };
+    let lost = "[mcp_servers.vault] # mine\ncommand = \"AKV\"\nargs = [\"mcp\"]\n\n[mcp_servers.shop]\ncommand = \"AKV\"\nargs = [\"run\", \"--\", \"shop\"]\n"
+        .replace("AKV", gone);
+    let codex = app.write(".codex/config.toml", &lost);
     let checks = app.checks("agent");
     assert_eq!(
         checks.iter().map(|check| (check.health, &*check.title)).collect::<Vec<_>>(),
@@ -59,7 +61,7 @@ fn knows_which_agents_can_use_the_vault() {
     assert!(checks[0].target == "claude" && checks[0].fix.starts_with("claude mcp add "), "{checks:?}");
     let checks = app.checks("servers");
     assert_eq!((checks.len(), checks[0].health, &*checks[0].title), (1, Broken, "Codex can't start akv"));
-    assert_eq!(checks[0].detail, "~/.codex/config.toml starts shop and vault with /gone/akv, which isn't there any more.");
+    assert_eq!(checks[0].detail, format!("~/.codex/config.toml starts shop and vault with {gone}, which isn't there any more."));
     assert_eq!(Path::new(&checks[0].target), codex);
 
     // The app puts its own there, and only in files it knows.
@@ -69,7 +71,7 @@ fn knows_which_agents_can_use_the_vault() {
         !now.contains("/gone/") && now.starts_with("[mcp_servers.vault] # mine\ncommand = ") && now.ends_with("args = [\"run\", \"--\", \"shop\"]\n"),
         "{now}"
     );
-    let other = app.write("code/config.toml", lost);
+    let other = app.write("code/config.toml", &lost);
     assert!(app.hub.repair_servers(&other).is_err() && fs::read_to_string(&other).unwrap() == lost);
 }
 

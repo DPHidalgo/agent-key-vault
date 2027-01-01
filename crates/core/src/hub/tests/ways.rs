@@ -741,7 +741,7 @@ fn git_knows_each_account() {
     app.hub.refresh();
     assert_eq!(settings() + &ours(), "");
     app.hub.set_settings(Settings { ssh: true, ..app.hub.settings() }).unwrap();
-    assert!(settings().contains(&format!("path = \"{}\"", home.join("git/config").display()).replace('\\', "\\\\")), "{}", settings());
+    assert!(settings().contains(&format!("path = \"{}\"", home.join("git").join("config").display()).replace('\\', "\\\\")), "{}", settings());
     for (address, reached) in [
         ("https://code.example.com/team/", "ssh://git@code.example.com:2222/team/"),
         ("https://Octocat@github.com/octocat/", "git@github.com:octocat/"),
