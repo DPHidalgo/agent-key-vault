@@ -1,12 +1,16 @@
 //! Services this app knows: where their keys go, how to recognize them and how to check they still work
 //! with a request that changes nothing and costs nothing.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 use serde_json::json;
 
 use crate::{
+    http,
     model::{Entry, Field, FieldKind, Icon, Renew, Sign, Verdict, WebRequest},
-    proto::HttpAnswer,
+    oauth::{self, ACCESS_TOKEN},
+    proto::{Auth, HttpAnswer},
 };
 
 /// `KEY` in a test stands for the field with the key. `LOGIN` and `PASSWORD` stand for the fields with a user, or an
@@ -173,6 +177,26 @@ const fn const_get(url: &'static str, headers: &'static [(&'static str, &'static
     Test { method: "GET", url, headers, body: "", works: "", limited: "" }
 }
 
+impl Test {
+    fn takes(&self, what: &str) -> bool {
+        self.url.contains(what) || self.headers.iter().any(|(_, value)| value.contains(what))
+    }
+}
+
+const FAL: &[(&str, &str)] = &[("Authorization", "Key {{KEY}}")];
+
+/// How the services without a test take their key, by where they live.
+const WAYS: &[(&str, &[(&str, &str)])] = &[
+    ("api.perplexity.ai", BEARER),
+    ("fal.run", FAL),
+    ("queue.fal.run", FAL),
+    ("rest.fal.ai", FAL),
+    ("api.exa.ai", &[("x-api-key", "{{KEY}}")]),
+    ("api.search.brave.com", &[("X-Subscription-Token", "{{KEY}}")]),
+    ("api.supabase.com", BEARER),
+    ("*.supabase.co", &[("apikey", "{{KEY}}"), ("Authorization", "Bearer {{KEY}}")]),
+];
+
 /// Where the person makes a key and revokes it, for the services where it's always the same page.
 const KEYS_PAGES: &[(&str, &str)] = &[
     ("Anthropic", "https://console.anthropic.com/settings/keys"),
@@ -228,6 +252,11 @@ const KEYS_PAGES: &[(&str, &str)] = &[
     ("AWS", "https://console.aws.amazon.com/iam/home#/security_credentials"),
 ];
 
+/// The one with a host.
+pub fn at(host: &str) -> Option<&'static Service> {
+    SERVICES.iter().find(|service| service.hosts.contains(&host))
+}
+
 impl Service {
     /// The page with its keys, or its documentation.
     pub fn keys_page(&self) -> &'static str {
@@ -238,28 +267,57 @@ impl Service {
         Icon { symbol: String::new(), color: self.color.into(), image: None }
     }
 
-    /// The field that holds the key, or the one that looks most like it.
+    /// The field that holds the key, or the ones that look most like it.
+    fn keys<'a>(&self, fields: &'a [Field]) -> Vec<&'a str> {
+        // A private key isn't for sending, and the password of one or of a certificate even less. What checks a webhook's
+        // signature or gets new tokens isn't a key to the service either.
+        let has_private = fields.iter().any(|f| f.is_private_key() || f.kind == FieldKind::File);
+        let is_other = |f: &Field| {
+            let name = f.name.to_uppercase();
+            f.is_private_key() || has_private && name.contains("PASS") || name.contains("WEBHOOK") || name.contains("REFRESH")
+        };
+        let secrets: Vec<_> = fields.iter().filter(|f| f.kind == FieldKind::Secret && !is_other(f)).collect();
+        let those = |is_it: &dyn Fn(&Field) -> bool| -> Vec<&'a str> { secrets.iter().filter(|f| is_it(f)).map(|f| f.name.as_str()).collect() };
+        let known = those(&|f| self.starts.iter().any(|start| f.value.starts_with(start)));
+        let named = ["API_KEY", "TOKEN", "KEY", ""].iter().map(|word| those(&|f| f.name.to_uppercase().contains(word)));
+        std::iter::once(known).chain(named).find(|names| !names.is_empty()).unwrap_or_default()
+    }
+
     fn key<'a>(&self, fields: &'a [Field]) -> Option<&'a str> {
-        // What checks a webhook's signature isn't a key to the service.
-        let secrets = || fields.iter().filter(|f| f.kind == FieldKind::Secret && !f.name.to_uppercase().contains("WEBHOOK"));
-        let named = |word: &'static str| secrets().find(move |f| f.name.to_uppercase().contains(word));
-        let known = secrets().find(|f| self.starts.iter().any(|s| f.value.starts_with(s)));
-        known.or_else(|| named("API_KEY")).or_else(|| named("TOKEN")).or_else(|| named("KEY")).or_else(|| secrets().next()).map(|f| f.name.as_str())
+        self.keys(fields).first().copied()
     }
 
     /// Its test, with the entry's own field names.
     pub fn test_for(&self, fields: &[Field]) -> Option<WebRequest> {
-        let test = self.test.as_ref()?;
-        let is_signed = test.headers.iter().any(|(_, value)| value.contains("{{jwt}}") || value.contains("{{ACCESS_TOKEN}}"));
+        self.filled(self.test.as_ref()?, fields)
+    }
+
+    /// How it takes its key in one of its hosts.
+    fn auth(&self, entry: &Entry, host: &str) -> Option<Auth> {
+        let way = WAYS.iter().find(|(rule, _)| http::allows(rule, host)).map(|(_, headers)| const_get("", headers));
+        let test = way.as_ref().or(self.test.as_ref())?;
+        // The key to an account in Supabase isn't the one to a project.
+        let is_other = |f: &&Field| host.ends_with(".supabase.co") && f.value.starts_with("sbp_");
+        let fields: Vec<_> = entry.fields.iter().filter(|f| !is_other(f)).cloned().collect();
+        let mut auth = auth_in(&self.filled(test, &fields)?, entry, host)?;
+        let keys = if test.takes("{{KEY}}") { self.keys(&fields) } else { vec![] };
+        if keys.len() > 1 {
+            (auth.automatic, auth.keys) = (false, keys.into_iter().map(String::from).collect());
+        }
+        Some(auth)
+    }
+
+    fn filled(&self, test: &Test, fields: &[Field]) -> Option<WebRequest> {
+        let is_signed = test.takes("{{jwt}}") || test.takes("{{ACCESS_TOKEN}}");
         let has = |name: &str| fields.iter().any(|f| f.name == name);
         // Without its app, a good key for purchases looks like a bad one.
         if is_signed && !(has("KEY_ID") && (has("BUNDLE_ID") || !test.url.contains("storekit"))) {
             return None;
         }
         let named = |words: &[&str]| fields.iter().find(|f| words.iter().any(|w| f.name.to_uppercase().contains(w))).map(|f| f.name.clone());
-        let needs_login = test.url.contains("LOGIN") || test.headers.iter().any(|(_, v)| v.contains("LOGIN"));
-        let (login, password) = if needs_login { (named(&["LOGIN", "USER", "APP_ID"])?, named(&["PASSWORD", "APP_SECRET"])?) } else { Default::default() };
-        let key = self.key(fields)?;
+        let (login, password) =
+            if test.takes("LOGIN") { (named(&["LOGIN", "USER", "APP_ID"])?, named(&["PASSWORD", "APP_SECRET"])?) } else { Default::default() };
+        let key = if test.takes("{{KEY}}") { self.key(fields)? } else { Default::default() };
         let named = |text: &str| text.replace("{{KEY}}", &format!("{{{{{key}}}}}")).replace("LOGIN", &login).replace("PASSWORD", &password);
         Some(WebRequest {
             method: test.method.into(),
@@ -328,8 +386,94 @@ pub fn start_of(value: &str) -> &'static str {
 
 /// The line with the key or the token that an entry sends.
 pub fn key_of(entry: &Entry) -> Option<String> {
+    if entry.oauth.is_some() {
+        return token_of(entry);
+    }
     let renewed = entry.renew.as_ref().filter(|_| entry.is_completed).and_then(|r| r.save.keys().next().cloned());
     renewed.or_else(|| of_entry(entry).or_else(|| named("GitHub")).and_then(|s| s.key(&entry.fields)).map(String::from))
+}
+
+/// How to say who's asking to whoever is at `host`, if the app knows: the entry's own test says it, it gets or signs its
+/// tokens, or it's a service that everybody uses.
+pub fn auth_of(entry: &Entry, host: &str) -> Option<Auth> {
+    let own = entry.test.as_ref().filter(|test| http::host_of(&test.url).as_deref() == Some(host));
+    if let Some(auth) = own.and_then(|test| auth_in(test, entry, host)) {
+        return Some(auth);
+    }
+    // Its pages don't take tokens.
+    if host == "github.com" {
+        return None;
+    }
+    let lives = |s: &&'static Service| s.hosts.iter().any(|rule| http::allows(rule, host));
+    let known = of_entry(entry).filter(lives).into_iter().chain(SERVICES.iter().filter(lives)).find_map(|s| s.auth(entry, host));
+    let Some(token) = token_of(entry).or_else(|| sign_of(entry, host).map(|_| "jwt".into())) else { return known };
+    let headers = with_token(known.map(|auth| auth.headers).unwrap_or_default(), &token, entry);
+    Some(Auth { host: host.into(), automatic: true, headers, ..Default::default() })
+}
+
+/// A service can take tokens and keys in different ways, but all of them take tokens like this.
+fn with_token(mut headers: BTreeMap<String, String>, token: &str, entry: &Entry) -> BTreeMap<String, String> {
+    headers.retain(|_, value| !http::has_proof(value, entry));
+    headers.insert("Authorization".into(), format!("Bearer {{{{{token}}}}}"));
+    headers
+}
+
+/// How to check an entry: its own way, or the one of the service it's for.
+pub fn test_of(entry: &Entry) -> Option<WebRequest> {
+    if entry.test.is_some() || entry.oauth.is_some() && !oauth::is_signed_in(entry) {
+        return entry.test.clone();
+    }
+    let mut test = of_entry(entry)?.test_for(&entry.fields)?;
+    if let Some(token) = token_of(entry) {
+        test.headers = with_token(test.headers, &token, entry);
+    }
+    Some(test)
+}
+
+/// What to tell an agent about an entry: the first of its hosts where the app does it, or where it knows how. If there's
+/// none, what most services want.
+pub fn auth_for(entry: &Entry) -> Option<Auth> {
+    let mut all: Vec<_> = entry.hosts.iter().filter_map(|host| auth_of(entry, host)).collect();
+    let at = all.iter().position(|auth| auth.automatic).unwrap_or(0);
+    if all.is_empty() { guess(entry) } else { Some(all.swap_remove(at)) }
+}
+
+/// Nothing if the entry has nothing to send.
+pub fn guess(entry: &Entry) -> Option<Auth> {
+    let key = key_of(entry)?;
+    let is_user = |f: &&Field| f.kind == FieldKind::Text && ["USER", "LOGIN", "EMAIL"].iter().any(|word| f.name.contains(word));
+    let value = match entry.fields.iter().find(is_user).filter(|_| key.contains("PASS")) {
+        Some(user) => format!("Basic {{{{basic {}:{key}}}}}", user.name),
+        None => format!("Bearer {{{{{key}}}}}"),
+    };
+    let host = entry.hosts.first().cloned().unwrap_or_default();
+    Some(Auth { host, guess: true, headers: [("Authorization".to_string(), value)].into(), ..Default::default() })
+}
+
+/// What a request that's right says about how its service takes the key.
+fn auth_in(request: &WebRequest, entry: &Entry, host: &str) -> Option<Auth> {
+    let has_proof = |text: &str| http::has_proof(text, entry);
+    let (address, query) = request.url.split_once('?').unwrap_or((&request.url, ""));
+    let query = query.split('&').filter(|pair| has_proof(pair)).collect::<Vec<_>>().join("&");
+    let url = if has_proof(address) { request.url.clone() } else { String::new() };
+    if query.is_empty() && url.is_empty() && !request.headers.values().any(|value| has_proof(value)) {
+        return None;
+    }
+    // These are about that request, and not about who asks.
+    let others = ["content-", "accept", "if-", "range", "x-http-method", "x-method-override", "idempotency-"];
+    let is_other = |name: &str| others.iter().any(|start| name.to_lowercase().starts_with(start));
+    let headers = request.headers.iter().filter(|(name, _)| !is_other(name)).map(|(name, value)| (name.clone(), value.clone())).collect();
+    Some(Auth { host: host.into(), automatic: url.is_empty(), headers, query, url, ..Default::default() })
+}
+
+/// The token an entry gets by itself, which is what its service wants.
+fn token_of(entry: &Entry) -> Option<String> {
+    if entry.oauth.is_some() {
+        return Some(oauth::line(entry, ACCESS_TOKEN)).filter(|name| has(entry, name));
+    }
+    let names: Vec<_> = entry.renew.as_ref()?.save.keys().filter(|name| !name.contains("REFRESH") && has(entry, name)).collect();
+    let name = if let [one] = names[..] { Some(one) } else { names.into_iter().find(|name| name.contains("ACCESS")) };
+    name.cloned()
 }
 
 /// How an entry signs the tokens it sends to `host`: its own way, or the one its service needs.
@@ -396,6 +540,10 @@ fn renew_of(entry: &Entry) -> Option<Renew> {
 
 /// Fills in what the app knows about an entry and nobody has written, such as how it gets a token. It's never saved.
 pub fn complete(entry: &mut Entry) {
+    let token = oauth::line(entry, ACCESS_TOKEN);
+    if entry.oauth.is_some() && !has(entry, &token) {
+        entry.fields.push(Field::new(&token, "", FieldKind::Secret));
+    }
     if entry.renew.is_some() {
         return;
     }
@@ -453,6 +601,57 @@ pub fn of_entry(entry: &Entry) -> Option<&'static Service> {
     SERVICES.iter().filter(goes_to).find(start).or_else(|| SERVICES.iter().find(goes_to)).or_else(|| named_after(entry))
 }
 
+/// Services that move money or run up bills, by name and by where they live. A sandbox is always somewhere else, except in
+/// Stripe, where the key tells.
+const COSTLY: &[(&str, &str)] = &[
+    ("stripe", "api.stripe.com"),
+    ("paddle", "api.paddle.com"),
+    ("mercury", "mercury.com"),
+    ("wise", "wise.com"),
+    ("transferwise", "transferwise.com"),
+    ("paypal", "paypal.com"),
+    ("braintree", "braintreegateway.com"),
+    ("revolut", "revolut.com"),
+    ("square", "squareup.com"),
+    ("adyen", "adyen.com"),
+    ("adyen", "adyenpayments.com"),
+    ("gocardless", "gocardless.com"),
+    ("mollie", "mollie.com"),
+    ("klarna", "klarna.com"),
+    ("sumup", "sumup.com"),
+    ("redsys", "redsys.es"),
+    ("qonto", "qonto.com"),
+    ("brex", "brex.com"),
+    ("airwallex", "airwallex.com"),
+    ("payoneer", "payoneer.com"),
+    ("coinbase", "coinbase.com"),
+    ("binance", "binance.com"),
+    ("kraken", "kraken.com"),
+    ("aws", "amazonaws.com"),
+];
+const COSTLY_STARTS: &[&str] = &["sk_live_", "rk_live_", "pdl_live_", "AKIA", "ASIA"];
+const TEST_STARTS: &[&str] = &["sk_test_", "rk_test_", "pdl_sdbx_"];
+const TEST_WORDS: &[&str] = &["test", "tests", "testing", "sandbox", "playground", "demo", "dev", "development", "staging"];
+
+/// Whether a mistake with it can cost money, so it's better to handle it with care.
+pub fn is_costly(entry: &Entry) -> bool {
+    let starts = |starts: &[&str]| entry.fields.iter().any(|f| starts.iter().any(|start| f.value.starts_with(start)));
+    let words = |text: &str| -> Vec<String> { text.split(|c: char| !c.is_alphanumeric()).map(str::to_lowercase).collect() };
+    let is_test = |text: &str| words(text).iter().any(|word| TEST_WORDS.contains(&word.as_str()));
+    let is_at = |host: &String, home: &str| host.strip_suffix(home).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'));
+    if starts(COSTLY_STARTS) {
+        return true;
+    }
+    if starts(TEST_STARTS) || is_test(&entry.name) || entry.fields.iter().all(|f| f.kind == FieldKind::Text) {
+        return false;
+    }
+    if entry.hosts.is_empty() {
+        let name = words(&entry.name);
+        return COSTLY.iter().any(|(word, _)| name.iter().any(|w| w == word));
+    }
+    entry.hosts.iter().any(|host| !is_test(host) && COSTLY.iter().any(|(_, home)| is_at(host, home)))
+}
+
 /// The keys that only sign are often saved without saying where they go. Those of Apple are easy to tell by their lines.
 fn named_after(entry: &Entry) -> Option<&'static Service> {
     let words = entry.name.to_lowercase().replace([' ', '-'], "_");
@@ -469,6 +668,34 @@ fn named_after(entry: &Entry) -> Option<&'static Service> {
 mod tests {
     use super::*;
     use crate::http;
+
+    #[test]
+    fn knows_what_can_cost_money() {
+        for (name, host, value, is_known) in [
+            ("Stripe", "api.stripe.com", "sk_live_0123", true),
+            ("Stripe", "api.stripe.com", "sk_test_0123", false),
+            ("Stripe", "", "whsec_0123", true),
+            ("Stripe test", "", "0123", false),
+            ("Shop", "", "rk_live_0123", true),
+            ("Shop", "", "AKIA0123456789", true),
+            ("Mercury", "", "0123", true),
+            ("Mercury", "api-sandbox.mercury.com", "0123", false),
+            ("Bank", "api.mercury.com", "0123", true),
+            ("PayPal", "api-m.paypal.com", "0123", true),
+            ("PayPal", "api-m.sandbox.paypal.com", "0123", false),
+            ("Paddle", "sandbox-api.paddle.com", "0123", false),
+            ("Mail", "*.amazonaws.com", "0123", true),
+            ("Likewise", "", "0123", false),
+            ("Wise", "otherwise.com", "0123", false),
+            ("GitHub", "api.github.com", "0123", false),
+        ] {
+            let mut entry = Entry::new(name);
+            entry.fields = vec![Field::new("KEY", value, FieldKind::Secret)];
+            entry.hosts = Some(host).filter(|h| !h.is_empty()).map(String::from).into_iter().collect();
+            assert_eq!(is_costly(&entry), is_known, "{name} {host} {value}");
+        }
+        assert!(!is_costly(&Entry::new("Stripe")), "it has no key yet");
+    }
 
     fn entry(service: &Service) -> Entry {
         let mut entry = Entry::new(service.name);
@@ -527,6 +754,14 @@ mod tests {
                 let request = service.test_for(&entry.fields).unwrap();
                 let ready = http::prepare(&request.http(), &entry, false).unwrap();
                 assert!(ready.host_allowed, "{} is tested outside its own hosts", service.name);
+                // Without its key, the app puts it back.
+                let mut bare = request.http();
+                bare.headers.retain(|_, value| !http::has_proof(value, &entry));
+                bare.url = bare.url.split('?').next().unwrap().into();
+                if service.name != "Telegram" {
+                    http::sign_in(&mut bare, &entry).unwrap();
+                    assert!(http::is_signed_in(&bare, &entry) && bare.headers == request.headers, "{}: {bare:?}", service.name);
+                }
             }
             let value = &entry.fields[2].value;
             assert_eq!(recognize(value, &format!("{}_KEY", service.words[0])).unwrap().name, service.name);
@@ -536,6 +771,102 @@ mod tests {
         assert!(recognize("0123456789abcdef", "SOMETHING_ELSE").is_none());
         let webhook = [Field::new("PADDLE_WEBHOOK_SECRET", "0123456789abcdef0123", FieldKind::Secret)];
         assert!(named("Paddle").unwrap().test_for(&webhook).is_none());
+    }
+
+    /// What the app adds to a request, or what it says if it can't.
+    fn added(entry: &Entry, host: &str) -> String {
+        let Some(auth) = auth_of(entry, host) else { return String::new() };
+        let mark = if auth.automatic { "" } else { "? " };
+        format!("{mark}{}{}{}", auth.parts().join(", "), auth.url, auth.keys.iter().map(|key| format!(" {key}")).collect::<String>())
+    }
+
+    #[test]
+    fn knows_where_each_key_goes() {
+        for (name, host, expected) in [
+            ("Stripe", "files.stripe.com", "Authorization: Bearer {{API_KEY}}"),
+            ("Stripe", "example.com", ""),
+            ("Anthropic", "api.anthropic.com", "anthropic-version: 2023-06-01, x-api-key: {{API_KEY}}"),
+            ("Notion", "api.notion.com", "Authorization: Bearer {{API_KEY}}, Notion-Version: 2022-06-28"),
+            ("Linear", "api.linear.app", "Authorization: {{API_KEY}}"),
+            ("Discord", "discord.com", "Authorization: Bot {{API_KEY}}"),
+            ("DataForSEO", "api.dataforseo.com", "Authorization: Basic {{basic LOGIN:PASSWORD}}"),
+            ("fal", "queue.fal.run", "Authorization: Key {{API_KEY}}"),
+            ("Exa", "api.exa.ai", "x-api-key: {{API_KEY}}"),
+            ("Brave Search", "api.search.brave.com", "X-Subscription-Token: {{API_KEY}}"),
+            ("Supabase", "api.supabase.com", "Authorization: Bearer {{API_KEY}}"),
+            ("Pinecone", "index-1.svc.us-east1.pinecone.io", "Api-Key: {{API_KEY}}"),
+            ("Bing Webmaster", "ssl.bing.com", "apikey={{API_KEY}}"),
+            ("Meta app", "graph.facebook.com", "access_token={{LOGIN}}%7C{{PASSWORD}}"),
+            ("Meta", "graph.facebook.com", "Authorization: Bearer {{API_KEY}}"),
+            ("Telegram", "api.telegram.org", "? https://api.telegram.org/bot{{API_KEY}}/getMe"),
+            ("App Store Connect", "api.appstoreconnect.apple.com", "Authorization: Bearer {{jwt}}"),
+            ("Apple Ads", "api.searchads.apple.com", "Authorization: Bearer {{ACCESS_TOKEN}}"),
+            ("GitHub", "uploads.github.com", "Authorization: Bearer {{API_KEY}}"),
+            ("GitHub", "github.com", ""),
+            ("AWS", "s3.amazonaws.com", ""),
+            ("Google OAuth", "www.googleapis.com", ""),
+        ] {
+            assert_eq!(added(&entry(named(name).unwrap()), host), expected, "{name} {host}");
+        }
+
+        let made = |hosts: &[&str], fields: &[(&str, &str)]| {
+            let mut entry = Entry::new("E");
+            entry.hosts = hosts.iter().map(|host| host.to_string()).collect();
+            entry.fields = fields.iter().map(|(name, value)| Field::new(name, value, FieldKind::Secret)).collect();
+            entry
+        };
+        // Nobody can tell which one it is.
+        let both = made(&["api.stripe.com"], &[("LIVE_KEY", "sk_live_0123"), ("TEST_KEY", "sk_test_0123"), ("WEBHOOK_SECRET", "whsec_0123")]);
+        assert_eq!(added(&both, "api.stripe.com"), "? Authorization: Bearer {{LIVE_KEY}} LIVE_KEY TEST_KEY");
+        // Each host of Supabase has its own.
+        let base = made(&["api.supabase.com", "*.supabase.co"], &[("ACCOUNT_KEY", "sbp_0123"), ("SERVICE_KEY", "eyJ0123")]);
+        assert_eq!(added(&base, "api.supabase.com"), "Authorization: Bearer {{ACCOUNT_KEY}}");
+        assert_eq!(added(&base, "abc.supabase.co"), "Authorization: Bearer {{SERVICE_KEY}}, apikey: {{SERVICE_KEY}}");
+
+        // A token it gets by itself goes in the way of all tokens, along with the rest of what the service wants.
+        let mut renewed = made(&["api.notion.com", "api.example.com"], &[("CLIENT_SECRET", "0123"), ("ACCESS_TOKEN", "0123"), ("REFRESH_TOKEN", "0123")]);
+        let save = ["ACCESS_TOKEN", "REFRESH_TOKEN"].map(|name| (name.to_string(), name.to_lowercase()));
+        renewed.renew = Some(Renew { save: save.into(), ..Default::default() });
+        assert_eq!(added(&renewed, "api.notion.com"), "Authorization: Bearer {{ACCESS_TOKEN}}, Notion-Version: 2022-06-28");
+        assert_eq!(added(&renewed, "api.example.com"), "Authorization: Bearer {{ACCESS_TOKEN}}");
+        assert_eq!(added(&renewed, "gitlab.com"), "Authorization: Bearer {{ACCESS_TOKEN}}", "its other header is only for keys");
+
+        // The entry's own test is worth more than anything else, but only for the same host.
+        let mut own = made(&["api.example.com", "cdn.example.com", "api.stripe.com"], &[("KEY", "0123"), ("OTHER", "0123")]);
+        own.fields.push(Field::new("ACCOUNT", "12", FieldKind::Text));
+        let headers = [("X-Key", "{{OTHER}}"), ("X-Account", "{{ACCOUNT}}"), ("Accept", "text/csv"), ("Content-Type", "text/plain")];
+        let headers = headers.map(|(name, value)| (name.to_string(), value.to_string()));
+        own.test = Some(WebRequest { url: "https://api.example.com/{{ACCOUNT}}/me".into(), headers: headers.into(), ..Default::default() });
+        assert_eq!(added(&own, "api.example.com"), "X-Account: {{ACCOUNT}}, X-Key: {{OTHER}}");
+        assert_eq!(added(&own, "cdn.example.com"), "");
+        assert_eq!(auth_for(&own).unwrap().host, "api.example.com");
+
+        // What the app says when it doesn't know.
+        let guess = |hosts: &[&str], texts: &[&str], fields: &[(&str, &str)]| {
+            let mut entry = made(hosts, fields);
+            entry.fields.extend(texts.iter().map(|name| Field::new(name, "me", FieldKind::Text)));
+            auth_for(&entry).map(|auth| (auth.guess, auth.automatic, auth.host.clone(), auth.parts().join(", ")))
+        };
+        let guessed = |host: &str, header: &str| Some((true, false, host.to_string(), format!("Authorization: {header}")));
+        assert_eq!(guess(&["x.com"], &["USER"], &[("API_KEY", "0123")]), guessed("x.com", "Bearer {{API_KEY}}"));
+        assert_eq!(guess(&[], &["USER"], &[("PASSWORD", "0123")]), guessed("", "Basic {{basic USER:PASSWORD}}"));
+        assert_eq!(guess(&["x.com"], &["USER"], &[("SSH_KEY", &crate::sign::new_ssh_key("me")), ("PASSPHRASE", "0123")]), None);
+        own.test = Some(WebRequest { url: "https://api.stripe.com/open".into(), ..Default::default() });
+        assert_eq!(added(&own, "api.stripe.com"), "Authorization: Bearer {{KEY}}");
+    }
+
+    #[test]
+    fn a_private_key_is_never_sent() {
+        let github = named("GitHub").unwrap();
+        let mut fields =
+            vec![Field::new("SSH_KEY", &crate::sign::new_ssh_key("me"), FieldKind::Secret), Field::new("SSH_KEY_PASSPHRASE", "0123456789", FieldKind::Secret)];
+        assert!(github.test_for(&fields).is_none());
+        fields.push(Field::new("API_TOKEN", "0123456789", FieldKind::Secret));
+        assert_eq!(github.test_for(&fields).unwrap().headers["Authorization"], "Bearer {{API_TOKEN}}");
+        // The ones that sign don't need any other.
+        let apple = ["KEY_ID", "ISSUER_ID"].map(|name| Field::new(name, "ABC", FieldKind::Text));
+        let apple = [&apple[..], &[Field::new("PRIVATE_KEY", &crate::sign::key_for_tests(), FieldKind::Secret)]].concat();
+        assert_eq!(named("App Store Connect").unwrap().test_for(&apple).unwrap().headers["Authorization"], "Bearer {{jwt}}");
     }
 
     /// Needs the network: `cargo test -p akv-core fake_key -- --ignored --nocapture`

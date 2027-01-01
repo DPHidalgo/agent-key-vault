@@ -6,6 +6,7 @@
 use std::{
     cell::RefCell,
     io::{Error as IoError, ErrorKind, Read, Write},
+    net::{Shutdown, TcpStream},
     path::Path,
     sync::Arc,
     time::Duration,
@@ -15,14 +16,15 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
     Error, Result, bail,
-    hub::{Hub, Line},
+    hub::{Hub, Line, Stays},
     peer::{Peer, Verifier},
     proto::{Call, Reply},
-    proxy::Running,
 };
 
 const LARGEST_MESSAGE: usize = 40 * 1024 * 1024;
 const PIECE: usize = 256 * 1024;
+/// How often to look if what the other side waits for is over.
+const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// Instead of a length: something went wrong, and what it was comes next.
 const BROKEN: u32 = u32::MAX;
 
@@ -132,6 +134,46 @@ impl Drop for Pieces<'_> {
     }
 }
 
+/// A connection that can be passed on to another one.
+pub trait Side: Read + Write + Send + Sized + 'static {
+    fn again(&self) -> std::io::Result<Self>;
+    fn shut(&self, how: Shutdown);
+}
+
+macro_rules! side {
+    ($kind:ty) => {
+        impl Side for $kind {
+            fn again(&self) -> std::io::Result<Self> {
+                self.try_clone()
+            }
+
+            fn shut(&self, how: Shutdown) {
+                let _ = self.shutdown(how);
+            }
+        }
+    };
+}
+
+side!(TcpStream);
+#[cfg(unix)]
+side!(Stream);
+
+/// Takes what each one says to the other, until both have said it all.
+pub fn join(one: impl Side, other: impl Side) -> Option<()> {
+    let (back_from, back_to) = (other.again().ok()?, one.again().ok()?);
+    let back = std::thread::spawn(move || pass(back_from, back_to));
+    pass(one, other);
+    back.join().ok()
+}
+
+/// Takes what one says to the other, until it has said it all.
+pub fn pass(mut from: impl Side, mut to: impl Side) {
+    let _ = std::io::copy(&mut from, &mut to);
+    to.shut(Shutdown::Write);
+    // If nobody listens any more, whoever is still talking should know.
+    from.shut(Shutdown::Read);
+}
+
 #[cfg(unix)]
 pub fn connect(endpoint: &Path) -> std::io::Result<Stream> {
     Stream::connect(endpoint)
@@ -183,7 +225,7 @@ pub(crate) fn listen(endpoint: &Path) -> std::io::Result<impl Fn() -> std::io::R
 enum After {
     Nothing,
     Send(Box<dyn Read + Send>),
-    Stay(Running),
+    Stay(Box<dyn Stays>),
 }
 
 struct Wire<'a> {
@@ -208,8 +250,8 @@ impl Line for Wire<'_> {
         Ok(())
     }
 
-    fn stay(&self, running: Running) -> Result<()> {
-        self.after.replace(After::Stay(running));
+    fn stay(&self, what: Box<dyn Stays>) -> Result<()> {
+        self.after.replace(After::Stay(what));
         Ok(())
     }
 }
@@ -217,12 +259,15 @@ impl Line for Wire<'_> {
 fn answer(stream: Stream, hub: &Arc<Hub>, verifier: &Verifier) {
     set_patience(&stream, Some(Duration::from_secs(10)));
     // Read before turning anyone away, or they could still be writing and miss the reason.
-    let Ok(call) = read::<Call>(&stream) else { return };
+    let call = read::<Call>(&stream);
+    let refuse = |error: String| drop(write(&stream, &Reply { error: Some(error), ..Default::default() }));
     if !verifier.accepts(&stream) {
-        let error = "Only the akv tool that came with the running Agent Key Vault app can connect. If the app was just updated, quit and reopen it.";
-        let _ = write(&stream, &Reply { error: Some(error.into()), ..Default::default() });
-        return;
+        return refuse("Only the akv tool that came with the running Agent Key Vault app can connect. If the app was just updated, quit and reopen it.".into());
     }
+    let call = match call {
+        Ok(call) => call,
+        Err(error) => return refuse(error.0),
+    };
     let wire = Wire { stream: &stream, after: RefCell::new(After::Nothing) };
     let reply = hub.handle(call, &Peer::of(&stream), &wire);
     if write(&stream, &reply).is_err() {
@@ -230,11 +275,13 @@ fn answer(stream: Stream, hub: &Arc<Hub>, verifier: &Verifier) {
     }
     match wire.after.into_inner() {
         After::Send(mut body) if reply.has_more => drop(send(&stream, &mut body)),
-        After::Stay(running) if reply.proxy.is_some() => {
-            set_patience(&stream, None);
-            // It says nothing else, so this ends when the command does.
-            let _ = (&stream).read(&mut [0]);
-            drop(running);
+        After::Stay(what) if reply.error.is_none() => {
+            set_patience(&stream, Some(LOOK_EVERY));
+            // It says nothing else, so this ends when the other side does.
+            while !what.is_over()
+                && (&stream).read(&mut [0]).is_err_and(|error| [ErrorKind::WouldBlock, ErrorKind::TimedOut, ErrorKind::Interrupted].contains(&error.kind()))
+            {
+            }
         }
         _ => {}
     }

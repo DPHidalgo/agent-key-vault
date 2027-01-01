@@ -136,8 +136,9 @@ fn is_zero(number: &u64) -> bool {
     *number == 0
 }
 
-/// Files with things that came in 0.4.0 have a 2, so an older app says so and doesn't save them without those things.
-const NEWEST: u32 = 2;
+/// Files with things that came in 0.4.0 have a 2, and the ones with an entry that's handled with care, a 3. An app that
+/// doesn't know about them says so and doesn't save them without those things.
+const NEWEST: u32 = 3;
 pub const TOO_NEW: &str = "This was made by a newer version of Agent Key Vault. Update the app to use it.";
 
 /// Without letters that look like digits, and none of the ones that make words.
@@ -151,14 +152,18 @@ pub fn new_code() -> Zeroizing<String> {
     Zeroizing::new(groups.join("-"))
 }
 
-/// Forgives what people do when they copy from paper.
-fn clean_code(text: &str) -> Result<Zeroizing<String>> {
+/// The letters of a code. Forgives what people do when they copy it.
+pub fn letters_of(text: &str) -> Zeroizing<String> {
     let letters = text.chars().filter(|c| c.is_alphanumeric()).map(|c| match c.to_ascii_uppercase() {
         'O' => '0',
         'I' | 'L' => '1',
         other => other,
     });
-    let code = Zeroizing::new(letters.collect::<String>());
+    Zeroizing::new(letters.collect())
+}
+
+fn clean_code(text: &str) -> Result<Zeroizing<String>> {
+    let code = letters_of(text);
     if code.len() != CODE_LENGTH || !code.bytes().all(|b| CODE_LETTERS.contains(&b)) {
         bail!("The code has {CODE_LENGTH} letters and numbers, in five groups. Check that none is missing.");
     }
@@ -198,8 +203,13 @@ impl LockedFile {
     }
 
     /// Whether an app that doesn't know everything this one does wrote it last.
-    pub fn is_from_older_app(&self) -> bool {
+    pub fn is_behind(&self) -> bool {
         self.knows < NEWEST
+    }
+
+    /// Whether it was one from before 0.4.0. Nothing says if what's missing got lost or was taken away.
+    pub fn is_from_older_app(&self) -> bool {
+        self.knows < 2
     }
 
     /// Whether it was saved at the same moment, on the same computer.

@@ -20,7 +20,9 @@ export function h(tag, props = {}, ...children) {
   return node;
 }
 
-export const nameOf = (agent) => agent.replace(/ \(unverified\)$/, '');
+export const nameOf = (agent) => agent.replace(/ \((unverified|another computer)\)$/, '');
+/** Whoever asks from a server. The app decides the same in `peer.rs`. */
+export const isAway = (agent) => agent.endsWith(' (another computer)');
 
 const tick = (name, label, title) => h('span', { class: `proven ${name}`, role: 'img', title, 'aria-label': label }, glyph('check'));
 /** How sure the app is that an agent is who it says. */
@@ -30,6 +32,7 @@ export const trustMark = (name, trust) => ({
   guess: () => h('span', { class: 'doubtful maybe', title: `${name} can’t prove who it is` }, 'unverified'),
   doubtful: () => h('span', { class: 'doubtful', title: `The real ${name} has a signature, and this one doesn’t` }, 'unverified'),
   unknown: () => h('span', { class: 'doubtful maybe', title: 'The app doesn’t know this program' }, 'unknown'),
+  remote: () => h('span', { class: 'doubtful maybe', title: `It asks from ${name}, through SSH` }, 'another computer'),
 })[trust]();
 /** Who a request is from, and if it's known to be really them. */
 export const agentName = ({ agent, trust }) => h('strong', { class: 'agent' }, nameOf(agent), trustMark(nameOf(agent), trust));
@@ -41,6 +44,7 @@ export function doubt({ agent, trust, file }) {
     guess: `The app can’t check that it’s really ${name}.`,
     doubtful: `It says it’s ${name}, but it doesn’t have its signature.`,
     unknown: `The app doesn’t know ${name}, and other programs can have that name.`,
+    remote: 'The app can’t tell which program is asking there.',
   }[trust];
   return text && [h('p', { class: 'hint' }, `${text} Refuse if you weren’t expecting it. `, trust === 'unknown' && file && button('It’s one of my agents…', () => call('go', { page: 'agents' }), { class: 'link' })),
     file && h('p', { class: 'path' }, file)];
@@ -57,6 +61,14 @@ export function whyNumber({ agent, trust }, known) {
     guess: known.some((other) => other.name === name && other.trust === 'verified') && `This comes from something that runs inside ${name}, such as its terminal.`,
   }[trust] || `${name} can’t prove who it is, so you confirm it each time you open it.`;
   return h('p', { class: 'hint' }, `${reason} If you don’t see a number in its chat, another program could be ${trust === 'verified' ? 'using it' : 'using its name'}.`);
+}
+
+export function hostOf(url) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
 }
 
 export const plural = (count, word, words = `${word}s`) => `${count.toLocaleString()} ${count === 1 ? word : words}`;
@@ -108,7 +120,8 @@ export function say(text) {
   document.querySelector('.toast')?.remove();
   document.body.append(h('div', { class: 'toast', role: 'status' }, words(text)));
   clearTimeout(hideToast);
-  hideToast = setTimeout(() => document.querySelector('.toast')?.remove(), 5000);
+  // Long enough to read it.
+  hideToast = setTimeout(() => document.querySelector('.toast')?.remove(), Math.max(5000, words(text).length * 60));
 }
 
 const complain = (error) => error !== 'cancelled' && say(error);
@@ -154,8 +167,12 @@ export function menuButton(label, items) {
 export const choices = (id, options, value, action) => h('div', { class: 'choices', role: 'group' }, options.map(([key, label]) =>
   button(label, () => key !== value && action(key), { id: `${id}-${key}`, 'aria-pressed': String(key === value) })));
 
-export const select = (options, value, action, props = {}) =>
-  h('select', { ...props, value, onchange: (event) => action && perform(event.target, () => action(event.target.value)) },
+/** `action` can fail or take a while. What only changes the page goes in `onchange`. */
+export const select = (options, value, action, { onchange, ...props } = {}) =>
+  h('select', { ...props, value, onchange: (event) => {
+    onchange?.(event);
+    if (action) perform(event.target, () => action(event.target.value));
+  } },
     options.map(([key, label]) => h('option', { value: key }, label)));
 
 export function toggle(label, checked, action, hint) {
@@ -259,8 +276,8 @@ export function filler(kind, props) {
     const { input, read } = fileInput();
     return { nodes: input, read: () => ({ kind, value: read().value, file: read().file }) };
   }
-  const { input, show } = valueInput(kind, '', props);
-  return { nodes: [input, show], read: () => ({ kind, value: input.value }) };
+  const { input, show, set } = valueInput(kind, '', props);
+  return { nodes: [input, show], set, read: () => ({ kind, value: input.value }) };
 }
 
 /** Without `cancel` it only has one button, for something that's already done. */

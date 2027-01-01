@@ -48,7 +48,7 @@ export function guardPage(view, redraw, go) {
     guard.looking && progress(guard.looking),
     !guard.looking && isClean && h('div', { class: 'calm' }, h('span', { class: 'tile' }, glyph('guard')), h('div', {}, h('strong', {}, guard.looked ? 'None of your keys is in plain text' : 'Are there copies of your keys around?'),
       h('p', { class: 'hint' }, 'It knows your exact keys, so it looks for those in your projects, in what the terminal remembers and in the conversations of your agents. Nothing leaves this computer.'))),
-    envFiles(view),
+    ...linkable(view),
     copies(guard, 'conversation', 'Conversations of your agents', 'Agents write down what they read. Crossing a key out puts asterisks in its place, and the conversation stays.'),
     copies(guard, 'history', 'What the terminal remembers', 'Commands you typed with a key in them.'),
     otherFiles(guard, view, go),
@@ -81,29 +81,39 @@ const ignore = (list) => ['close', 'I don’t mind these', async () => {
 /** `title` is what it has, and `about` where. */
 const fileRow = (title, about, ...controls) => h('div', { class: 'setting file' }, h('span', {}, title, h('small', {}, about)), controls);
 
-/** `.env` files. Some of their keys are in the vault already and others would be new. */
-function envFiles({ guard, vaults }) {
+/** What a file calls its keys. A server of one project says its whole folder: `KEY of notion in /Users/sam/code/shop`. */
+const keysOf = ({ path, short, names }) => names.map((name) => (short.startsWith('~') ? name.replace(` in ${path.slice(0, 1 - short.length)}`, ' in ~') : name)).join(', ');
+
+/** Files where links can take the place of the keys. Some of those are in the vault already and others would be new. */
+function linkable({ guard, vaults }) {
   const leaks = guard.leaks.filter(({ place }) => place === 'env');
   const files = grouped([...guard.loose, ...leaks], ({ path }) => path).map(([path, items]) => ({
     path, short: items[0].short, leaks: items.filter(({ entry }) => entry),
     names: unique(items.flatMap(({ names, field }) => names ?? [field])),
   }));
-  if (!files.length) return null;
   const open = vaults.filter(({ isOpen }) => isOpen);
   if (!open.some(({ id }) => id === target)) target = open.toSorted((a, b) => b.entries.length - a.entries.length)[0]?.id;
-  const move = async (path) => {
-    const entries = await call('clean_env', { path, vault: target });
-    say(`Done. The keys are in ${entries.join(', ')}, and the file has links.`);
+  const isSettings = ({ path }) => /\.(jsonc?|toml)$/.test(path);
+  const [servers, env] = [files.filter(isSettings), files.filter((file) => !isSettings(file))];
+  const move = async (file) => {
+    const entries = await call('clean_env', { path: file.path, vault: target });
+    say(`Done. The keys are in ${entries.join(', ')}, and the file has links.${isSettings(file) ? ' Open your agent again to start its servers with them.' : ''}`);
   };
-  return h('section', {}, h('h2', {}, '.env files'),
-    h('p', { class: 'hint' }, 'The vault keeps the keys and the file gets links in their place. You can undo it. Programs that read the file need akv from then on: ', h('code', {}, 'akv run --env-file .env -- npm start')),
-    open.length > 1 && h('label', { class: 'row' }, 'New keys go to', select(open.map(({ id, name }) => [id, name]), target, (id) => (target = id))),
-    h('div', { class: 'card' }, some('env', files.map(({ path, short, names, leaks: list }) => fileRow(short, names.join(', '),
-      button('Move to the vault', () => move(path)),
-      menuButton('More', [showFile(path), ['close', 'Leave them there', async () => {
-        await call('leave_env', { path });
-        for (const { entry } of list) await call('ignore_leak', { entry, path });
-      }]]))))));
+  const row = (file) => fileRow(file.short, keysOf(file),
+    button('Move to the vault', () => move(file)),
+    menuButton('More', [showFile(file.path), ['close', 'Leave them there', async () => {
+      await call('leave_env', { path: file.path });
+      for (const { entry } of file.leaks) await call('ignore_leak', { entry, path: file.path });
+    }]]));
+  return [
+    files.length > 0 && open.length > 1 && h('label', { class: 'row' }, 'New keys go to', select(open.map(({ id, name }) => [id, name]), target, (id) => (target = id))),
+    env.length > 0 && h('section', {}, h('h2', {}, '.env files'),
+      h('p', { class: 'hint' }, 'The vault keeps the keys and the file gets links in their place. You can undo it. Programs that read the file need akv from then on: ', h('code', {}, 'akv run --env-file .env -- npm start')),
+      h('div', { class: 'card' }, some('env', env.map(row)))),
+    servers.length > 0 && h('section', {}, h('h2', {}, 'MCP servers of your agents'),
+      h('p', { class: 'hint' }, 'Agents start these with a key, and it’s in their settings. The vault can keep it, with a link in its place. From then on akv starts them, and it asks you the first time. You can undo it.'),
+      h('div', { class: 'card' }, some('servers', servers.map(row)))),
+  ];
 }
 
 /** Copies that can be crossed out. */
@@ -130,7 +140,7 @@ function otherFiles(guard, view, go) {
   if (!files.length) return null;
   const page = ({ list: [{ entry }] }) => ['key', 'Open the entry', () => go({ name: 'all', entry })];
   return h('section', {}, h('h2', {}, 'Other files'),
-    h('p', { class: 'hint' }, 'Only you know what these need. If one of them has been shared, change the key: that’s in the menu of its entry.'),
+    h('p', { class: 'hint' }, 'Only you know what these need. An MCP server on the web has to keep its key in the file, because the agent itself sends it. If one of them has been shared, change the key: that’s in the menu of its entry.'),
     h('div', { class: 'card' }, some('file', files.map((file) => fileRow(file.names.join(', '), `${file.short}${file.list[0].line ? `, line ${file.list[0].line.toLocaleString()}` : ''}`,
       button('Show', () => call('show_file', { path: file.path })),
       menuButton('More', [file.names.length === 1 && page(file), ignore(file.list)]))))));
@@ -138,7 +148,7 @@ function otherFiles(guard, view, go) {
 
 function linkedFiles({ linked }) {
   if (!linked.length) return null;
-  return h('section', {}, fold('linked', plural(linked.length, 'file has links', 'files have links'), h('div', { class: 'card' }, linked.map(({ path, short, names, time }) => fileRow(short, `${names.join(', ')} · ${fromNow(time)}`,
+  return h('section', {}, fold('linked', plural(linked.length, 'file has links', 'files have links'), h('div', { class: 'card' }, linked.map(({ path, short, names, time }) => fileRow(short, `${keysOf({ path, short, names })} · ${fromNow(time)}`,
     button('Put the keys back…', () => ask('Put the keys back?', `${short} gets the values in plain text again.`, 'Put them back', () => call('undo_clean', { path })), { class: 'quiet' }))))));
 }
 
@@ -156,6 +166,6 @@ function options({ settings }, redraw) {
   commits.input.disabled = hook in HOOKS;
   return h('section', {}, h('h2', {}, 'On its own'), h('div', { class: 'card' },
     toggle('Look everywhere once a day', settings.guard, (guard) => save({ guard }), 'Without hurry, and only at what has changed. You hear about it if there’s something new.').row,
-    toggle('Say when a key appears in a .env file', settings.watch, (watch) => save({ watch })).row,
+    toggle('Say when a key appears in a file', settings.watch, (watch) => save({ watch }), 'In the .env files of your projects, and in what your agents start their MCP servers with.').row,
     commits.row));
 }

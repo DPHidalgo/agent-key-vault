@@ -1,14 +1,15 @@
 // On a Mac, what agents wait for hangs from the menu bar icon. Each request can be answered on its own or with the rest,
 // and stays in its place until all of them are, so nothing moves under the pointer.
 
-import { CAPABILITIES } from './access.js';
-import { agentName, button, call, doubt, filler, h, icon, iconButton, nameOf, numberButtons, passwordInput, place, plural, say, toggle, whyNumber } from './dom.js';
+import { CAPABILITIES, explained } from './access.js';
+import { agentName, button, call, doubt, filler, h, hostOf, icon, iconButton, nameOf, numberButtons, passwordInput, place, plural, say, toggle, whyNumber } from './dom.js';
 import { emblem, glyph } from './glyphs.js';
-import { fillIn, hostOf, whyOnce } from './requests.js';
+import { planParts, PLAN_ENDS } from './plan.js';
+import { codeName, fillIn, goesTo, IN_BROWSER, keyButtons, notNeeded, plannedFor, planNotes, SHARING, waysToLast, whyOnce, WITH_CARE } from './requests.js';
 
 const SETTLES_AFTER = 800;
 const SAYS_SO_FOR = 1300;
-const LASTS = [['once', 'Once', 'Allowed once'], ['hour', '1 hour', 'Allowed for 1 hour'], ['always', 'Always', 'Always allowed']];
+const LASTS = [['once', 'Once', 'Allowed once'], ['hour', '1 hour', 'Allowed for 1 hour'], ['same', 'Always this', 'Only this, always'], ['always', 'Always', 'Always allowed']];
 const REFUSED = 'Refused';
 const STILL_STOPPED = 'Still stopped';
 const WRONG = 'Refused: not its number';
@@ -131,6 +132,7 @@ const answerEach = (list, reply) => answer(async () => {
 });
 const refuse = (list) => answerEach(list, ({ kind }) => [kind === 'brake' ? STILL_STOPPED : REFUSED, { allow: false }]);
 const letGoOn = (row) => answerEach([row], () => ['It goes on', { allow: true }]);
+const agreeTo = (row) => answerEach([row], () => ['Allowed', { allow: true }]);
 const choose = (row, number) => answer(async () => {
   try {
     await call('answer', { request: row.request.id, answer: { allow: true, number } });
@@ -140,9 +142,10 @@ const choose = (row, number) => answer(async () => {
     ended(row, WRONG);
   }
 });
-const allow = (list) => answerEach(list, ({ entry, isOnce }) => {
+const allow = (list) => answerEach(list, (request) => {
   // There's nowhere to keep a rule for something that doesn't exist yet.
-  const [key, , outcome] = LASTS.find(([name]) => name === (entry && !isOnce ? lasts : 'once'));
+  const canLast = request.entry && !request.isOnce && waysToLast(LASTS, [request]).some(([name]) => name === lasts);
+  const [key, , outcome] = LASTS.find(([name]) => name === (canLast ? lasts : 'once'));
   return [outcome, { allow: true, lasts: key }];
 });
 
@@ -159,14 +162,17 @@ const actions = (no, yes) => h('menu', {}, no, yes);
 const badge = (image, name) => icon(image, name, 'large');
 const hint = (...text) => h('p', { class: 'hint' }, text);
 
-function duration() {
-  const thumb = h('div', { class: 'lasts', role: 'group', 'aria-label': 'For how long' }, LASTS.map(([key, label], index) =>
+function duration(requests) {
+  const options = waysToLast(LASTS, requests);
+  if (!options.some(([key]) => key === lasts)) lasts = 'once';
+  const thumb = h('div', { class: 'lasts', role: 'group', 'aria-label': 'For how long' }, options.map(([key, label], index) =>
     h('button', { type: 'button', 'aria-pressed': String(key === lasts), onclick: ({ currentTarget }) => {
       lasts = key;
       thumb.style.setProperty('--at', index);
       for (const other of thumb.children) other.setAttribute('aria-pressed', String(other === currentTarget));
     } }, label)));
-  thumb.style.setProperty('--at', LASTS.findIndex(([key]) => key === lasts));
+  thumb.style.setProperty('--count', options.length);
+  thumb.style.setProperty('--at', options.findIndex(([key]) => key === lasts));
   return thumb;
 }
 
@@ -182,23 +188,25 @@ function splitLink(link) {
 }
 
 /** What an agent wants to do, in one place and one line. */
-function describe({ action, capabilities, newHost }) {
+function describe(request) {
+  const { action, capabilities, newHost, outside, site } = request;
+  if (site) return { drawing: 'globe', tag: outside ? 'Not this project' : 'Log in', isRisky: Boolean(outside), title: site, text: action, line: action.split('\n')[0], warning: IN_BROWSER };
   const main = ['see', 'run', 'delete', 'send', 'push', 'login', 'sign', 'pull', 'fetch', 'code', 'change'].find((key) => capabilities.includes(key)) ?? capabilities[0];
   const [short, drawing, name] = USES[main];
   const [, method, link] = /^(\S+) (https?:\/\/\S+)/.exec(action) ?? [];
   const parts = link && main in DOES && splitLink(link);
   return {
-    drawing, tag: newHost ? 'New place' : short, isRisky: Boolean(newHost) || ['see', 'delete'].includes(main),
+    drawing, tag: newHost ? 'New place' : outside ? 'Not this project' : short, isRisky: Boolean(newHost || outside) || ['see', 'delete'].includes(main),
     title: newHost ?? parts?.host ?? name ?? CAPABILITIES[main][0],
     text: parts ? `${method} ${parts.rest}${action.slice(method.length + 1 + link.length)}` : action,
     line: newHost ?? (parts ? `${DOES[main]} ${parts.host}` : action.split('\n')[0]),
-    warning: newHost ? null : ['see', 'run'].includes(main) && CAPABILITIES[main][1],
+    warning: newHost ? null : ['see', 'run'].includes(main) && explained(main, request),
   };
 }
 
 const cards = {
   access(row) {
-    const { icon: image, entry, entryName, vaultName, newHost, directory, allowed } = row.request;
+    const { icon: image, entry, entryName, vaultName, newHost, directory, allowed, isCareful, outside } = row.request;
     const { drawing, tag, isRisky, title, text, warning } = describe(row.request);
     const why = whyOnce(row.request);
     return [
@@ -207,12 +215,64 @@ const cards = {
       h('div', { class: 'what' }, h('div', {}, glyph(drawing), h('strong', {}, title), h('span', { class: isRisky ? 'tag risky' : 'tag' }, tag)),
         h('pre', {}, text), directory && h('p', { class: 'path' }, `in ${directory}`)),
       newHost && hint(`${entryName} has never been sent there. Allow it only if you recognize it.`),
+      outside && hint(notNeeded(outside)),
       warning && hint(warning),
+      isCareful && !why && hint(WITH_CARE),
       allowed > 1 && !newHost && hint(`You’ve already allowed it ${allowed} times.`),
-      why ? hint(why) : entry && duration(),
+      why ? hint(why) : entry && duration([row.request]),
       actions(button('Refuse', () => refuse([row])), button(why ? 'Allow once' : 'Allow', () => allow([row]), { class: 'primary' })),
     ];
   },
+
+  plan(row) {
+    const { reason, needs } = row.request;
+    const submit = button('Allow', () => answer(async () => {
+      await call('allow_plan', { request: row.request.id, ...parts.read(), message: '' });
+      ended(row, 'Allowed');
+    }), { class: 'primary' });
+    const parts = planParts(row.request, submit);
+    return [
+      head(h('span', { class: 'icon large many' }, glyph('review')), [agentName(row.request), ` needs ${needs.length === 1 ? needs[0].entryName : plural(needs.length, 'entry', 'entries')} for a task`], reason),
+      doubt(row.request),
+      parts.list,
+      parts.care && hint(parts.care),
+      parts.limits,
+      hint(PLAN_ENDS),
+      actions(button('Refuse', () => refuse([row])), submit),
+    ];
+  },
+
+  organize(row) {
+    const { steps } = row.request;
+    const entries = plannedFor(steps);
+    return [
+      head(h('span', { class: 'icon large many' }, glyph('all')), [agentName(row.request), ` wants to tidy up ${plural(entries.length, 'entry', 'entries')}`], 'You decide about all of it at once'),
+      doubt(row.request),
+      h('ul', { class: 'plan' }, entries.map(({ icon: image, entryName, text, isDeleted }) => h('li', {}, icon(image, entryName, 'medium'),
+        h('span', {}, h('strong', {}, entryName, isDeleted && h('span', { class: 'tag risky' }, 'Delete')), h('small', {}, text))))),
+      hint(planNotes(steps)),
+      actions(button('Refuse', () => refuse([row])), button('Do all of it', () => agreeTo(row), { class: 'primary' })),
+    ];
+  },
+
+  share: (row) => [
+    head(h('span', { class: 'icon large many' }, glyph('globe')), [agentName(row.request), ` wants to share your vault with ${row.request.host}`]),
+    doubt(row.request),
+    goesTo(row.request) && h('div', { class: 'what' }, h('p', {}, goesTo(row.request))),
+    SHARING.map((text) => hint(text)),
+    actions(button('Refuse', () => refuse([row])), button('Share', () => agreeTo(row), { class: 'primary' })),
+  ],
+
+  key: (row) => [
+    head(badge({}, codeName(row.request.code)), `Which key is for ${codeName(row.request.code)}?`, [agentName(row.request), ' wants to use it']),
+    doubt(row.request),
+    h('div', { class: 'what' }, h('pre', {}, row.request.action), row.request.directory && h('p', { class: 'path' }, `in ${row.request.directory}`)),
+    keyButtons(row.request, (entry, everything) => answer(async () => {
+      await call('choose_key', { request: row.request.id, entry, everything });
+      ended(row, 'Remembered');
+    })),
+    h('menu', {}, button('Refuse', () => refuse([row]))),
+  ],
 
   number: (row) => [
     head(badge({}, row.request.agent), `Is it really ${nameOf(row.request.agent)}?`, 'Choose the number it shows you'),
@@ -231,12 +291,17 @@ const cards = {
   unlock: (row) => unlockCard([row], view.vaults.find(({ id }) => id === row.request.vault)),
 
   credentials(row) {
-    const { agent, request: wanted } = row.request;
+    const { agent, request: wanted, signIn } = row.request;
     const vaults = view.vaults.filter((vault) => vault.isOpen && (!row.request.vault || vault.id === row.request.vault));
     const existing = vaults.flatMap((vault) => vault.entries).find(({ id }) => id === row.request.entry);
     const name = existing?.name ?? wanted.entry.split('/').pop();
-    const top = head(badge(existing?.icon, name), [agentName(row.request), ` needs ${name}`], wanted.reason);
+    const top = head(badge(existing?.icon, name), [agentName(row.request), signIn ? ` needs you to sign in to ${name}` : ` needs ${name}`], wanted.reason);
     const later = button('Not now', () => refuse([row]));
+    // The browser covers this notice, and there's more to read than what fits in it.
+    if (signIn) {
+      return [top, doubt(row.request), hint(`You say yes in your browser, at ${signIn.page}. The app keeps what it gets, and ${agent} never sees it.`),
+        actions(later, button('See it in the app', openApp, { class: 'primary' }))];
+    }
     if (!vaults.length) return [top, hint('It needs an open vault to keep it in.'), actions(later, button('Open the app', openApp, { class: 'primary' }))];
 
     const vault = vaults.find((item) => item.entries.includes(existing)) ?? vaults[0];
@@ -296,8 +361,12 @@ function listCard() {
       const vault = view.vaults.find(({ id }) => id === request.vault);
       const { name, image, line, isRisky, tag, drawing, step } = {
         access: () => ({ name: request.entryName, image: request.icon, ...describe(request) }),
-        credentials: () => ({ name: request.request.entry.split('/').pop(), line: 'Needs you to fill it in', drawing: 'edit', step: 'Fill in' }),
+        credentials: () => ({ name: request.request.entry.split('/').pop(), ...(request.signIn ? { line: 'Needs you to sign in', drawing: 'open', step: 'Sign in to' } : { line: 'Needs you to fill it in', drawing: 'edit', step: 'Fill in' }) }),
         number: () => ({ name: request.agent, line: 'Choose the number it shows you', drawing: 'show', step: 'Confirm' }),
+        key: () => ({ name: codeName(request.code), line: 'Which key is for it?', drawing: 'key', step: 'Choose' }),
+        organize: () => ({ name: `Tidy up ${plural(plannedFor(request.steps).length, 'entry', 'entries')}`, image: { symbol: '✦' }, line: `${request.agent} has a plan`, drawing: 'show', step: 'See', isRisky: request.steps.some(({ action }) => action === 'delete'), tag: 'Delete' }),
+        share: () => ({ name: `Share with ${request.host}`, image: { symbol: '⇄', color: '#174540' }, line: `${request.agent} wants agents there to ask you`, drawing: 'show', step: 'See' }),
+        plan: () => ({ name: `A task with ${plural(request.needs.length, 'entry', 'entries')}`, image: { symbol: '✓', color: '#174540' }, line: request.reason, drawing: 'show', step: 'See' }),
         brake: () => ({ name: request.agent, image: { color: '#ad3527' }, line: `Is stopped. ${request.reason}`, drawing: 'stop', step: 'See' }),
         unlock: () => ({ name: vault?.name ?? 'Agent Key Vault', image: vault?.icon, line: 'Is locked', drawing: 'open', step: 'Unlock' }),
       }[request.kind]();
@@ -312,13 +381,13 @@ function listCard() {
           request.kind !== 'brake' && iconButton('close', `Refuse ${name}`, () => refuse([row]), { class: 'round' }),
           isUse ? iconButton('check', `Allow ${name}`, () => allow([row]), { class: 'round primary' }) : iconButton(drawing, `${step} ${name}`, open, { class: 'round primary' })]);
     })),
-    allowed.some(({ request }) => !request.isOnce) && duration(),
+    allowed.some(({ request }) => !request.isOnce) && duration(allowed.map(({ request }) => request)),
     actions(button(left.length > 1 ? 'Refuse all' : 'Refuse', () => refuse(left)),
       allowed.length > 0 && button(allowed.length === 1 ? `Allow ${allowed[0].request.entryName}` : allowed.length === left.length ? `Allow all ${allowed.length}` : `Allow ${allowed.length}`, () => allow(allowed), { class: 'primary' })),
   ];
 }
 
-/** Something to read. A key in a `.env` file can move to the vault from here. */
+/** Something to read. A key in a file can move to the vault from here. */
 function newsCard() {
   const [{ title, text, page, link }] = news;
   const next = async () => {

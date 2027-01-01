@@ -4,9 +4,11 @@
   const log = (text) => invoke('test_log', { text });
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const until = async (what, find, seconds = 10) => {
-    for (let turn = 0; turn < seconds * 20; turn += 1) {
+    // By the clock, because a window that nobody sees takes much longer for each turn.
+    for (const end = Date.now() + seconds * 1000; ;) {
       const found = find();
       if (found) return found;
+      if (Date.now() > end) break;
       await pause(50);
     }
     throw new Error(`waited for ${what}. The page says: ${text().slice(0, 600).replace(/\s+/g, ' ')}`);
@@ -24,6 +26,8 @@
   };
   const box = () => until('a dialog', () => document.querySelector('dialog[open]'));
   const closed = () => until('the dialog to close', () => !document.querySelector('dialog'));
+  /** Only looks at this card, because the next request can be there at the same moment that it goes. */
+  const answered = (card) => until('the card to go', () => !card.isConnected);
   const text = () => document.body.innerText;
   const labeled = (label, scope = document) => [...scope.querySelectorAll('label')].find((item) => item.querySelector('span')?.textContent.startsWith(label));
 
@@ -77,15 +81,33 @@
 
     // An agent asks
     await log('READY');
-    (await until('the request', () => document.querySelector('#go-requests'))).click();
+    const firstOne = await until('the request', () => document.querySelector('#go-requests'));
+    // Looked at when it appears, because a window that nobody sees can take longer than that to look again.
+    const atFirst = new Promise((resolve) => new MutationObserver((_, watcher) => {
+      const allow = document.querySelector('article .primary');
+      if (!allow) return;
+      watcher.disconnect();
+      resolve(getComputedStyle(allow).pointerEvents);
+    }).observe(document.body, { childList: true, subtree: true }));
+    firstOne.click();
     let card = await until('the request card', () => document.querySelector('article'));
     expect(card.innerText.includes('GET http://localhost:PORT/first'), 'The card shows the exact request');
-    expect(getComputedStyle(await button('Allow', card)).pointerEvents === 'none', 'Clicks are ignored at first');
+    expect(await atFirst === 'none', 'Clicks are ignored at first');
     await until('the buttons', () => getComputedStyle(buttons(card).find((item) => item.textContent === 'Allow')).pointerEvents !== 'none');
-    type(labeled('', card) ?? card.querySelector('select'), 'always');
-    card.querySelector('select').value = 'always';
+    expect(!card.innerText.includes('It won’t ask again'), 'It only says so when it’s true');
+    type(card.querySelector('select'), 'same');
+    expect(card.innerText.includes('It won’t ask again to do this: GET http://localhost:PORT/first'), 'It says what won’t ask again');
+    expect(card.querySelectorAll('select')[1].hidden, 'There’s no way to do it for the whole vault');
     await press('Allow', card);
-    await until('the card to go', () => !document.querySelector('article'));
+    await answered(card);
+    // That one goes through from then on, and anything else needs another yes.
+    (await until('another request', () => document.querySelector('#go-requests'))).click();
+    card = await until('its card', () => [...document.querySelectorAll('article')].find((item) => item.innerText.includes('/second')));
+    await until('the buttons', () => getComputedStyle(buttons(card).find((item) => item.textContent === 'Allow')).pointerEvents !== 'none');
+    type(card.querySelector('select'), 'always');
+    expect(!card.querySelectorAll('select')[1].hidden, 'It can be for the whole vault');
+    await press('Allow', card);
+    await answered(card);
     await log('ok   A request is approved from its card');
 
     // An agent asks for credentials
@@ -96,7 +118,7 @@
     type(token, 'filled-in-secret');
     type(account, 'account-7');
     card.requestSubmit();
-    await until('the form to go', () => !document.querySelector('article'));
+    await answered(card);
     await until('the new entry', () => buttons().some((item) => item.classList.contains('row-entry') && item.textContent.includes('Weekly')));
     await log('ok   A credentials form is filled in');
 
@@ -108,6 +130,69 @@
     await press('Allow all 2', card);
     await until('the cards to go', () => !document.querySelector('article'));
     await log('ok   Several requests are approved together');
+
+    // Everything a task needs, in one card
+    (await until('the plan', () => document.querySelector('#go-requests'))).click();
+    card = await until('its card', () => [...document.querySelectorAll('article')].find((item) => item.innerText.includes('for a task')));
+    expect(['2 entries', 'The report of the week'].every((part) => card.innerText.includes(part)) && !card.innerText.includes('Read from the web'), 'It only has what isn’t allowed yet');
+    const chips = [...card.querySelectorAll('.choice')];
+    expect(chips.length === 2 && chips.every((chip) => chip.textContent === 'Run commands'), 'It says what it needs from each one');
+    await until('the buttons', () => getComputedStyle(buttons(card).find((item) => item.textContent === 'Allow')).pointerEvents !== 'none');
+    chips.forEach((chip) => chip.click());
+    expect(buttons(card).find((item) => item.textContent === 'Allow').disabled, 'Something has to be left in it');
+    chips[0].click();
+    expect(card.querySelector('select').value === '30' && card.querySelector('input[type=number]').value === '5', 'It starts with what the agent said');
+    await press('Allow', card);
+    await answered(card);
+    (await until('its first use', () => [...document.querySelectorAll('.item.plan')].find((item) => item.textContent.includes('1 / 5')))).click();
+    form = await box();
+    expect(form.innerText.includes('The report of the week') && form.innerText.includes('Echo') && !form.innerText.includes('Weekly'), 'It says what’s in it');
+    await press('End it now', form);
+    await closed();
+    await until('it to go', () => !document.querySelector('.item.plan'));
+    await log('ok   A whole task is approved from one card');
+
+    // An agent asks the person to sign in. Whoever started this is the browser and the service.
+    await log('SIGN IN');
+    (await until('the request to sign in', () => document.querySelector('#go-requests'))).click();
+    card = await until('its card', () => [...document.querySelectorAll('article')].find((item) => item.innerText.includes('needs you to sign in to Music')));
+    expect(['You’d say yes at localhost:PORT', 'For the playlist', 'http://localhost:25858/callback'].every((part) => card.innerText.includes(part)), 'It says where, what for and what to register');
+    expect(card.querySelector('.hosts').innerText.trim() === 'read', 'It says which scopes');
+    labeled('Let ', card).querySelector('input').click();
+    card.querySelector('form').requestSubmit();
+    await until('the app to miss the ID', () => document.querySelector('.toast')?.textContent.includes('Fill in CLIENT_ID first'));
+    type(card.querySelector('textarea.value'), 'app-7');
+    card.querySelector('form').requestSubmit();
+    expect((await box()).innerText.includes('Say yes on the page that’s open in your browser'), 'It waits for the person');
+    await closed();
+    await answered(card);
+    const signedIn = (await invoke('view')).vaults[0].entries.filter(({ name }) => name === 'Music');
+    expect(signedIn.length === 1 && signedIn[0].isSignedIn && signedIn[0].renews && !JSON.stringify(signedIn).includes('signed-in-token'), `There’s one entry with the tokens, and the window isn’t given them: ${JSON.stringify(signedIn)}`);
+    // By hand, for a service that the app knows
+    await press('New entry');
+    form = await box();
+    type(form.querySelector('input.big'), 'Spotify');
+    await press('Sign in with the browser', form);
+    const goes = () => labeled('Where it can go', form).querySelector('textarea').value;
+    expect(goes() === 'api.spotify.com' && form.innerText.includes('http://127.0.0.1:25858/callback'), 'It knows the service by its name');
+    type(form.querySelector('[aria-label=Service]'), 'Google');
+    expect(goes() === '*.googleapis.com' && form.innerText.includes('Desktop app'), 'It says how each one is');
+    const ofGoogle = new DataTransfer();
+    ofGoogle.items.add(new File(['{"installed": {"client_id": "app-8", "client_secret": "made-up-secret-of-the-app"}}'], 'client_secret_8.json'));
+    form.dispatchEvent(new DragEvent('drop', { dataTransfer: ofGoogle, bubbles: true, cancelable: true }));
+    await until('what Google’s file says', () => [...form.querySelectorAll('.line')].map((line) => line.read()).some(({ name, value }) => name === 'CLIENT_ID' && value === 'app-8'));
+    await press('Save', form);
+    await closed();
+    await title('Spotify');
+    expect(text().includes('Agents can’t use it until you sign in.') && document.querySelector('.chip.warn')?.textContent === 'You’re not signed in', 'It says what’s missing');
+    await press('Sign in…');
+    await press('Cancel', await box());
+    await closed();
+    await button('Sign in…');
+    expect(!document.querySelector('.toast')?.textContent.includes('cancelled'), 'Nobody has to hear that they cancelled it');
+    const byHand = (await invoke('view')).vaults[0].entries.find(({ name }) => name === 'Spotify');
+    for (const command of ['delete_entry', 'forget_entry']) await invoke(command, { vault: (await invoke('view')).vaults[0].id, entry: byHand.id });
+    await log('ok   The person signs in with the browser');
 
     // One by one, in the notice of a Mac. It's another page, so a script of its own uses it.
     if ((await invoke('view')).platform === 'macos') {
@@ -144,7 +229,40 @@
     await chosen('No access');
     await press('Same as vault', document.querySelector('main .choices'));
     await chosen('Same as vault');
+    await press('Ask again: GET http://localhost:PORT/first', document.querySelector('.rules.only'));
+    await until('it to go', () => !document.querySelector('.rules.only'));
     await log('ok   Access changes with one click');
+
+    // With care
+    await press('New entry');
+    form = await box();
+    type(form.querySelector('input.big'), 'Mercury');
+    type(form.querySelector('.line .value'), 'a-made-up-token');
+    type(form.querySelector('.line .name'), 'TOKEN');
+    await press('Save', form);
+    await closed();
+    await title('Mercury');
+    const care = () => labeled('Handle with care').querySelector('input');
+    const running = () => document.querySelector('.matrix select[id$="-run"]');
+    const [bank, mercury] = await invoke('view').then(({ vaults: [vault] }) => [vault.id, vault.entries.find(({ name }) => name === 'Mercury').id]);
+    expect(care().checked, 'What moves money is handled with care from the start');
+    await press('No limits', document.querySelector('main .choices'));
+    await chosen('No limits');
+    expect(running().value === 'ask' && ![...running().options].some(({ value }) => value === 'always'), 'Commands go on asking');
+    expect(document.querySelector('.matrix select[id$="-fetch"]').value === 'always', 'Reading doesn’t');
+    care().click();
+    await until('commands to be allowed', () => !care().checked && running().value === 'always');
+    // As if it was there before the app could tell.
+    await invoke('save_entry', { vault: bank, entry: { ...(await invoke('reveal', { vault: bank, entry: mercury })), careful: null } });
+    document.querySelector('#go-suggestions').click();
+    await press('Handle with care', await until('the suggestion', () => [...document.querySelectorAll('.suggestion')].find((item) => item.textContent.includes('Handle Mercury with care?'))));
+    await until('it to go', () => !text().includes('Handle Mercury with care?'));
+    expect((await invoke('view')).vaults[0].entries.find(({ id }) => id === mercury).careful === true, 'It’s handled with care now');
+    await invoke('delete_entry', { vault: bank, entry: mercury });
+    document.querySelector('#go-all').click();
+    (await until('the entry in the list', () => [...document.querySelectorAll('.row-entry')].find((item) => item.textContent.includes('Echo')))).click();
+    await title('Echo');
+    await log('ok   What moves money goes on asking');
 
     // Everything else about an entry
     await press('Edit');
@@ -179,14 +297,25 @@
     type(form.querySelector('input.big'), 'Shop key');
     await press('New SSH key', form);
     await until('the key', () => form.querySelector('.line textarea')?.value.includes('PRIVATE KEY'));
+    const kind = form.querySelector('.line select');
+    type(kind, 'file');
+    expect(!form.querySelector('.line .file-box').hidden && form.querySelector('.line textarea').hidden, 'A line changes with its kind');
+    type(kind, 'secret');
     const certificate = new DataTransfer();
     certificate.items.add(new File([CERTIFICATE], 'shop.pem'));
     form.dispatchEvent(new DragEvent('drop', { dataTransfer: certificate, bubbles: true, cancelable: true }));
     await until('the certificate', () => form.querySelectorAll('.line').length === 2 && form.querySelector('.file-box:not([hidden]) .file-name')?.textContent === 'shop.pem');
-    type(labeled('Where it can go', form).querySelector('textarea'), 'git.example.com');
+    // There's nothing there, and it takes no time to know it.
+    type(labeled('Where it can go', form).querySelector('textarea'), 'git.localhost:1');
     await press('Rules by address', form);
     type(form.querySelector('.path-rule'), '/v1/*');
     await press('Limit per day', form);
+    await press('Code for its SSH key', form);
+    type(form.querySelector('[placeholder="github.com/owner"]'), 'git.localhost:1/acme');
+    await press('Name and email of its commits', form);
+    const author = [...form.querySelectorAll('fieldset .line')].slice(2);
+    expect(author.map((line) => line.read().name).join() === 'GIT_NAME,GIT_EMAIL', 'It has lines for who its commits are from');
+    type(author[1].querySelector('.name').nextElementSibling, 'me@acme.example');
     await press('Save', form);
     await closed();
     await title('Shop key');
@@ -203,25 +332,63 @@
     await invoke('set_settings', { settings: { ...(await invoke('view')).settings, ssh: false } });
     await log('ok   A key for Git, a certificate and rules are saved');
 
+    // The next one is made in the app too
+    const publicHalf = (where) => where.textContent.match(/ssh-ed25519 \S+/)[0];
+    const before = publicHalf(document.querySelector('main'));
+    await press('More', document.querySelector('main'));
+    await press('Change the key…');
+    form = await box();
+    await press('Make it here', form);
+    await until('its public half', () => /ssh-ed25519 \S+ Shop key/.test(form.textContent));
+    const next = publicHalf(form);
+    expect(next !== before && !form.innerHTML.includes('PRIVATE KEY'), 'It’s another one, and only its public half is there');
+    await press('Check and save', form);
+    await until('the new key', () => document.querySelector('dialog[open] h2')?.textContent === 'Shop key has a new key', 30);
+    await press('Done', await box());
+    await closed();
+    await until('the page to have it', () => publicHalf(document.querySelector('main')) === next);
+    await invoke('dismiss', { id: (await invoke('view')).suggestions.find(({ kind }) => kind === 'revoke').id });
+    await log('ok   An SSH key is made in the app and takes the place of the old one');
+
+    // Which key is for some code. Only SSH can make the app ask, so this one is made up.
+    const { requestList } = await import('./requests.js');
+    const possible = (name, account) => ({ vault: 'v', vaultName: 'Personal', entry: name, name, icon: {}, account });
+    card = requestList({ requests: [{
+      id: 'made-up', kind: 'key', agent: 'Codex', trust: 'verified', file: '', code: 'github.com/acme/app', owner: 'github.com/acme',
+      action: 'Get code from acme/app.git\nat github.com', directory: null, keys: [possible('Me', 'me'), possible('Work', '')],
+    }] });
+    document.body.append(card);
+    expect(['Which key is for acme/app?', 'Works as me', 'Get code from', 'Otherwise, for everything of acme.'].every((part) => card.innerText.includes(part)), 'It says what it’s for');
+    await until('the keys', () => getComputedStyle(card.querySelector('.keys button')).pointerEvents !== 'none');
+    card.querySelectorAll('.keys button')[1].click();
+    await until('the app to miss that request', () => document.querySelector('.toast')?.textContent.includes('already'));
+    requestList({ requests: [] });
+    card.remove();
+    await log('ok   The person chooses which key is for some code');
+
+    for (const command of ['delete_entry', 'forget_entry']) await invoke(command, { vault: (await invoke('view')).vaults[0].id, entry: signedIn[0].id });
+
     // Credentials in plain text
     document.querySelector('#go-find').click();
     await button('Search this computer');
     const found = await invoke('find_credentials', { folder: 'FOLDER' });
-    expect(found.outcomes.length === 1 && found.outcomes[0].fields.join() === 'SESSION_SECRET', `It finds what’s in a .env: ${JSON.stringify(found)}`);
+    expect(found.outcomes.map(({ fields }) => fields.join()).toSorted().join() === 'ECHO_TOKEN,SESSION_SECRET', `It finds what’s in a .env and what an MCP server has: ${JSON.stringify(found)}`);
     expect(!JSON.stringify(found).includes('left-in-plain-text'), 'The window doesn’t get the value');
-    const [{ saved }] = await invoke('save_found', { vault: (await invoke('view')).vaults[0].id, chosen: [0] });
-    expect(saved.startsWith('Personal/'), `It’s saved: ${saved}`);
+    const added = await invoke('save_found', { vault: (await invoke('view')).vaults[0].id, chosen: [0, 1] });
+    expect(added.every(({ saved }) => saved.startsWith('Personal/')), `They’re saved: ${JSON.stringify(added)}`);
     await log('ok   Credentials in plain text are found and saved');
 
     // The leak guard
     await invoke('look_in_folder', { folder: 'FOLDER' });
     document.querySelector('#go-guard').click();
-    await until('the file with the key', () => text().includes('SESSION_SECRET'));
+    await until('the files with a key', () => text().includes('SESSION_SECRET') && text().includes('ECHO_TOKEN'));
     expect(!text().includes('left-in-plain-text'), 'The page has no values');
     await press('Move to the vault');
-    await until('the file to have links', () => text().includes('1 file has links'));
+    await until('one file to have links', () => text().includes('1 file has links'));
+    await press('Move to the vault');
+    await until('the other one to have them', () => text().includes('2 files have links'));
     expect(!document.querySelector('#go-guard .count'), 'There’s nothing left to do');
-    await log('ok   A .env gets links instead of its keys');
+    await log('ok   A .env and the settings of an agent get links instead of their keys');
 
     // A new key
     document.querySelector('#go-all').click();
@@ -267,6 +434,141 @@
     await closed();
     await title('Client');
 
+    // Entries go there and back, and what's deleted waits
+    const vaultNamed = async (name) => (await invoke('view')).vaults.find((vault) => vault.name === name);
+    const [personal, clientVault] = [(await vaultNamed('Personal')).id, (await vaultNamed('Client')).id];
+    const open = async (vault, name) => {
+      document.querySelector(`#go-${vault}`).click();
+      (await until(`“${name}” in the list`, () => [...document.querySelectorAll('.row-entry')].find((item) => item.textContent.includes(name)))).click();
+      await title(name);
+    };
+    const inVault = async (vault) => (await vaultNamed(vault)).entries.map(({ name }) => name);
+    await open(personal, 'Shop key');
+    await press('Edit');
+    form = await box();
+    expect(labeled('Description', form) && form.querySelector('.known:not([hidden])') === null, 'It says nothing until the vault is another');
+    type(form.querySelector('[aria-label=Vault]'), clientVault);
+    expect(form.innerText.includes('Agents can do the same as before with it'), 'It says what happens');
+    await press('Save', form);
+    await closed();
+    await until('its page to be in the other vault', () => document.querySelector('main .title .link')?.textContent === 'Client' && document.querySelector(`#go-${clientVault}`).getAttribute('aria-current') === 'page');
+    expect(text().includes('Any /v1/*') && (await inVault('Client')).join() === 'Shop key', 'It has everything it had');
+    document.querySelector(`#go-${clientVault}`).click();
+    await title('Client');
+    const tidyUp = async (what, label) => {
+      await press('More', document.querySelector('main'));
+      await press('Move or delete several…');
+      form = await box();
+      type(form.querySelector('select'), what);
+      form.querySelector('.pick input').click();
+      await press(label, form);
+      await closed();
+    };
+    await tidyUp(personal, 'Move');
+    await until('it to be back', () => document.querySelector(`#go-${clientVault} .count`).textContent === '0');
+    await open(personal, 'Weekly');
+    await press('More', document.querySelector('main'));
+    await press('Delete…');
+    form = await box();
+    expect(form.innerText.includes('You can put it back for 30 days'), 'It says it can come back');
+    await press('Delete', form);
+    await closed();
+    document.querySelector(`#go-${personal}`).click();
+    await title('Personal');
+    const waiting = () => [...document.querySelectorAll('main section')].find((item) => item.textContent.startsWith('Deleted in the last 30 days'));
+    expect(!(await inVault('Personal')).includes('Weekly') && (await until('what was deleted', waiting)).textContent.includes('Weekly'), 'It waits there');
+    expect(!JSON.stringify((await vaultNamed('Personal')).trash).includes('filled-in-secret'), 'The window isn’t given its values');
+    await press('Put back', [...waiting().querySelectorAll('.setting')].find((item) => item.textContent.includes('Weekly')));
+    await until('it to be back', () => !waiting()?.textContent.includes('Weekly'));
+    expect((await inVault('Personal')).includes('Weekly'), 'It’s back');
+    await press('Delete “Mercury” for good…');
+    await press('Delete for good', await box());
+    await closed();
+    await until('nothing to put back', () => !waiting());
+
+    // Something that the project doesn't need. Nobody is waiting for these, so they're made up.
+    card = requestList({ requests: [{ id: 'elsewhere', kind: 'access', agent: 'Codex', trust: 'verified', file: '', vault: personal, vaultName: 'Personal', entry: 'bank', entryName: 'Bank', icon: {},
+      capabilities: ['run'], action: 'pay', directory: null, newHost: null, allowed: 0, isOnce: false, same: 'pay', used: null, isCareful: false, outside: '/code/shop' }] });
+    document.body.append(card);
+    expect(card.innerText.includes('The project in /code/shop doesn’t say it needs this one'), 'It says where it’s from');
+    expect([...card.querySelector('select').options].map(({ value }) => value).join() === 'once,hour,session,same', 'It can’t be for good');
+    requestList({ requests: [] });
+    card.remove();
+
+    // An agent that wants to log in to a website, in its browser.
+    card = requestList({ requests: [{ id: 'site', kind: 'access', agent: 'Codex', trust: 'verified', file: '', vault: personal, vaultName: 'Personal', entry: 'shop', entryName: 'Shop', icon: {},
+      capabilities: ['run'], action: 'Log in to shop.example.com in its browser', directory: null, newHost: null, allowed: 0, isOnce: false, same: 'Log in to shop.example.com in its browser', used: null, isCareful: false, outside: null, site: 'shop.example.com' }] });
+    document.body.append(card);
+    expect(card.innerText.includes('the agent isn’t told them') && !card.innerText.includes('The command receives'), 'It says what logging in means');
+    expect([...card.querySelector('select').options].some(({ text }) => text === 'Always, but only this website'), 'It can be only for that website');
+    requestList({ requests: [] });
+    card.remove();
+
+    // The plan of an agent.
+    const planned = (action, entryName, to) => ({ action, vault: personal, vaultName: 'Personal', entry: entryName, entryName, icon: {}, to, toName: to });
+    card = requestList({ requests: [{ id: 'a-plan', kind: 'organize', agent: 'Codex', trust: 'verified', file: '',
+      steps: [planned('rename', 'key1', 'Stripe test'), planned('move', 'key1', 'Client'), planned('rename', 'Other', 'Another'), planned('delete', 'Old', '')] }] });
+    document.body.append(card);
+    const changes = [...card.querySelectorAll('li')].map((item) => [...item.querySelectorAll('strong, .badge, small')].map((part) => part.textContent).join(' ')).join(', ');
+    expect(changes === 'Old Delete From Personal, key1 Move from Personal to Client · Rename to Stripe test, Other Rename to Another', `One line for each entry: ${changes}`);
+    expect(['wants to tidy up 3 entries', 'can put back what’s deleted', 'about all of it at once'].every((part) => card.innerText.includes(part)), 'It says what it means');
+    requestList({ requests: [] });
+    card.remove();
+    await log('ok   Entries move to another vault, and what’s deleted can come back');
+
+    // Going over the vaults
+    for (const name of ['Resend', 'Resend again']) {
+      await invoke('save_entry', { vault: personal, entry: { name, access: { run: 'always' }, fields: [{ name: 'API_KEY', value: 're_4f9a8b7c6d5e4f3a2b1c', kind: 'secret' }] } });
+    }
+    document.querySelector('#go-review').click();
+    await title('Review');
+    // This computer goes first, because an agent of it can't start akv.
+    const lacks = (start) => [...document.querySelectorAll('#computer .setting')].find((item) => item.innerText.trim().startsWith(start));
+    const isFine = (words) => [...document.querySelectorAll('#computer .ticks li')].some((item) => item.textContent.includes(words));
+    const LOST = 'Codex can’t start akv';
+    await until('what’s wrong with this computer', () => lacks(LOST));
+    expect(document.querySelector('main section').id === 'computer' && lacks(LOST).innerText.includes('/gone/akv, which isn’t there any more'), 'It says why');
+    await press('Fix it', lacks(LOST));
+    await until('Codex to be right', () => !lacks(LOST) && isFine('Codex is connected'));
+    if ((await invoke('view')).platform !== 'windows') {
+      const OFF = 'Git and SSH don’t use the keys in the vault';
+      expect(lacks(OFF) && lacks('akv isn’t in the terminal'), 'There are several things to do');
+      await press('Set it all up');
+      await until('all of it to be right', () => !lacks(OFF) && isFine('Git and SSH use the keys in the vault') && isFine('akv works in the terminal'));
+      expect(!buttons().some((item) => item.textContent === 'Set it all up'), 'There’s nothing left to do together');
+      await until('it to say so', () => document.querySelector('.toast')?.textContent.startsWith('Done.'));
+      expect(lacks('This computer has never been to git.localhost:1').innerText.includes('ssh -p 1 git.localhost'), 'It says how to meet a server');
+      await invoke('set_settings', { settings: { ...(await invoke('view')).settings, ssh: false } });
+    }
+    await press('Set it…', lacks('Git doesn’t know who your commits are from'));
+    const whose = await box();
+    type(labeled('Name', whose).querySelector('input'), 'Ana');
+    type(labeled('Email', whose).querySelector('input'), 'ana@example.com');
+    await press('Save', whose);
+    await closed();
+    await until('Git to know it', () => isFine('Commits are from Ana <ana@example.com>'));
+    await log('ok   The app says what this computer lacks, and fixes it');
+    const part = (start) => [...document.querySelectorAll('main section')].find((item) => item.textContent.startsWith(start));
+    const about = (start, name) => [...(part(start)?.querySelectorAll('.setting') ?? [])].find((item) => item.querySelector('.link')?.textContent === name);
+    const [SAME, NOWHERE, LOOSE] = ['The same key more than once', 'Nobody has said where they go', 'Agents can do harm without asking'];
+    await until('both of them', () => about(SAME, 'Resend') && about(SAME, 'Resend again')?.textContent.includes('API_KEY · not used yet'));
+    expect(!text().includes('re_4f9a'), 'It says nothing about the values');
+    await press('Add api.resend.com', about(NOWHERE, 'Resend'));
+    await until('it to be right', () => !about(NOWHERE, 'Resend') && about(NOWHERE, 'Resend again'));
+    expect(part(LOOSE).textContent.includes('Any agentRun commands'), `It says what they can do: ${part(LOOSE).textContent}`);
+    await press('Handle with care', about(LOOSE, 'Resend'));
+    await until('it to ask again', () => !about(LOOSE, 'Resend') && about(LOOSE, 'Resend again'));
+    await press('Delete…', about(SAME, 'Resend again'));
+    await press('Delete', await box());
+    await closed();
+    await until('only one of them', () => !part(SAME) && !text().includes('Resend again'));
+    await press('Resend', part('They don’t say what they’re for'));
+    await title('Resend');
+    const [kept] = (await vaultNamed('Personal')).entries.filter(({ name }) => name === 'Resend');
+    expect(kept.careful === true && kept.hosts.join() === 'api.resend.com', `Both changes are there: ${JSON.stringify(kept)}`);
+    await invoke('delete_entry', { vault: personal, entry: kept.id });
+    await log('ok   A review says what could be better, and each thing has its button');
+
     // Activity
     document.querySelector('#go-activity').click();
     await until('the records', () => text().includes('/first'));
@@ -302,10 +604,10 @@
     // On Windows, each of the requests before that can take more than a second.
     (await until('the brake', () => document.querySelector('#go-requests'), 60)).click();
     card = await until('its card', () => document.querySelector('article'));
-    expect(card.innerText.includes('is stopped') && card.innerText.includes('Echo'), 'It says why');
+    expect(card.innerText.includes('is stopped') && card.innerText.includes('times in a minute'), 'It says why');
     await until('the buttons', () => getComputedStyle(buttons(card).find((item) => item.textContent === 'Let it go on')).pointerEvents !== 'none');
     await press('Let it go on', card);
-    await until('the card to go', () => !document.querySelector('article'));
+    await answered(card);
     await log('ok   An agent in a loop is stopped, and can go on');
 
     // Agents that can't prove who they are
@@ -327,7 +629,7 @@
     expect(card.innerText.includes('Gemini') && card.querySelector('.proven.told'), 'It’s confirmed, and not by its signature');
     await until('the buttons', () => getComputedStyle(buttons(card).find((item) => item.textContent === 'Allow')).pointerEvents !== 'none');
     await press('Allow', card);
-    await until('the card to go', () => !document.querySelector('article'));
+    await answered(card);
     await log('ok   An agent that can’t prove who it is shows a number');
     // It only gets it when it asks again.
     for (let turn = 0, used = false; !used; turn += 1) {
@@ -353,6 +655,45 @@
     await press('Remove My helper', await until('the new agent', () => agent('My helper')));
     await until('it to go', () => !agent('My helper'));
     await log('ok   A program is added as an agent, and removed');
+
+    // A server whose agents can ask
+    if ((await invoke('view')).platform !== 'windows') {
+      await log('SHARE');
+      (await until('the request', () => document.querySelector('#go-requests'))).click();
+      card = await until('its card', () => document.querySelector('article'));
+      expect(card.innerText.includes('wants to share your vault with me@build.example.com') && !card.querySelector('.banner'), 'It says with whom');
+      await until('the buttons', () => getComputedStyle(buttons(card).find((item) => item.textContent === 'Share')).pointerEvents !== 'none');
+      await press('Share', card);
+      const server = () => document.querySelector('nav .item[title*="build.example.com"]');
+      (await until('the server', server)).click();
+      const shared = await until('where it can be stopped', () => document.querySelector('.shares .card'));
+      expect(shared.innerText.includes('me@build.example.com') && shared.innerText.includes('Shared by'), `It says who opened it: ${shared.innerText}`);
+      await press('Stop', shared);
+      await until('it to go', () => !server());
+      await log('ok   A server is let in, and can be stopped');
+    }
+
+    // A phone that answers when nobody is here
+    document.querySelector('#go-settings').click();
+    await press('Notifications');
+    await press('Connect…');
+    form = await box();
+    type(form.querySelector('input'), 'TELEGRAM_BOT');
+    await press('Next', form);
+    const pairing = await until('the code', () => document.querySelector('dialog .pairing')?.textContent);
+    expect(document.querySelector('dialog .qr path').getAttribute('d'), 'There’s a QR code');
+    await log(`PHONE ${pairing}`);
+    await until('the phone', () => text().includes('Ana gets what agents ask here, from @test_keys_bot'));
+    type(labeled('Ask there').querySelector('select'), '0');
+    while ((await invoke('view')).settings.phoneSeconds !== 0) await pause(50);
+    await log('CONNECTED');
+    await until('a request', () => document.querySelector('#go-requests'));
+    await until('its answer', () => !document.querySelector('#go-requests'));
+    await press('Disconnect…');
+    await press('Disconnect', await box());
+    await closed();
+    await button('Connect…');
+    await log('ok   A phone gets connected, and the person disconnects it');
 
     // Night mode
     await press('Night mode…');

@@ -2,6 +2,7 @@
 //! the local connection agents use. The app only draws it and asks the person.
 
 pub mod activity;
+pub mod browser;
 pub mod cert;
 pub mod crypto;
 pub mod dotenv;
@@ -10,21 +11,27 @@ pub mod http;
 pub mod hub;
 pub mod ipc;
 pub mod leaks;
+pub mod mcp;
 pub mod model;
+pub mod oauth;
 pub mod otp;
 pub mod paths;
 pub mod peer;
 pub mod policy;
 pub mod programs;
+pub mod project;
 mod proof;
 pub mod proto;
 pub mod proxy;
 pub mod redact;
+pub mod repos;
 pub mod scan;
 pub mod services;
 pub mod sign;
 pub mod ssh;
+pub mod telegram;
 pub mod template;
+pub mod terminal;
 pub mod updates;
 pub mod vault;
 pub mod when;

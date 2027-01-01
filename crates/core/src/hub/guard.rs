@@ -1,4 +1,5 @@
-//! The leak guard: finds copies of the values in plain text, and keys in `.env` files, and gets rid of them.
+//! The leak guard: finds copies of the values in plain text, and keys in `.env` files and in the settings of agents, and
+//! gets rid of them.
 
 use zeroize::Zeroizing;
 
@@ -6,6 +7,7 @@ use super::*;
 use crate::{
     dotenv,
     leaks::{Finder, Leak, Place, Progress, Search, Secret},
+    mcp, paths,
     proto::Piece,
     scan,
     vault::rewrite,
@@ -27,8 +29,8 @@ pub(super) struct Kept {
     pub skipped: Vec<String>,
     /// Copies the person doesn't mind: an entry and a file.
     ignored: BTreeSet<(String, PathBuf)>,
-    linked: Vec<Linked>,
-    /// Variables in `.env` files that the person has heard about, and those they want to leave there.
+    pub linked: Vec<Linked>,
+    /// Keys in files that the person has heard about, and those they want to leave there.
     told: BTreeMap<PathBuf, BTreeSet<String>>,
     left: BTreeMap<PathBuf, BTreeSet<String>>,
     has_watched: bool,
@@ -42,7 +44,7 @@ impl Kept {
     }
 }
 
-/// A `.env` file whose keys are now links.
+/// A file whose keys are now links.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Linked {
     pub path: PathBuf,
@@ -55,7 +57,7 @@ pub struct Linked {
     from: BTreeMap<String, (String, String)>,
 }
 
-/// A `.env` file with keys in plain text.
+/// A file with keys in plain text that can become links.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Loose {
     pub path: PathBuf,
@@ -93,7 +95,7 @@ pub struct Far {
     pub bytes: u64,
 }
 
-/// What a `.env` file looked like and the keys it had, so it isn't read again until it changes.
+/// What a file looked like and the keys it had, so it isn't read again until it changes.
 pub(super) struct Seen {
     stamp: (Option<std::time::SystemTime>, u64),
     names: BTreeSet<String>,
@@ -110,10 +112,14 @@ struct Known {
     is_visible: bool,
 }
 
-/// What would become of a `.env` file.
+/// What would become of a file.
 pub(super) struct Plan {
     path: PathBuf,
     text: Zeroizing<String>,
+    /// What the file calls the ones that would become links.
+    pub names: BTreeSet<String>,
+    /// Keys in it that no link can take the place of.
+    pub stuck: Vec<String>,
     /// Keys no entry has yet.
     new: Vec<scan::Found>,
     /// The variables whose value an entry already has.
@@ -127,11 +133,6 @@ pub(super) struct Cleaned {
 }
 
 impl Plan {
-    pub fn names(&self) -> BTreeSet<String> {
-        let new = self.new.iter().flat_map(secrets_of).map(|f| f.name.clone());
-        new.chain(self.known.iter().filter(|(_, k)| k.is_visible).map(|(name, _)| name.clone())).collect()
-    }
-
     /// Something to call it when asking the person: the vault and entry it goes to.
     pub fn title(&self) -> Option<(Option<String>, String)> {
         let known = self.known.iter().find(|(_, k)| k.is_visible).map(|(_, k)| (Some(k.vault.clone()), k.entry_name.clone()));
@@ -166,20 +167,30 @@ fn is_same(one: &str, other: &str) -> bool {
     one.trim() == other.trim()
 }
 
-fn read_env(path: &Path) -> Result<Zeroizing<String>> {
-    if !scan::is_env_file(path) {
-        bail!("Only .env files can have links.");
+/// Everything in a file that can be a link, with a name for each one.
+pub(super) fn values(path: &Path, text: &str) -> Vec<(String, String)> {
+    if scan::is_env_file(path) { dotenv::parse(text) } else { mcp::values(path, text) }
+}
+
+/// `tool` is how the file starts `akv`, if it's one that says how to start things.
+fn replace(path: &Path, text: &str, tool: &str, new: impl FnMut(&str, &str) -> Option<String>) -> Option<String> {
+    if scan::is_env_file(path) { Some(dotenv::replace(text, new)) } else { mcp::replace(path, text, tool, new) }
+}
+
+pub(super) fn read_file(path: &Path) -> Result<Zeroizing<String>> {
+    if !scan::is_env_file(path) && !mcp::can_be_read(path) {
+        bail!("Only .env files and the settings of MCP servers can have links.");
     }
     let info = fs::metadata(path).map_err(|_| Error("That file isn't there.".into()))?;
-    if info.len() > scan::LARGEST_FILE {
-        bail!("That file is too big to be a .env.");
+    if info.len() > scan::largest(path) {
+        bail!("That file is too big to be one with settings.");
     }
     Ok(fs::read_to_string(path).map_err(|e| Error(format!("Couldn't read it: {e}")))?.into())
 }
 
 /// Changes the file in one step, unless someone else has changed it since it was read.
-fn write_env(path: &Path, before: &str, after: &str) -> Result<()> {
-    if *read_env(path)? != before {
+pub(super) fn write_file(path: &Path, before: &str, after: &str) -> Result<()> {
+    if *read_file(path)? != before {
         bail!("The file has just changed. Try again.");
     }
     rewrite(path, after.as_bytes()).map_err(|e| Error(format!("Couldn't change the file: {e}")))
@@ -237,7 +248,8 @@ impl State {
         let find = |old_vault: bool, old_entry: bool| {
             self.entries().find_map(|(vault, entry)| {
                 let contents = &vault.open.as_ref()?.contents;
-                let is_vault = vault_name.is_none_or(|wanted| is(&contents.name, &contents.former, wanted, old_vault));
+                // It may have left that vault, too.
+                let is_vault = vault_name.is_none_or(|wanted| is(&contents.name, &contents.former, wanted, old_vault) || old_vault && entry.was_in(wanted));
                 let is_entry = is(&entry.name, &entry.former, entry_name, old_entry);
                 let field = entry.fields.iter().find(|f| f.name == reference.field)?;
                 (is_vault && is_entry).then_some((entry, field))
@@ -247,12 +259,12 @@ impl State {
     }
 
     pub(super) fn plan(&self, path: &Path, home: &Path, agent: &str) -> Result<Plan> {
-        let text = read_env(path)?;
+        let text = read_file(path)?;
         let (mut known, mut all) = (Vec::new(), self.known(agent));
-        let pairs = dotenv::parse(&text);
+        let pairs = values(path, &text);
         for (name, value) in pairs.iter().filter(|(_, value)| !is_link(value)) {
             // The same value can be in several fields. The one with the same name is the best one.
-            let named = |k: &Known| is_same(&k.value, value) && k.field == *name;
+            let named = |k: &Known| is_same(&k.value, value) && k.field == mcp::variable(name);
             let best = all.iter().position(named).or_else(|| all.iter().position(|k| is_same(&k.value, value)));
             if let Some(position) = best {
                 let Known { value, vault, entry, entry_name, field, link, is_visible } = &all[position];
@@ -277,7 +289,11 @@ impl State {
             });
         }
         new.retain(|item| secrets_of(item).next().is_some());
-        Ok(Plan { path: path.into(), text, new, known })
+        let is_new = |value: &str| !is_link(value) && new.iter().flat_map(secrets_of).any(|f| is_same(&f.value, value));
+        let new_ones = pairs.iter().filter(|(_, value)| is_new(value)).map(|(name, _)| name.clone());
+        let names = new_ones.chain(known.iter().filter(|(_, k)| k.is_visible).map(|(name, _)| name.clone())).collect();
+        let stuck = if scan::is_env_file(path) { vec![] } else { mcp::stuck(path, &text) };
+        Ok(Plan { path: path.into(), text, names, stuck, new, known })
     }
 
     pub(super) fn exposed(&self, leak: &Leak, home: &Path) -> Option<Exposed> {
@@ -301,12 +317,12 @@ impl State {
         }
     }
 
-    /// The `.env` files with keys that could move to the vault.
+    /// The files with keys that could move to the vault.
     pub(super) fn loose(&self, home: &Path) -> Vec<Loose> {
         let Some(notes) = self.notes() else { return vec![] };
         let none = BTreeSet::new();
         let mut loose: Vec<_> = self
-            .env_files
+            .seen_files
             .iter()
             .map(|(path, seen)| {
                 let left = notes.guard.left.get(path).unwrap_or(&none);
@@ -320,7 +336,8 @@ impl State {
 
     /// The person wants them where they are. `path` is one file, or all of them if there's none.
     pub(super) fn leave_loose(&mut self, path: Option<&Path>) {
-        let seen: Vec<_> = self.env_files.iter().filter(|(p, _)| path.is_none_or(|only| only == *p)).map(|(p, seen)| (p.clone(), seen.names.clone())).collect();
+        let seen: Vec<_> =
+            self.seen_files.iter().filter(|(p, _)| path.is_none_or(|only| only == *p)).map(|(p, seen)| (p.clone(), seen.names.clone())).collect();
         if let Some(notes) = self.notes_mut() {
             for (path, names) in seen {
                 notes.guard.left.entry(path).or_default().extend(names);
@@ -491,7 +508,7 @@ impl Hub {
         })
     }
 
-    /// The keys of one `.env` file stay where they are.
+    /// The keys of one file stay where they are.
     pub fn leave_env(&self, path: &Path) -> Result<()> {
         self.lock_state().leave_loose(Some(path));
         self.change_guard(|_| {})
@@ -533,7 +550,17 @@ impl Hub {
         problem.map_or(Ok(count), |text| Err(Error(text)))
     }
 
-    /// Moves the keys of a `.env` file to the vault and leaves links in their place. `vault` is for the ones that are new.
+    /// How a file starts `akv`. Other people can have a copy of a project, so there it's only its name, if terminals know
+    /// it here.
+    pub(super) fn tool_for(&self, path: &Path) -> Result<String> {
+        let tool = paths::lasting_tool()?;
+        let first = path.strip_prefix(&self.user).ok().and_then(|p| p.iter().next()).unwrap_or_default().to_string_lossy();
+        let is_of_person = first.starts_with('.') || ["Library", "AppData"].contains(&&*first);
+        let is_known = self.user.join(".local/bin/akv").exists();
+        Ok(if !tool.is_file() || is_known && !is_of_person { "akv".into() } else { tool.to_string_lossy().into_owned() })
+    }
+
+    /// Moves the keys of a file to the vault and leaves links in their place. `vault` is for the ones that are new.
     pub fn clean_env(&self, path: &Path, vault: Option<&str>) -> Result<Vec<String>> {
         let (plan, vault) = {
             let mut state = self.lock_state();
@@ -548,9 +575,9 @@ impl Hub {
 
     /// An empty `agent` is the person.
     pub(super) fn clean(&self, plan: Plan, vault: &str, agent: &str) -> Result<Cleaned> {
-        let planned = plan.names();
-        let Plan { path, text, new, known } = plan;
-        let pairs = dotenv::parse(&text);
+        let Plan { path, text, names: planned, new, known, .. } = plan;
+        let tool = self.tool_for(&path)?;
+        let pairs = values(&path, &text);
         // Which link each value gets, by variable and by value.
         let mut links: Vec<(String, Zeroizing<String>, String)> = Vec::new();
         let mut entries = BTreeSet::new();
@@ -591,9 +618,10 @@ impl Hub {
             let best = links.iter().filter(is_value).find(|(n, ..)| n == name).or_else(|| links.iter().find(is_value));
             best.map(|(.., link)| link.clone())
         };
-        let after = dotenv::replace(&text, |name, value| link_of(name, value));
+        let unusual = || Error("The keys are in the vault, but the file has something unusual in it, so it wasn't changed.".into());
+        let after = replace(&path, &text, &tool, link_of).ok_or_else(unusual)?;
         // Before the only copy goes away, make sure that every link leads to it.
-        let again = dotenv::parse(&after);
+        let again = values(&path, &after);
         let leads_back = |((name, value), (name_now, value_now)): (&(String, String), &(String, String))| {
             let is_right = |field: &Field, entry: &Entry| is_same(&field.value, value) || state.had(entry, &field.name, value);
             name == name_now && (value == value_now || state.follow(name_now, value_now).is_some_and(|(e, f)| is_right(f, e)))
@@ -601,13 +629,13 @@ impl Hub {
         let changed: Vec<_> = pairs.iter().zip(&again).filter(|((_, before), (_, after))| before != after).map(|(_, now)| now).collect();
         let names: BTreeSet<_> = changed.iter().map(|(name, _)| name.clone()).collect();
         if again.len() != pairs.len() || !pairs.iter().zip(&again).all(leads_back) || !planned.is_subset(&names) {
-            bail!("The keys are in the vault, but the file has something unusual in it, so it wasn't changed.");
+            return Err(unusual());
         }
         let from: Vec<_> = changed.iter().filter_map(|(n, v)| state.follow(n, v).map(|(e, f)| (n.clone(), (e.id.clone(), f.name.clone())))).collect();
-        write_env(&path, &text, &after).map_err(|e| Error(format!("The keys are in the vault, but the file is the same. {}", e.0)))?;
+        write_file(&path, &text, &after).map_err(|e| Error(format!("The keys are in the vault, but the file is the same. {}", e.0)))?;
 
-        state.env_files.remove(&path);
-        state.keep_leaks(vec![], &|l| l.path == path);
+        state.seen_files.remove(&path);
+        state.keep_leaks(vec![], &|l| l.path == path && l.place == Place::Env);
         if let Some(notes) = state.notes_mut() {
             let linked = &mut notes.guard.linked;
             let short = scan::short(&path, &self.user);
@@ -625,7 +653,7 @@ impl Hub {
         Ok(Cleaned { names, entries })
     }
 
-    /// Puts the values back in a `.env` file, as they are now, and doesn't mention it again.
+    /// Puts the values back in a file, as they are now, and doesn't mention it again.
     pub fn undo_clean(&self, path: &Path) -> Result<()> {
         let mut state = self.lock_state();
         state.needs_confirmation()?;
@@ -637,10 +665,10 @@ impl Hub {
             self.save_keyring(&mut state)?;
             bail!("That file isn't there any more.");
         }
-        let text = read_env(path)?;
+        let text = read_file(path)?;
         let (mut missing, mut moved) = (Vec::new(), Vec::new());
         let mut entries = Vec::new();
-        let after = dotenv::replace(&text, |name, value| {
+        let after = replace(path, &text, "akv", |name, value| {
             if !is_link(value) || !linked.names.contains(name) {
                 return None;
             }
@@ -659,14 +687,14 @@ impl Hub {
                 }
             }
         });
-        let after = Zeroizing::new(after);
+        let after = Zeroizing::new(after.ok_or_else(|| Error("The file has something unusual in it, so it's the same.".into()))?);
         if !missing.is_empty() {
             bail!("There's nothing in the open vaults for {}, so the file is the same.", missing.join(", "));
         }
         if !moved.is_empty() {
             bail!("Something changed the link of {}, and now it leads somewhere else. The file is the same.", moved.join(", "));
         }
-        write_env(path, &text, &after)?;
+        write_file(path, &text, &after)?;
         state.record(APP, "", "", &format!("Put the values back in {}", linked.short), "Changed");
         let notes = state.notes_mut().expect("it's open");
         notes.guard.linked.retain(|l| l.path != path);
@@ -678,7 +706,7 @@ impl Hub {
         Ok(())
     }
 
-    /// Reads the `.env` files that have changed and says when a key appears in one.
+    /// Reads the files that have changed, of the ones that can have links, and says when a key appears in one.
     pub fn watch(&self) {
         {
             let state = self.lock_state();
@@ -686,12 +714,12 @@ impl Hub {
                 return;
             }
         }
-        let files = scan::env_files(&self.user);
+        let files = scan::linkable(&self.user);
         let mut state = self.lock_state();
         if state.keyring.is_none() {
             return;
         }
-        let mut before = std::mem::take(&mut state.env_files);
+        let mut before = std::mem::take(&mut state.seen_files);
         let was = state.loose_of(&before);
         for path in files {
             let Some(info) = fs::metadata(&path).ok().filter(|info| !leaks::is_only_in_the_cloud(info)) else { continue };
@@ -700,11 +728,11 @@ impl Hub {
             let seen = match before.remove(&path) {
                 Some(seen) if seen.stamp == stamp || !is_settled => seen,
                 _ if !is_settled => continue,
-                _ => Seen { stamp, names: state.plan(&path, &self.user, "").map(|plan| plan.names()).unwrap_or_default() },
+                _ => Seen { stamp, names: state.plan(&path, &self.user, "").map(|plan| plan.names).unwrap_or_default() },
             };
-            state.env_files.insert(path, seen);
+            state.seen_files.insert(path, seen);
         }
-        let is_different = was != state.loose_of(&state.env_files);
+        let is_different = was != state.loose_of(&state.seen_files);
         let loose = state.loose(&self.user);
         let guard = &state.notes().expect("it's open").guard;
         let is_first = !guard.has_watched;
@@ -725,7 +753,7 @@ impl Hub {
             }
             many => {
                 let text = "They can move to the vault, with links in their place.";
-                Some(Notice::new(format!("{} .env files have keys in plain text", many.len()), text, "guard"))
+                Some(Notice::new(format!("{} files have keys in plain text", many.len()), text, "guard"))
             }
         };
         let has_news = notice.is_some();
@@ -749,7 +777,7 @@ impl Hub {
 
 /// Copies in a text that isn't in a file yet, such as the lines of a commit.
 pub(super) fn leaks_in_text(finder: &Finder, Piece { path, line, text }: &Piece) -> Vec<Leak> {
-    let place = if scan::is_env_file(Path::new(path)) { Place::Env } else { Place::File };
+    let place = if scan::is_env_file(Path::new(path)) || mcp::is_settings(Path::new(path)) { Place::Env } else { Place::File };
     let hits = finder.in_text(text.as_bytes());
     let mut found = finder.summed(&hits, Path::new(path), place, "");
     for leak in &mut found {
@@ -788,7 +816,7 @@ impl State {
     pub(super) fn goes_to(&self, plan: &Plan, vault: &str, agent: &str) -> Option<String> {
         let contents = &self.vaults.iter().find(|v| v.name().eq_ignore_ascii_case(vault))?.open.as_ref()?.contents;
         let item = plan.new.first()?;
-        let home = home_for(contents, item, &self.friends(&dotenv::parse(&plan.text), agent)).map(|e| e.name.clone());
+        let home = home_for(contents, item, &self.friends(&values(&plan.path, &plan.text), agent)).map(|e| e.name.clone());
         Some(home.unwrap_or_else(|| found::free_name(contents, item)))
     }
 

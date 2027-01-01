@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "agent-key-vault"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "akv-core",
  "arboard",
@@ -87,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "akv"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "akv-core",
  "libc",
@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "akv-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "aho-corasick",
  "argon2",
@@ -131,6 +131,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "time",
+ "toml",
  "unicode-normalization",
  "ureq",
  "url",

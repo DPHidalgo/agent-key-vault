@@ -1,5 +1,5 @@
-# A tag like v1.2.3 makes a draft release with the installers for Windows and Linux. The one for macOS comes from a Mac,
-# as the README explains. Run by hand, it only builds and tries them.
+# A tag like v1.2.3 makes a release with the installers and the `akv` for servers. The message of the tag is its notes, and
+# nobody sees it until everything in it has been tried. Run by hand, it only builds and tries them.
 name: Release
 
 on:
@@ -19,15 +19,51 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - if: github.ref_type == 'tag'
-        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Agent Key Vault ${GITHUB_REF_NAME#v}" --generate-notes
+        run: |
+          tag=$(gh api "repos/$GH_REPO/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)
+          notes=$(gh api "repos/$GH_REPO/git/tags/$tag" --jq .message)
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Agent Key Vault ${GITHUB_REF_NAME#v}" --notes "$notes"
+
+  # `akv share --install` puts this one in a server. It has everything inside, so it doesn't matter which Linux that is.
+  server:
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, computer: x86_64 }
+          - { os: ubuntu-22.04-arm, computer: aarch64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ matrix.computer }}-unknown-linux-musl
+      TOOL: akv-linux-${{ matrix.computer }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup update stable && rustup default stable && rustup target add "$TARGET"
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: |
+          export "CC_${TARGET//-/_}=musl-gcc"
+          cargo build --release --package akv --target "$TARGET"
+      - name: Try it in two systems that have little in common
+        run: |
+          cp "target/$TARGET/release/akv" "$TOOL"
+          for system in alpine:latest debian:oldstable-slim; do
+            docker run --rm --volume "$PWD/$TOOL:/usr/bin/akv:ro" "$system" akv version
+          done
+      - if: github.ref_type == 'tag'
+        run: gh release upload "$GITHUB_REF_NAME" "$TOOL" --clobber
 
   build:
     needs: draft
     strategy:
       fail-fast: false
       matrix:
-        # The oldest Ubuntu, so that the packages also work on older systems.
-        os: [ubuntu-22.04, windows-latest]
+        # The oldest Ubuntu, so that the packages also work on older systems. The Xcode that the app's windows are made with.
+        os: [xcode-27, ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -41,7 +77,10 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf xvfb dbus-x11 rpm
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo xtask build
+      - run: cargo xtask build ${{ runner.os == 'macOS' && '--bundles dmg' || '' }}
+        env:
+          # The window of the .dmg shows where to drag the app. Tauri leaves it out on machines like these unless it's told not to.
+          TAURI_BUNDLER_DMG_IGNORE_CI: true
 
       - name: Install them and try them
         run: |
@@ -61,6 +100,11 @@ jobs:
             ./nsis/*-setup.exe //S
             folder=$(cygpath "$LOCALAPPDATA")/Agent\ Key\ Vault
             AKV_HOME="$RUNNER_TEMP\\installed" bash "$RUNNER_TEMP/try.sh" "$folder/agent-key-vault.exe" "$folder/akv.exe"
+          elif [ "$RUNNER_OS" = macOS ]; then
+            hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/disk" dmg/*.dmg
+            ditto "$RUNNER_TEMP/disk/Agent Key Vault.app" "/Applications/Agent Key Vault.app"
+            folder="/Applications/Agent Key Vault.app/Contents/MacOS"
+            AKV_HOME="$RUNNER_TEMP/installed" bash "$RUNNER_TEMP/try.sh" "$folder/agent-key-vault" "$folder/akv"
           else
             sudo apt-get install -y ./deb/*.deb
             rpm -qlp rpm/*.rpm | grep -x /usr/bin/akv
@@ -73,4 +117,11 @@ jobs:
       - if: github.ref_type == 'tag'
         run: |
           shopt -s nullglob
-          gh release upload "$GITHUB_REF_NAME" target/release/bundle/{nsis/*-setup.exe,deb/*.deb,rpm/*.rpm,appimage/*.AppImage}
+          gh release upload "$GITHUB_REF_NAME" --clobber target/release/bundle/{dmg/*.dmg,nsis/*-setup.exe,deb/*.deb,rpm/*.rpm,appimage/*.AppImage}
+
+  publish:
+    needs: [server, build]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest

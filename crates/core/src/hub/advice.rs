@@ -1,6 +1,6 @@
 //! Suggestions: what would save the person clicks, or keys nobody needs. Nothing happens unless they say so.
 
-use super::*;
+use super::{who::at_most, *};
 use crate::updates::Update;
 
 /// How many times in a row they allow something before the app offers to stop asking.
@@ -28,7 +28,7 @@ pub enum Suggestion {
         id: String,
         report: NightReport,
     },
-    /// Keys in `.env` files.
+    /// Keys in `.env` files and in the settings of agents.
     Loose {
         id: String,
         files: Vec<guard::Loose>,
@@ -40,7 +40,7 @@ pub enum Suggestion {
         entry: String,
         name: String,
         since: u64,
-        url: String,
+        pages: Vec<String>,
     },
     /// Something the person always allows.
     Allow {
@@ -51,6 +51,13 @@ pub enum Suggestion {
         name: String,
         capabilities: Vec<Capability>,
         count: u32,
+    },
+    /// A mistake with it can cost money, and some agent can use it without asking.
+    Careful {
+        id: String,
+        vault: String,
+        entry: String,
+        name: String,
     },
     Unused {
         id: String,
@@ -81,7 +88,22 @@ impl State {
         let allowed = self.notes().and_then(|n| n.allowed.get(&key(agent, entry)));
         let (Some(allowed), Some((vault, entry))) = (allowed, self.entry(entry)) else { return vec![] };
         let contents = &vault.open.as_ref().expect("it has entries").contents;
-        allowed.capabilities.iter().copied().filter(|c| self.decide(contents, entry, agent, Trust::Verified, *c) == Decision::Ask).collect()
+        let still_asks = |c: &Capability| self.decide(contents, entry, agent, at_most(agent), *c) == Decision::Ask;
+        // What's handled with care would go on asking.
+        allowed.capabilities.iter().copied().filter(|c| !(entry.is_careful() && c.needs_care()) && still_asks(c)).collect()
+    }
+
+    /// When someone used it for the last time.
+    pub(super) fn last_use(&self, entry: &str) -> Option<u64> {
+        self.notes()?.uses.get(entry)?.values().max().copied()
+    }
+
+    /// Since when nobody uses it, if that's too long. Once the person says to keep it, it starts again.
+    pub(super) fn unused_since(&self, entry: &str) -> Option<u64> {
+        let notes = self.notes()?;
+        let kept = notes.dismissed.get(&format!("unused:{entry}")).copied().unwrap_or_default();
+        let since = self.last_use(entry).unwrap_or_default().max(notes.since.get(entry).copied().unwrap_or(u64::MAX - UNUSED));
+        (since.max(kept) + UNUSED < now()).then_some(since)
     }
 
     pub(super) fn allowed(&self, agent: &str, entry: &str) -> u32 {
@@ -154,7 +176,7 @@ impl Hub {
         for (entry, old) in &notes.revoke {
             if let Some((vault, e)) = state.entry(entry) {
                 let (id, vault, name) = (format!("revoke:{entry}"), vault.file.id.clone(), e.name.clone());
-                found.push(Suggestion::Revoke { id, vault, entry: entry.clone(), name, since: old.since, url: change::page_of(e) });
+                found.push(Suggestion::Revoke { id, vault, entry: entry.clone(), name, since: old.since, pages: state.pages_to_revoke(e) });
             }
         }
         let was_dismissed = |id: &str| notes.dismissed.get(id).copied().unwrap_or_default();
@@ -169,11 +191,13 @@ impl Hub {
             }
         }
         for (vault, entry) in state.entries() {
-            let id = format!("unused:{}", entry.id);
-            let last = notes.uses.get(&entry.id).and_then(|agents| agents.values().max()).copied().unwrap_or_default();
-            let since = last.max(notes.since.get(&entry.id).copied().unwrap_or(u64::MAX - UNUSED));
-            if since.max(was_dismissed(&id)) + UNUSED < now() {
-                found.push(Suggestion::Unused { id, vault: vault.file.id.clone(), entry: entry.id.clone(), name: entry.name.clone(), since });
+            if entry.careful.is_none() && services::is_costly(entry) && state.is_loose(vault, entry) {
+                let (id, vault, name) = (format!("careful:{}", entry.id), vault.file.id.clone(), entry.name.clone());
+                found.push(Suggestion::Careful { id, vault, entry: entry.id.clone(), name });
+            }
+            if let Some(since) = state.unused_since(&entry.id) {
+                let (id, vault, name) = (format!("unused:{}", entry.id), vault.file.id.clone(), entry.name.clone());
+                found.push(Suggestion::Unused { id, vault, entry: entry.id.clone(), name, since });
             }
         }
         let has_sheet = state.keyring.as_ref().is_some_and(|k| k.contents.rescue.made > 0);
@@ -211,13 +235,20 @@ impl Hub {
         if asks.is_empty() {
             bail!("It doesn't ask for anything there any more.");
         }
-        state.vault(vault)?.change(&self.backups(), |contents| {
-            let mut changed = contents.entries.iter().find(|e| e.id == entry).cloned().ok_or_else(|| Error("The entry was deleted.".into()))?;
-            changed.agents.entry(agent.into()).or_default().extend(asks.iter().map(|c| (*c, Decision::Always)));
-            contents.put(changed)
-        })?;
+        let rules = asks.iter().map(|c| (*c, Decision::Always));
+        state.vault(vault)?.change(&self.backups(), |contents| contents.edit(entry, |e| e.agents.entry(agent.into()).or_default().extend(rules)))?;
         state.forget_allowed(agent, Some(entry));
         self.save_keyring(&mut state)?;
+        drop(state);
+        self.announce();
+        Ok(())
+    }
+
+    /// Whether an entry is handled with care. Once they've said, it isn't suggested any more.
+    pub fn set_careful(&self, vault: &str, entry: &str, is_careful: bool) -> Result<()> {
+        let mut state = self.lock_state();
+        state.needs_confirmation()?;
+        state.vault(vault)?.change(&self.backups(), |contents| contents.edit(entry, |e| e.careful = Some(is_careful)))?;
         drop(state);
         self.announce();
         Ok(())

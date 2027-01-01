@@ -4,6 +4,7 @@ import { CAPABILITIES } from './access.js';
 import { ask, button, call, clock, fromNow, h, plural, say } from './dom.js';
 import { glyph } from './glyphs.js';
 import { makeSheet } from './sheet.js';
+import { COMES_BACK } from './vault.js';
 
 export function suggestionsPage(view, go) {
   return [
@@ -37,15 +38,15 @@ const cards = {
   }),
 
   loose: ({ files, ...suggestion }, view, go) => ({
-    drawing: 'guard', title: files.length === 1 ? 'A .env file has keys in plain text' : `${files.length} .env files have keys in plain text`,
+    drawing: 'guard', title: files.length === 1 ? 'A file has keys in plain text' : `${files.length} files have keys in plain text`,
     text: `In ${files.slice(0, 3).map(({ short }) => short).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''}. The vault can keep them, with links in their place.`,
     controls: [dismiss('Leave them there', suggestion), button('See them', () => go({ name: 'guard' }), { class: 'primary' })],
   }),
 
-  revoke: ({ entry, name, since, url, ...suggestion }, { vaults }) => ({
+  revoke: ({ entry, name, since, pages, ...suggestion }, { vaults }) => ({
     drawing: 'key', title: `Revoke the old key of ${name}`,
     text: `You changed it ${fromNow(since)}, but whoever has the old one may still use it.${canTest(vaults, entry) ? ' This goes away by itself once the service refuses it.' : ''}`,
-    controls: [dismiss('It’s revoked', suggestion), url && button([glyph('link'), 'Open its page'], () => call('open_link', { url }), { class: 'primary' })],
+    controls: [dismiss('It’s revoked', suggestion), pages.map((url) => button([glyph('link'), 'Open its page'], () => call('open_link', { url }), { class: 'primary', title: url }))],
   }),
 
   allow: ({ agent, vault, entry, name, capabilities, count, ...suggestion }) => ({
@@ -57,10 +58,18 @@ const cards = {
     }, { class: 'primary' })],
   }),
 
+  careful: ({ vault, entry, name }) => {
+    const answer = (careful) => call('set_careful', { vault, entry, careful });
+    return {
+      drawing: 'guard', title: `Handle ${name} with care?`, text: 'A mistake with it can cost money, and agents can do more than read without asking you. With care, that always asks.',
+      controls: [button('Leave it as it is', () => answer(false)), button('Handle with care', () => answer(true), { class: 'primary' })],
+    };
+  },
+
   unused: ({ vault, entry, name, since, ...suggestion }, view, go) => ({
     drawing: 'trash', title: `Do you still need ${name}?`, text: `Nobody has used it since ${new Date(since).toLocaleDateString('en', { day: 'numeric', month: 'long' })}.`,
     controls: [dismiss('Keep it', suggestion), button('See it', () => go({ name: 'all', entry })), button('Delete…', () =>
-      ask(`Delete “${name}”?`, 'If the service still accepts it, revoke it there too. Daily backups of the vault keep it for a while.', 'Delete', () => call('delete_entry', { vault, entry })), { class: 'danger' })],
+      ask(`Delete “${name}”?`, `If the service still accepts it, revoke it there too. ${COMES_BACK}`, 'Delete', () => call('delete_entry', { vault, entry })), { class: 'danger' })],
   }),
 
   update: ({ version, url, ...suggestion }, view) => ({

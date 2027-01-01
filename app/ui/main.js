@@ -1,13 +1,15 @@
 import { activityPage } from './activity.js';
 import { addAgent } from './agents.js';
-import { ask, button, call, clock, h, icon, iconButton, labeled, menuButton, newPassword, place, plural, say, toggle } from './dom.js';
+import { ask, button, call, clock, h, icon, iconButton, labeled, menuButton, nameOf, newPassword, place, plural, say, toggle } from './dom.js';
 import { edit } from './editor.js';
 import { entryPage, needsAttention, statusOf } from './entry.js';
 import { findPage } from './find.js';
 import { emblem, glyph } from './glyphs.js';
 import { exposed, guardPage } from './guard.js';
 import { nightDialog } from './night.js';
+import { planDialog } from './plan.js';
 import { mainUnlockForm, requestList } from './requests.js';
+import { reviewPage } from './review.js';
 import { openTab, settingsPage } from './settings.js';
 import { rescue } from './sheet.js';
 import { suggestionsPage } from './suggestions.js';
@@ -87,12 +89,12 @@ function draw() {
   document.body.className = `open${hasList && !isEmpty ? ' listed' : ''}${os}`;
   place(document.body, ['open'], () => [sidebar, list, pane]);
   // Each part only looks at what it shows. The rest can change while someone is about to click.
-  const { requests, guard, suggestions, night, ...rest } = view;
+  const { requests, guard, suggestions, night, plans, ...rest } = view;
   const { entry: _, ...where } = page;
-  place(sidebar, ['sidebar', rest, night, [requests.length, suggestions.length, exposed(guard)], where], drawSidebar);
+  place(sidebar, ['sidebar', rest, night, plans, [requests.length, suggestions.length, exposed(guard)], where], drawSidebar);
   if (hasList) place(list, [`list-${page.name}-${page.vault}`, rest, page, search], drawList);
   const parts = { all: overview, codes: overview, attention: overview, vault: overview,
-    find: () => findPage(view, redraw), settings: () => settingsPage(view, redraw, go), activity: () => activityPage(redraw),
+    find: () => findPage(view, redraw), review: () => reviewPage(view, redraw, go), settings: () => settingsPage(view, redraw, go), activity: () => activityPage(redraw),
     guard: () => guardPage(view, redraw, go), suggestions: () => suggestionsPage(view, go),
     requests: () => [h('header', { class: 'title' }, h('div', {}, h('h1', {}, 'Requests'))), requestList(view)] };
   const key = { activity: [version], requests: [requests.map(({ id }) => id)], suggestions: [suggestions],
@@ -103,6 +105,9 @@ function draw() {
 /** Moves somewhere sensible if what was open is gone. */
 function settlePage() {
   if (['requests', 'suggestions'].includes(page.name) && !view[page.name].length) page = { name: 'all' };
+  // An entry that goes to another vault stays open.
+  const home = page.name === 'vault' && page.entry && everything().find(({ entry }) => entry.id === page.entry)?.vault;
+  if (home) page = { ...page, vault: home.id };
   if (page.name === 'vault' && !view.vaults.some(({ id }) => id === page.vault)) page = { name: 'all' };
   if (page.name === 'attention' && !everything().some(({ entry }) => LISTS.attention[2](entry))) page = { name: 'all', entry: page.entry };
   if (page.entry && !everything().some(({ entry }) => entry.id === page.entry)) page = { ...page, entry: null };
@@ -124,7 +129,7 @@ function overview() {
     h('div', { class: 'card' },
       step('scan', 'Bring in the keys you already have', 'Finds the ones in plain text on this computer, and checks which still work.', 'Find…', () => go({ name: 'find' })),
       step('key', 'Add one by hand', 'An API key, a login, a one-time code or several lines together.', 'New entry…', newEntry),
-      step('pulse', 'Connect your agents', 'Claude Code, Codex or any other that speaks MCP.', 'Connect…', goToAgents)));
+      step('review', 'Set this computer up', 'Claude Code, Codex, the terminal and Git. All at once, if you want.', 'Set up…', () => go({ name: 'review' }))));
 }
 
 function newEntry() {
@@ -146,12 +151,16 @@ function drawSidebar() {
     handle(),
     view.requests.length > 0 && h('div', { class: 'waiting' }, item({ name: 'requests' }, glyph('bell'), h('span', {}, `${plural(view.requests.length, 'request')} waiting`))),
     night && h('button', { type: 'button', class: 'item night', id: 'go-night', onclick: () => nightDialog(view) }, glyph('moon'), h('span', {}, `Until ${clock(night.until)}`), h('span', { class: 'count', title: 'Used, and the most it allows' }, `${night.used} / ${night.choice.most}`)),
+    view.plans.map((plan) => h('button', { type: 'button', class: 'item plan', title: `${nameOf(plan.agent)}: ${plan.reason}`, onclick: () => planDialog(plan) }, glyph('review'),
+      h('span', {}, `Until ${clock(plan.until)}`), h('span', { class: 'count', title: 'Used, and the most it allows' }, `${plan.used} / ${plan.most}`))),
+    view.shares.map(({ host }) => h('button', { type: 'button', class: 'item plan', title: `Agents in ${host} can ask you for what’s in your vault`, onclick: goToAgents }, glyph('globe'), h('span', {}, host.split('@').pop()))),
     view.vaults.length > 0 && lists,
     view.suggestions.length > 0 && item({ name: 'suggestions' }, glyph('bulb'), h('span', {}, 'Suggestions'), h('span', { class: 'count' }, view.suggestions.length)),
     h('div', { class: 'heading' }, h('h2', {}, 'Vaults'), menuButton('Add a vault', [['plus', 'New vault…', () => newVault(view, go)], ['folder', 'Open an existing one…', () => openExisting(view)]])),
     h('div', { class: 'vaults' }, view.vaults.map((vault) => item({ name: 'vault', vault: vault.id }, icon(vault.icon, vault.name), h('span', {}, vault.name),
       vault.isOpen ? h('span', { class: 'count' }, vault.entries.length) : h('span', { class: 'count', title: 'Locked' }, glyph('lock'))))),
     item({ name: 'find' }, glyph('scan'), h('span', {}, 'Find credentials')),
+    item({ name: 'review' }, glyph('review'), h('span', {}, 'Review')),
     item({ name: 'guard' }, glyph('guard'), h('span', {}, 'Leak guard'), leaks > 0 && h('span', { class: 'count warn', title: 'Files with keys in plain text' }, leaks.toLocaleString())),
     item({ name: 'activity' }, glyph('pulse'), h('span', {}, 'Activity')),
     item({ name: 'settings' }, glyph('sliders'), h('span', {}, 'Settings')),

@@ -18,6 +18,8 @@ use crate::{
 /// How many earlier versions of an entry are kept, in case a new value turns out wrong.
 const VERSIONS_KEPT: usize = 10;
 const NAMES_KEPT: usize = 10;
+/// How long what was deleted can be put back.
+pub const TRASH_LASTS: u64 = 30 * 24 * 60 * 60 * 1000;
 const LARGEST_IMAGE: usize = 64 * 1024;
 /// The whole vault is written every time something changes, so it isn't a place for big files.
 pub const LARGEST_FILE: usize = 512 * 1024;
@@ -116,6 +118,11 @@ impl Field {
         Some(text[start..stop].to_string().into())
     }
 
+    /// Whether it only signs, so it's never sent anywhere.
+    pub fn is_private_key(&self) -> bool {
+        self.kind != FieldKind::Text && self.text().contains("PRIVATE KEY-----")
+    }
+
     /// Whether it's a private key that only Git and SSH use.
     fn is_ssh_key(&self) -> bool {
         matches!(self.kind, FieldKind::Secret | FieldKind::File) && self.text().contains("-----BEGIN OPENSSH PRIVATE KEY-----")
@@ -206,6 +213,54 @@ impl Capability {
     pub fn is_git(self) -> bool {
         matches!(self, Self::Pull | Self::Push | Self::Login | Self::Sign)
     }
+
+    /// How agents call the ones they can ask for ahead of time. The rest always ask on their own.
+    pub const WORDS: [(&'static str, Self); 9] = [
+        ("read", Self::Fetch),
+        ("write", Self::Send),
+        ("pull", Self::Pull),
+        ("push", Self::Push),
+        ("ssh", Self::Login),
+        ("sign", Self::Sign),
+        ("run", Self::Run),
+        ("code", Self::Code),
+        ("edit", Self::Change),
+    ];
+
+    pub fn from_word(word: &str) -> Result<Self> {
+        let word = word.trim().to_lowercase();
+        Self::WORDS.iter().find(|(known, _)| *known == word).map(|(_, capability)| *capability).ok_or_else(|| {
+            let words = Self::WORDS.map(|(word, _)| word).join(", ");
+            Error(format!("“{word}” can't be in a plan. Use {words}. Deleting, new places and reading values always ask on their own."))
+        })
+    }
+
+    /// How the person knows it. The windows say the same, in `access.js`.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Fetch => "Read from the web",
+            Self::Send => "Change things on the web",
+            Self::Delete => "Delete things on the web",
+            Self::Elsewhere => "Use new places",
+            Self::Pull => "Get code",
+            Self::Push => "Push code",
+            Self::Login => "Log in to other computers",
+            Self::Sign => "Sign as you",
+            Self::Run => "Run commands",
+            Self::Code => "Read one-time codes",
+            Self::Change => "Save and describe",
+            Self::See => "See the values",
+        }
+    }
+
+    pub fn word(self) -> Option<&'static str> {
+        Self::WORDS.iter().find(|(_, capability)| *capability == self).map(|(word, _)| *word)
+    }
+
+    /// Whether it can do harm, so it always asks in an entry that's handled with care.
+    pub fn needs_care(self) -> bool {
+        !matches!(self, Self::Fetch | Self::Pull | Self::Code | Self::Change)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -286,6 +341,42 @@ pub struct Sign {
     pub lasts: u32,
 }
 
+/// Where the person signs in with the browser, so the app gets the tokens by itself.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct OAuth {
+    /// One that the app knows, such as `Google`. Otherwise, the two addresses say where it is.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub service: String,
+    /// The page where the person says yes.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub authorize: String,
+    /// The address that gives the tokens.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub token: String,
+    /// Where the app registers itself, in the services that let anyone do it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub register: String,
+    /// What it asks for.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    /// What else the address of that page says: `access_type` to `offline`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, String>,
+    /// Where the browser comes back to, if the usual place isn't good.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub redirect: String,
+}
+
+/// One thing that an agent can do without asking.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Only {
+    pub agent: String,
+    pub capability: Capability,
+    /// The address, the command or whatever stays the same each time: `GET api.example.com/v1/me`.
+    pub what: String,
+}
+
 /// What happens with some requests, whatever the permissions say.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Exception {
@@ -311,6 +402,20 @@ pub struct Tested {
     pub time: u64,
     pub verdict: Verdict,
     pub detail: String,
+    /// Whose SSH key it is, if its server says so: `me`, or `me/code` if it only opens that one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
+}
+
+impl Tested {
+    pub fn new(verdict: Verdict, detail: impl Into<String>) -> Self {
+        Tested { time: now(), verdict, detail: detail.into(), account: String::new() }
+    }
+
+    /// There's nobody to ask.
+    pub fn unknown() -> Self {
+        Tested::new(Verdict::Unsure, "There's no way to check it yet")
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -321,6 +426,9 @@ pub struct Entry {
     /// What it was called before, so links to it keep working.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub former: Vec<String>,
+    /// The vaults it has left, from the last one, for the same reason.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub homes: Vec<String>,
     /// What it's for, so agents find the right one.
     pub description: String,
     /// How agents should use it.
@@ -342,6 +450,8 @@ pub struct Entry {
     pub test: Option<WebRequest>,
     pub tested: Option<Tested>,
     pub renew: Option<Renew>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<OAuth>,
     /// How to sign a token with its private key. Known services have their own way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign: Option<Sign>,
@@ -351,12 +461,21 @@ pub struct Entry {
     /// Exceptions for some requests. The first one that matches is the one that counts.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exceptions: Vec<Exception>,
+    /// What each agent can always do with it, and nothing else like it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<Only>,
     /// How many uses it allows in 24 hours. After those, each one asks. 0 if there's no limit.
     #[serde(skip_serializing_if = "is_zero")]
     pub per_day: u64,
+    /// Handled with care: whatever could do harm goes on asking, even if it's always allowed. Nil if nobody has said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub careful: Option<bool>,
     /// Its private key is for Git and SSH.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ssh: bool,
+    /// The code its SSH key is for: `github.com/owner` or `github.com/owner/code`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<String>,
     /// The app worked out how it renews itself, and nobody has said so.
     #[serde(skip)]
     pub is_completed: bool,
@@ -401,7 +520,7 @@ impl Entry {
 
     /// The private key that Git and SSH can use, and its password if it has one.
     pub fn ssh_key(&self) -> Option<(&Field, Option<&str>)> {
-        let is_key = |f: &&Field| f.is_ssh_key() || self.ssh && f.kind != FieldKind::Text && f.text().contains("PRIVATE KEY-----");
+        let is_key = |f: &&Field| f.is_ssh_key() || self.ssh && f.is_private_key();
         let field = self.fields.iter().find(is_key)?;
         let password = self.fields.iter().find(|f| f.name.to_uppercase().contains("PASS") && f.kind == FieldKind::Secret);
         Some((field, password.map(|f| f.value.as_str())))
@@ -451,6 +570,9 @@ impl Entry {
         self.hosts = self.hosts.iter().map(|h| crate::http::clean_host(h)).collect::<Result<_>>()?;
         self.hosts.sort();
         self.hosts.dedup();
+        self.repos = self.repos.iter().map(|r| crate::repos::clean(r)).collect::<Result<_>>()?;
+        self.repos.sort_by_key(|r| r.to_lowercase());
+        self.repos.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
         for text in [&mut self.description, &mut self.instructions] {
             *text = text.trim().into();
         }
@@ -467,6 +589,9 @@ impl Entry {
         if self.renew.as_ref().is_some_and(|r| r.save.is_empty()) {
             bail!("Say which line gets the new token.");
         }
+        if let Some(oauth) = &mut self.oauth {
+            oauth.clean()?;
+        }
         if self.sign.as_ref().is_some_and(|s| s.key.trim().is_empty()) {
             bail!("Say which line has the private key.");
         }
@@ -476,6 +601,11 @@ impl Entry {
             exception.methods = exception.methods.iter().map(|m| m.trim().to_uppercase()).filter(|m| !m.is_empty() && m != "*").collect();
         }
         self.agents.retain(|name, access| !name.is_empty() && !access.is_empty());
+        for only in std::mem::take(&mut self.only) {
+            if !only.what.is_empty() && !self.only.contains(&only) {
+                self.only.push(only);
+            }
+        }
         Ok(())
     }
 
@@ -483,6 +613,27 @@ impl Entry {
     pub fn mentions(request: &WebRequest, field: &str) -> bool {
         let texts = request.headers.values().chain([&request.url, &request.body]);
         texts.flat_map(|t| t.split("{{").skip(1)).filter_map(|t| t.split("}}").next()).any(|t| t.split([' ', ':']).any(|word| word == field))
+    }
+
+    pub fn is_careful(&self) -> bool {
+        self.careful == Some(true)
+    }
+
+    /// Gives it another name. The one it had goes on working.
+    pub fn rename(&mut self, name: &str) {
+        let old = std::mem::replace(&mut self.name, name.trim().into());
+        keep_name(&mut self.former, &old, &self.name);
+    }
+
+    /// Whether it was ever in a vault with this name.
+    pub fn was_in(&self, vault: &str) -> bool {
+        self.homes.iter().any(|home| home.eq_ignore_ascii_case(vault))
+    }
+
+    /// `from` is the vault it leaves.
+    pub fn leave(&mut self, from: &Contents) {
+        self.homes.splice(..0, std::iter::once(&from.name).chain(&from.former).cloned());
+        self.homes.truncate(2 * NAMES_KEPT);
     }
 
     pub fn is_expired(&self, time: u64) -> bool {
@@ -582,6 +733,10 @@ pub struct Contents {
     pub entries: Vec<Entry>,
     /// When each deleted entry was deleted, so another device's copy doesn't bring it back.
     pub deleted: BTreeMap<String, u64>,
+    /// The ones deleted lately, by ID, in case someone wants them back. Nil once one is gone for good, so another device
+    /// doesn't bring that back either.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub trash: BTreeMap<String, Option<Entry>>,
 }
 
 impl Contents {
@@ -628,6 +783,9 @@ impl Contents {
             if is_last {
                 entry.sign = entry.sign.take().or_else(|| from.sign.clone());
                 entry.ssh |= from.ssh;
+                if entry.repos.is_empty() {
+                    entry.repos = from.repos.clone();
+                }
             }
             // Newer than what the other app saved, so every computer takes it.
             entry.changed += u64::from(*entry != before);
@@ -648,7 +806,20 @@ impl Contents {
             let has_file = e.fields.iter().chain(e.previous.iter().flat_map(|v| &v.fields)).any(|f| f.kind == FieldKind::File);
             has_file || e.ssh || e.sign.is_some() || e.per_day != 0 || !e.exceptions.is_empty() || has_new(&e.access, &e.agents)
         };
-        if has_new(&self.access, &self.agents) || self.entries.iter().any(is_new_entry) { 2 } else { 1 }
+        if self.entries.iter().any(Entry::is_careful) {
+            3
+        } else if has_new(&self.access, &self.agents) || self.entries.iter().any(is_new_entry) {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// Changes an entry that's here.
+    pub fn edit(&mut self, id: &str, edit: impl FnOnce(&mut Entry)) -> Result<()> {
+        let mut entry = self.entries.iter().find(|e| e.id == id).cloned().ok_or_else(|| Error("The entry was deleted.".into()))?;
+        edit(&mut entry);
+        self.put(entry)
     }
 
     pub fn put(&mut self, mut entry: Entry) -> Result<()> {
@@ -660,6 +831,7 @@ impl Contents {
             let old = self.entries.remove(position);
             entry.previous = old.previous.clone();
             entry.former = old.former.clone();
+            entry.homes = old.homes.clone();
             keep_name(&mut entry.former, &old.name, &entry.name);
             entry.changed = now().max(old.changed + 1);
             // What was checked is no longer true of new values.
@@ -668,8 +840,11 @@ impl Contents {
             entry.remember(old.changed, &old.fields);
         } else {
             entry.changed = now().max(self.deleted.remove(&entry.id).unwrap_or(0) + 1);
+            self.trash.remove(&entry.id);
             entry.previous.clear();
             entry.former.clear();
+            entry.homes.clear();
+            entry.careful = entry.careful.or_else(|| crate::services::is_costly(&entry).then_some(true));
         }
         self.entries.push(entry);
         self.sort();
@@ -677,19 +852,89 @@ impl Contents {
     }
 
     /// Replaces values that change by themselves, such as a renewed token. They aren't worth keeping as earlier versions.
-    pub fn refresh(&mut self, id: &str, fields: &[Field]) -> Result<()> {
+    pub fn refresh(&mut self, id: &str, fields: &[Field]) -> Result<&mut Entry> {
         let entry = self.entries.iter_mut().find(|e| e.id == id).ok_or_else(|| Error("The entry was deleted, so nothing was saved.".into()))?;
         for field in fields {
             entry.set_field(field);
         }
         entry.changed = now().max(entry.changed + 1);
-        Ok(())
+        Ok(entry)
     }
 
+    /// It can be put back for a while.
     pub fn delete(&mut self, id: &str) {
-        if let Some(position) = self.entries.iter().position(|e| e.id == id) {
-            let entry = self.entries.remove(position);
-            self.deleted.insert(id.into(), now().max(entry.changed + 1));
+        if let Some(entry) = self.take(id) {
+            self.trash.insert(id.into(), Some(entry));
+        }
+    }
+
+    /// Takes an entry out to put it in another vault.
+    pub fn take(&mut self, id: &str) -> Option<Entry> {
+        let entry = self.entries.remove(self.entries.iter().position(|e| e.id == id)?);
+        self.deleted.insert(id.into(), now().max(entry.changed + 1));
+        Some(entry)
+    }
+
+    /// Lets in an entry as it is, with its history. Whoever brings it has looked at its name.
+    pub fn receive(&mut self, mut entry: Entry) {
+        self.trash.remove(&entry.id);
+        entry.changed = now().max(self.deleted.remove(&entry.id).unwrap_or(0).max(entry.changed) + 1);
+        self.entries.push(entry);
+        self.sort();
+    }
+
+    /// Several at once, by ID, so two can swap their names. Whoever does it has looked at them.
+    pub fn rename_entries(&mut self, names: &BTreeMap<&str, &str>) {
+        for entry in &mut self.entries {
+            if let Some(name) = names.get(entry.id.as_str()) {
+                entry.rename(name);
+                entry.changed = now().max(entry.changed + 1);
+            }
+        }
+        self.sort();
+    }
+
+    /// Puts back what was deleted, with another name if someone else has it now, and returns its name.
+    pub fn restore(&mut self, id: &str) -> Result<String> {
+        let entry = self.trash.get_mut(id).and_then(Option::take);
+        let mut entry = entry.ok_or_else(|| Error("It isn't there any more.".into()))?;
+        let is_free = |name: &str| !self.entries.iter().any(|e| e.name.eq_ignore_ascii_case(name));
+        if !is_free(&entry.name) {
+            let name = (2..).map(|n| format!("{} {n}", entry.name)).find(|name| is_free(name)).expect("some name is free");
+            entry.name = name;
+        }
+        // If it went because it had expired, it would go again.
+        entry.delete_expired &= !entry.is_expired(now());
+        let name = entry.name.clone();
+        self.receive(entry);
+        Ok(name)
+    }
+
+    /// What can be put back, and when it was deleted.
+    pub fn in_trash(&self) -> impl Iterator<Item = (&Entry, u64)> {
+        self.trash.iter().filter_map(|(id, entry)| Some((entry.as_ref()?, *self.deleted.get(id)?)))
+    }
+
+    /// Whether something has been in the trash for long enough.
+    pub fn has_old_trash(&self) -> bool {
+        self.in_trash().any(|(_, time)| time + TRASH_LASTS < now())
+    }
+
+    pub fn empty_old_trash(&mut self) {
+        let Contents { trash, deleted, .. } = self;
+        trash.retain(|id, entry| {
+            let time = deleted.get(id);
+            if time.is_some_and(|time| time + TRASH_LASTS < now()) {
+                *entry = None;
+            }
+            time.is_some()
+        });
+    }
+
+    /// Deletes for good what could still be put back.
+    pub fn forget(&mut self, id: &str) {
+        if let Some(entry) = self.trash.get_mut(id) {
+            *entry = None;
         }
     }
 
@@ -707,6 +952,7 @@ impl Contents {
     pub fn merge(&mut self, other: Contents) {
         let newer = |a: u64, b: u64, a_text: &str, b_text: &str| (a, a_text) >= (b, b_text);
         let info = |c: &Contents| serde_json::to_string(&(&c.name, &c.former, &c.icon, &c.access, &c.agents)).unwrap_or_default();
+        let text = |e: &Entry| serde_json::to_string(e).unwrap_or_default();
         if !newer(self.info_changed, other.info_changed, &info(self), &info(&other)) {
             self.name = other.name.clone();
             self.former = other.former.clone();
@@ -726,7 +972,6 @@ impl Contents {
             };
             let mut mine = self.entries.remove(position);
             if mine != theirs {
-                let text = |e: &Entry| serde_json::to_string(e).unwrap_or_default();
                 if !newer(mine.changed, theirs.changed, &text(&mine), &text(&theirs)) {
                     std::mem::swap(&mut mine, &mut theirs);
                 }
@@ -735,6 +980,11 @@ impl Contents {
                 if time(&theirs) > time(&mine) && theirs.test == mine.test && theirs.fields == mine.fields {
                     mine.tested = theirs.tested.clone();
                 }
+                // Someone always said it on purpose. An older app that changes the entry only leaves it out.
+                mine.careful = mine.careful.or(theirs.careful);
+                if theirs.homes.len() > mine.homes.len() {
+                    mine.homes = theirs.homes.clone();
+                }
                 for version in &theirs.previous {
                     mine.remember(version.time, &version.fields);
                 }
@@ -742,8 +992,22 @@ impl Contents {
             }
             self.entries.push(mine);
         }
-        self.entries.retain(|e| self.deleted.get(&e.id).is_none_or(|time| *time < e.changed));
+        for (id, theirs) in other.trash {
+            let latest = |mine: Entry, theirs: Entry| if newer(mine.changed, theirs.changed, &text(&mine), &text(&theirs)) { mine } else { theirs };
+            let kept = match self.trash.remove(&id) {
+                Some(mine) => mine.zip(theirs).map(|(mine, theirs)| latest(mine, theirs)),
+                None => theirs,
+            };
+            self.trash.insert(id, kept);
+        }
+        for gone in self.entries.extract_if(.., |e| self.deleted.get(&e.id).is_some_and(|time| *time >= e.changed)) {
+            // Whoever deleted it didn't know about the last change, but whoever wants it back does.
+            if let Some(kept) = self.trash.get_mut(&gone.id).and_then(Option::as_mut).filter(|kept| kept.changed < gone.changed) {
+                *kept = gone;
+            }
+        }
         self.deleted.retain(|id, _| !self.entries.iter().any(|e| e.id == *id));
+        self.empty_old_trash();
         self.sort();
     }
 
@@ -755,6 +1019,16 @@ impl Contents {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_windows_call_everything_the_same() {
+        let windows = include_str!("../../../app/ui/access.js");
+        for capability in Capability::ALL {
+            let key = serde_json::to_value(capability).unwrap();
+            let line = format!("    {}: ['{}', '", key.as_str().unwrap(), capability.title());
+            assert!(windows.contains(&line), "{line}");
+        }
+    }
 
     fn entry(name: &str, value: &str) -> Entry {
         let mut entry = Entry::new(name);
@@ -813,7 +1087,7 @@ mod tests {
         changed.set("KEY", "new", FieldKind::Secret, 0);
         one.put(changed).unwrap();
         // The other one hasn't heard about the new key yet, and checks the old one a little later.
-        let tested = |time| Some(Tested { time, verdict: Verdict::Works, detail: String::new() });
+        let tested = |time| Some(Tested { time, ..Tested::new(Verdict::Works, "") });
         two.entries[0].tested = tested(now() + 5000);
         let mut merged = one.clone();
         merged.merge(two.clone());
@@ -871,5 +1145,105 @@ mod tests {
         a.merge(one);
         a.merge(two);
         assert_eq!(a, settled, "merging old copies again changes nothing");
+    }
+
+    #[test]
+    fn what_was_deleted_can_come_back() {
+        let both = |one: &Contents, two: &Contents| {
+            let (mut a, mut b) = (one.clone(), two.clone());
+            a.merge(two.clone());
+            b.merge(one.clone());
+            assert_eq!(a, b);
+            a
+        };
+        let trash = |vault: &Contents| {
+            let mut names: Vec<_> = vault.in_trash().map(|(e, _)| format!("{} {}", e.name, e.fields[0].value)).collect();
+            names.sort();
+            names
+        };
+        let mut one = Contents::new("Test");
+        for name in ["A", "B", "Edited there"] {
+            one.put(entry(name, "1")).unwrap();
+        }
+        let mut two = one.clone();
+        let [a, b, edited] = [0, 1, 2].map(|n| one.entries[n].id.clone());
+        // Someone else had just changed it.
+        two.edit(&edited, |e| e.set("KEY", "2", FieldKind::Secret, 0)).unwrap();
+        for id in [&a, &b, &edited] {
+            one.delete(id);
+        }
+        *one.deleted.get_mut(&edited).unwrap() += 1000;
+        assert_eq!(trash(&one), ["A 1", "B 1", "Edited there 1"]);
+        one = both(&one, &two);
+        two = one.clone();
+        // Checking it doesn't change when it changed, so both say the same about the time.
+        two.trash.get_mut(&a).unwrap().as_mut().unwrap().tested = Some(Tested::new(Verdict::Works, ""));
+        one = both(&one, &two);
+        assert!(one.entries.is_empty());
+        assert_eq!(trash(&one), ["A 1", "B 1", "Edited there 2"]);
+
+        // It comes back to every device with its history, and with another name if someone has taken its own.
+        two = one.clone();
+        one.put(entry("a", "another")).unwrap();
+        assert_eq!(one.restore(&a).unwrap(), "A 2");
+        assert_eq!(one.restore(&edited).unwrap(), "Edited there");
+        assert!(one.restore(&a).is_err());
+        one = both(&one, &two);
+        assert_eq!(one.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["a", "A 2", "Edited there"]);
+        assert_eq!((one.trash.len(), one.deleted.len()), (1, 1));
+
+        // What's gone for good on one is gone for good on all, and so is what has been there for long.
+        two = one.clone();
+        one.forget(&b);
+        assert!(one.restore(&b).is_err());
+        one = both(&one, &two);
+        assert_eq!((trash(&one).len(), one.trash.get(&b)), (0, Some(&None)));
+        *two.deleted.get_mut(&b).unwrap() -= TRASH_LASTS + 1000;
+        assert!(two.has_old_trash());
+        two.empty_old_trash();
+        assert_eq!((two.has_old_trash(), two.trash.get(&b)), (false, Some(&None)));
+
+        // One that went because it had expired doesn't go again.
+        let mut token = entry("Token", "t");
+        (token.expires, token.delete_expired) = (1, true);
+        let id = token.id.clone();
+        two.put(token).unwrap();
+        two.delete(&id);
+        two.restore(&id).unwrap();
+        assert!(two.entries.iter().any(|e| e.id == id && !e.delete_expired));
+    }
+
+    #[test]
+    fn moving_leaves_a_trail() {
+        let (mut from, mut to) = (Contents::new("Old"), Contents::new("New"));
+        from.rename("Now");
+        let mut e = entry("A", "1");
+        from.put(e.clone()).unwrap();
+        e.set("KEY", "2", FieldKind::Secret, 0);
+        from.put(e.clone()).unwrap();
+        let before = from.clone();
+        let mut moved = from.take(&e.id).unwrap();
+        moved.leave(&from);
+        to.receive(moved);
+        let here = &to.entries[0];
+        assert_eq!((&here.homes[..], here.previous.len()), (&["Now".to_string(), "Old".into()][..], 1));
+        assert!(here.was_in("old") && !here.was_in("New"));
+        // A device that hasn't heard doesn't bring it back, and nothing is in the trash.
+        from.merge(before);
+        assert!(from.entries.is_empty() && from.trash.is_empty());
+        // An older app leaves out what it doesn't know.
+        let mut older = to.clone();
+        older.entries[0].homes.clear();
+        older.edit(&e.id, |e| e.description = "Changed".into()).unwrap();
+        let mut newer = to.clone();
+        newer.merge(older.clone());
+        older.merge(to);
+        assert_eq!(newer, older);
+        assert_eq!((newer.entries[0].homes.len(), newer.entries[0].description.as_str()), (2, "Changed"));
+        // Two can swap their names.
+        newer.put(entry("B", "b")).unwrap();
+        let [a, b] = [0, 1].map(|n| newer.entries[n].id.clone());
+        newer.rename_entries(&[(a.as_str(), "B"), (b.as_str(), "A")].into());
+        assert_eq!(newer.entries.iter().map(|e| (e.name.as_str(), e.id == a, e.former[0].as_str())).collect::<Vec<_>>(), [("A", false, "B"), ("B", true, "A")]);
     }
 }

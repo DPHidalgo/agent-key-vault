@@ -34,7 +34,7 @@ export function findPage(view, redraw) {
   if (isLooking) return [header, h('div', { class: 'empty' }, h('span', { class: 'spinner' }), h('p', {}, 'Looking, and asking each service whether its keys still work…'))];
   if (!search) {
     return [h('div', { class: 'empty' }, h('span', { class: 'tile' }, glyph('scan')), h('h1', {}, 'Bring in the keys you already have'),
-      h('p', {}, 'Finds the ones that are in plain text on this computer: .env files, shell profiles, ~/.config and the settings of common tools. Each one is only sent to its own service, to see if it still works. You choose what to save, and your files don’t change.'),
+      h('p', {}, 'Finds the ones that are in plain text on this computer: .env files, shell profiles, ~/.config, ~/.ssh and the settings of common tools. Each one is only sent to its own service, to see if it still works. You choose what to save, and your files don’t change.'),
       h('div', { class: 'row' }, button([glyph('scan'), 'Search this computer'], () => look(), { class: 'primary' }), button('Only a folder…', lookInFolder)))];
   }
 

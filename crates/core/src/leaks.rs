@@ -16,10 +16,10 @@ use aho_corasick::{AhoCorasick, MatchKind};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::{model::Field, redact::forms, scan};
+use crate::{mcp, model::Field, redact::forms, scan};
 
 /// Shorter values turn up everywhere by chance.
-const SHORTEST: usize = 8;
+pub const SHORTEST: usize = 8;
 const CHUNK: usize = 1024 * 1024;
 /// Anything bigger in a project is data, not something a person or an agent wrote.
 const LARGEST_FILE: u64 = 20 * 1024 * 1024;
@@ -45,7 +45,7 @@ impl Secret {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum Place {
-    /// A `.env` file, where a link can take its place.
+    /// A `.env` file, or a server in the settings of an agent, where a link can take its place.
     Env,
     /// What was typed in a terminal.
     History,
@@ -196,7 +196,7 @@ impl Finder {
 }
 
 /// Random enough that finding it somewhere else can't be a coincidence.
-fn is_distinctive(value: &str) -> bool {
+pub fn is_distinctive(value: &str) -> bool {
     let value = value.trim();
     let kinds = value.chars().collect::<BTreeSet<_>>().len();
     let is_a_word = value.len() < 16 && value.chars().all(char::is_alphabetic);
@@ -336,6 +336,7 @@ impl Search<'_> {
                     continue;
                 }
                 let mut found = finder.summed(&hits, path, place.clone(), agent);
+                note_servers(&mut found, finder, path);
                 if !is_compressed(path) && !is_database(path) {
                     number_lines(&mut found, finder, &hits, path);
                 }
@@ -611,6 +612,20 @@ fn number_lines(leaks: &mut [Leak], finder: &Finder, hits: &[Hit], path: &Path) 
     }
 }
 
+/// In the settings of an agent, a link can only take the place of what's in the environment of a command.
+fn note_servers(leaks: &mut [Leak], finder: &Finder, path: &Path) {
+    if !mcp::is_settings(path) {
+        return;
+    }
+    let values = fs::read_to_string(path).map(|text| mcp::values(path, &text)).unwrap_or_default();
+    let is_there = |secret: &Secret| values.iter().any(|(_, value)| value.trim() == secret.value.trim());
+    for leak in leaks {
+        if finder.secrets.iter().any(|secret| leak.is_of(secret) && is_there(secret)) {
+            leak.place = Place::Env;
+        }
+    }
+}
+
 /// Writes asterisks over every copy, so the file keeps its size and whatever uses it doesn't notice. Returns how many.
 pub fn cross_out(path: &Path, finder: &Finder) -> std::io::Result<usize> {
     let mut file = fs::OpenOptions::new().read(true).write(true).open(path)?;
@@ -838,6 +853,8 @@ mod tests {
             fs::write(path, text).unwrap();
         };
         write("code/shop/.env", &format!("A=1\nKEY={key}\n"));
+        write("code/shop/.mcp.json", &format!(r#"{{"mcpServers":{{"x":{{"command":"x","env":{{"KEY":"{key}"}}}}}}}}"#));
+        write("code/blog/.mcp.json", &format!(r#"{{"mcpServers":{{"x":{{"url":"https://x.dev","headers":{{"X-Key":"{key}"}}}}}}}}"#));
         write("code/shop/deploy.sh", &format!("curl -H 'x: {key}'\ncurl {key}"));
         write("code/shop/node_modules/x/index.js", key);
         write("code/shop/logo.png", key);
@@ -856,17 +873,19 @@ mod tests {
         };
         let mut expected = vec![
             "Env ~/code/shop/.env:2 x1",
+            "Env ~/code/shop/.mcp.json:1 x1",
             "History ~/.zsh_history:1 x1",
             "History ~/.zsh_sessions/1.history:1 x1",
             "Conversation ~/.claude/projects/shop/one.jsonl:2 x1 Claude Code",
             "File ~/.t3/projects/app/key.txt:1 x1",
+            "File ~/code/blog/.mcp.json:1 x1",
             "File ~/code/shop/deploy.sh:1 x2",
         ];
         let (found, skipped) = search(&[], 0, true);
         if cfg!(target_os = "macos") {
             assert_eq!((found, skipped), (expected.iter().map(|s| s.to_string()).collect(), vec!["~/Downloads".to_string()]));
         } else {
-            expected.insert(5, "File ~/Downloads/notes.txt:1 x1");
+            expected.insert(6, "File ~/Downloads/notes.txt:1 x1");
             assert_eq!(found, expected);
         }
         assert_eq!(search(&[], 0, false).0.len(), expected.len() - 1);

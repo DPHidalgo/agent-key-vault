@@ -21,7 +21,9 @@ use rustls::{ServerConfig, ServerConnection, StreamOwned, pki_types::PrivateKeyD
 use url::Position;
 
 use crate::{
-    Error, Result, http, new_id,
+    Error, Result, http,
+    ipc::{self, Side},
+    new_id,
     proto::{HttpRequest, Proxy, Upload},
 };
 
@@ -40,6 +42,17 @@ const USER: &str = "akv";
 pub trait Service: Send + Sync + 'static {
     /// Whether to read what's said to this host. Without a port if it's the usual one.
     fn reads(&self, host: &str) -> bool;
+
+    /// Whether everything else goes through too. A command in another computer has its own way out.
+    fn lets_through(&self) -> bool {
+        true
+    }
+
+    /// The way to whoever reads it, if it isn't this one.
+    #[cfg(unix)]
+    fn next(&self) -> Option<std::io::Result<ipc::Stream>> {
+        None
+    }
 
     fn answer(&self, request: HttpRequest, upload: Option<&mut dyn Read>, is_connected: &dyn Fn() -> bool) -> Answer;
 }
@@ -117,6 +130,36 @@ struct Shared {
 }
 
 pub fn start(service: Box<dyn Service>) -> Result<Running> {
+    start_with(service, new_id())
+}
+
+/// What a command uses in a computer that the vault is shared with. The app is in another one, and `connect` is the way to
+/// its proxy, which does the reading: what goes to the hosts of the entries goes there as it is, still closed. The rest goes
+/// out from here.
+#[cfg(unix)]
+pub fn pass_on(proxy: &Proxy, connect: impl Fn() -> std::io::Result<ipc::Stream> + Send + Sync + 'static) -> Result<Running> {
+    struct Elsewhere<F>(crate::model::Entry, F);
+    impl<F: Fn() -> std::io::Result<ipc::Stream> + Send + Sync + 'static> Service for Elsewhere<F> {
+        fn reads(&self, host: &str) -> bool {
+            http::is_for(&self.0, host)
+        }
+
+        fn next(&self) -> Option<std::io::Result<ipc::Stream>> {
+            Some(self.1())
+        }
+
+        fn answer(&self, _: HttpRequest, _: Option<&mut dyn Read>, _: &dyn Fn() -> bool) -> Answer {
+            Answer::text(502, "that's for the computer with the app.")
+        }
+    }
+    let password = url::Url::parse(&proxy.url).ok().and_then(|url| url.password().map(String::from)).unwrap_or_default();
+    let hosts = crate::model::Entry { hosts: proxy.hosts.clone(), ..Default::default() };
+    let mut running = start_with(Box::new(Elsewhere(hosts, connect)), password)?;
+    running.proxy.certificate.clone_from(&proxy.certificate);
+    Ok(running)
+}
+
+fn start_with(service: Box<dyn Service>, password: String) -> Result<Running> {
     let failed = |e: &dyn std::fmt::Display| Error(format!("Couldn't start the proxy: {e}"));
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| failed(&e))?;
     let address = listener.local_addr().map_err(|e| failed(&e))?;
@@ -129,9 +172,8 @@ pub fn start(service: Box<dyn Service>) -> Result<Running> {
     (params.not_before, params.not_after) = days(1, 365);
     let certificate = params.self_signed(&key).map_err(|e| failed(&e))?.pem();
 
-    let password = new_id();
     let is_over = Arc::new(AtomicBool::new(false));
-    let proxy = Proxy { url: format!("http://{USER}:{password}@{address}"), certificate };
+    let proxy = Proxy { url: format!("http://{USER}:{password}@{address}"), certificate, ..Default::default() };
     let open = Arc::new(Open::default());
     let (issuer, certificates) = (Issuer::new(params, key), Mutex::default());
     let shared = Arc::new(Shared { service, password, issuer, certificates, is_over: is_over.clone(), open: open.clone() });
@@ -185,6 +227,19 @@ impl Shared {
         let name = name.to_lowercase();
         let host = if port == 443 { name.clone() } else { format!("{name}:{port}") };
         let is_ours = self.service.reads(&host);
+        #[cfg(unix)]
+        if is_ours && let Some(next) = self.service.next() {
+            let password = BASE64.encode(format!("{USER}:{}", self.password));
+            let call = format!("CONNECT {} HTTP/1.1\r\nProxy-Authorization: Basic {password}\r\n\r\n", head.target);
+            let Ok(next) = next.and_then(|mut next| next.write_all(call.as_bytes()).map(|_| next)) else {
+                write_answer(reader.get_mut(), Answer::text(502, "lost the connection to the computer with the app."), false, true).ok()?;
+                return None;
+            };
+            return self.join(reader, next);
+        }
+        if !is_ours && !self.service.lets_through() {
+            return refuse(reader.get_mut());
+        }
         // Before saying yes, so the command knows if there's nobody there.
         let other = if is_ours { None } else { Some(connect(name.trim_matches(['[', ']']), port)) };
         if let Some(Err(error)) = &other {
@@ -193,7 +248,7 @@ impl Shared {
         }
         reader.get_mut().write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").ok()?;
         match other {
-            Some(other) => self.join(reader, other.ok()?),
+            Some(other) => self.go_out(reader, other.ok()?),
             None => {
                 let config = self.certificate(name.trim_matches(['[', ']']))?;
                 let stream = reader.into_inner();
@@ -466,6 +521,9 @@ fn connect(name: &str, port: u16) -> std::io::Result<TcpStream> {
 impl Shared {
     /// Some programs only use a proxy if it's also for `http://` addresses. Those go through as they are, without real values.
     fn plain(&self, mut reader: BufReader<TcpStream>, head: Head) -> Option<()> {
+        if !self.service.lets_through() {
+            return refuse(reader.get_mut());
+        }
         let url = url::Url::parse(&head.target).ok().filter(|url| url.scheme() == "http");
         let Some((url, name)) = url.as_ref().and_then(|url| Some((url, url.host_str()?))) else {
             write_answer(reader.get_mut(), Answer::text(400, "that isn't an address."), false, true).ok()?;
@@ -486,29 +544,29 @@ impl Shared {
             text += &format!("{name}: {value}\r\n");
         }
         other.write_all(format!("{text}\r\n").as_bytes()).ok()?;
+        self.go_out(reader, other)
+    }
+
+    fn go_out(&self, reader: BufReader<TcpStream>, other: TcpStream) -> Option<()> {
+        other.set_nodelay(true).ok()?;
+        let _kept = self.open.keep(&other)?;
         self.join(reader, other)
     }
 
     /// Takes bytes from one to the other and back until both have finished.
-    fn join(&self, from: BufReader<TcpStream>, other: TcpStream) -> Option<()> {
+    fn join(&self, from: BufReader<TcpStream>, mut other: impl Side) -> Option<()> {
         let early = from.buffer().to_vec();
         let stream = from.into_inner();
-        for side in [&stream, &other] {
-            side.set_read_timeout(None).ok()?;
-            side.set_nodelay(true).ok()?;
-        }
-        let _kept = self.open.keep(&other)?;
+        stream.set_read_timeout(None).ok()?;
         if self.is_over.load(Ordering::Relaxed) {
             return None;
         }
-        let (mut back_from, mut back_to) = (other.try_clone().ok()?, stream.try_clone().ok()?);
-        let back = std::thread::spawn(move || {
-            let _ = std::io::copy(&mut back_from, &mut back_to);
-            let _ = back_to.shutdown(Shutdown::Write);
-        });
-        let (mut stream, mut other) = (stream, other);
-        let _ = other.write_all(&early).and_then(|_| std::io::copy(&mut stream, &mut other));
-        let _ = other.shutdown(Shutdown::Write);
-        back.join().ok()
+        other.write_all(&early).ok()?;
+        ipc::join(stream, other)
     }
+}
+
+/// The command is in another computer, and this is only the way to a few places.
+fn refuse(stream: &mut TcpStream) -> Option<()> {
+    write_answer(stream, Answer::text(403, "only requests to the hosts of its entries go through here."), false, true).ok()
 }

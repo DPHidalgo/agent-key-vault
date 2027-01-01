@@ -11,14 +11,16 @@ use akv_core::{
     Error, Result,
     activity::Record,
     dotenv, git,
-    hub::{Answer, Changed, Hub, NightChoice, Settings, Sheet, Users, View, random_text},
-    model::{Access, Entry, Field, FieldKind, Icon, Tested},
+    hub::{Answer, Changed, Hub, NightChoice, PhonePage, Settings, Sheet, SignInPage, Users, View, random_text},
+    model::{Access, Capability, Entry, Field, FieldKind, Icon, OAuth, Tested},
+    oauth,
     otp::Otp,
+    paths,
     programs::{self, Candidate, Proof},
-    proto::Outcome,
+    proto::{Check, Finding, Health, Outcome, Step},
     scan::{self, Found},
     services::{SERVICES, Service},
-    sign, updates,
+    sign, terminal, updates,
     vault::write_private,
 };
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
@@ -68,6 +70,10 @@ commands! {
     remove_folder(folder: PathBuf) { hub => hub.remove_folder(&folder) }
     save_entry(vault: String, entry: Entry) -> String { hub => hub.save_entry(&vault, entry) }
     delete_entry(vault: String, entry: String) { hub => hub.delete_entry(&vault, &entry) }
+    organize(steps: Vec<Step>) { hub => hub.organize(&steps) }
+    restore_entry(vault: String, entry: String) -> String { hub => hub.restore_entry(&vault, &entry) }
+    forget_entry(vault: String, entry: String) { hub => hub.forget_entry(&vault, &entry) }
+    review() -> Vec<Finding> { hub => hub.review() }
     reveal(vault: String, entry: String) -> Entry { hub => hub.reveal(&vault, &entry) }
     test_entries(entries: Vec<(String, String)>) -> Vec<Tested> { hub => hub.test_all(&entries).into_iter().collect() }
     renew_entry(vault: String, entry: String) { hub => hub.renew(&vault, &entry) }
@@ -77,6 +83,9 @@ commands! {
     clear_activity() { hub => hub.clear_activity() }
     answer(request: String, answer: Answer) { hub => hub.answer(&request, answer) }
     fill(request: String, vault: String, entry: Entry, message: String) { hub => hub.fill(&request, &vault, entry, &message) }
+    choose_key(request: String, entry: String, everything: bool) { hub => hub.choose_key(&request, &entry, everything) }
+    allow_plan(request: String, chosen: BTreeMap<String, Vec<Capability>>, minutes: u64, uses: u32, message: String) { hub => hub.allow_plan(&request, &chosen, minutes, uses, &message) }
+    end_plan(plan: String) { hub => { hub.end_plan(&plan); Ok(()) } }
     look_for_leaks() { hub => hub.look_for_leaks(false).map(|_| ()) }
     look_in_folder(folder: PathBuf) { hub => hub.look_in_folder(&folder) }
     stop_looking() { hub => { hub.stop_looking(); Ok(()) } }
@@ -86,12 +95,17 @@ commands! {
     clean_env(path: PathBuf, vault: Option<String>) -> Vec<String> { hub => hub.clean_env(&path, vault.as_deref()) }
     undo_clean(path: PathBuf) { hub => hub.undo_clean(&path) }
     leave_env(path: PathBuf) { hub => hub.leave_env(&path) }
-    set_commit_hook(on: bool) { _hub => git::set_hook(&crate::tool(), on) }
+    set_commit_hook(on: bool) { _hub => git::set_hook(&paths::user(), &paths::tool(), on) }
+    install_tool() -> String { _hub => paths::lasting_tool().and_then(|tool| terminal::install(&paths::user(), &tool)) }
+    repair_servers(path: PathBuf) { hub => hub.repair_servers(&path) }
+    set_author(name: String, email: String) { _hub => git::set_author(&paths::user(), &name, &email) }
+    unstick_git() { _hub => git::unstick(&paths::user()) }
     start_night(until: u64, choice: NightChoice) { hub => hub.start_night(until, choice) }
     stop_night() { hub => hub.stop_night() }
     resume(agent: String) { hub => hub.resume(&agent) }
     dismiss(id: String) { hub => hub.dismiss(&id) }
     always_allow(agent: String, vault: String, entry: String) { hub => hub.always_allow(&agent, &vault, &entry) }
+    set_careful(vault: String, entry: String, careful: bool) { hub => hub.set_careful(&vault, &entry, careful) }
     make_sheet() -> Sheet { hub => hub.make_sheet() }
     sheet() -> Sheet { hub => hub.sheet() }
     cancel_sheet() { hub => hub.cancel_sheet() }
@@ -104,6 +118,43 @@ commands! {
     add_agent(name: String, file: String) { hub => hub.add_agent(&name, &file) }
     remove_agent(name: String) { hub => hub.remove_agent(&name) }
     disconnect(agent: String) { hub => { hub.disconnect(&agent); Ok(()) } }
+    stop_share(id: String) { hub => { hub.stop_share(&id); Ok(()) } }
+    sign_in_services() -> Vec<oauth::About> { _hub => Ok(oauth::services()) }
+    find_sign_in(place: String) -> OAuth { _hub => oauth::discover(&place) }
+    start_sign_in(vault: String, entry: String, request: Option<String>) -> SignInPage { hub => hub.start_sign_in(&vault, &entry, request.as_deref()) }
+    paste_sign_in(address: String) { hub => hub.paste_sign_in(&address) }
+    stop_sign_in() { hub => { hub.stop_sign_in(); Ok(()) } }
+    start_phone(token: String) -> PhonePage { hub => hub.start_phone(&token) }
+    stop_linking() { hub => { hub.stop_linking(); Ok(()) } }
+    forget_phone() { hub => hub.forget_phone() }
+}
+
+/// Opens the page where the person says yes, in their browser.
+#[tauri::command(async)]
+fn open_sign_in(app: AppHandle, hub: App<'_>) -> Reply {
+    let page = plain(hub.sign_in_page())?;
+    // The test is the browser.
+    #[cfg(debug_assertions)]
+    if paths::overridden().is_some() {
+        println!("OPEN {page}");
+        return Ok(());
+    }
+    app.opener().open_url(page, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// The person can take minutes, so this waits in a thread of its own.
+#[tauri::command]
+async fn finish_sign_in(hub: App<'_>, page: String, vault: String, entry: String, request: Option<String>, message: String) -> Reply {
+    let hub = hub.inner().clone();
+    let wait = move || hub.finish_sign_in(&page, &vault, &entry, request.as_deref(), &message);
+    plain(tauri::async_runtime::spawn_blocking(wait).await.map_err(|e| e.to_string())?)
+}
+
+/// The same with the bot they have to write to.
+#[tauri::command]
+async fn finish_phone(hub: App<'_>, code: String) -> Reply<String> {
+    let hub = hub.inner().clone();
+    plain(tauri::async_runtime::spawn_blocking(move || hub.finish_phone(&code)).await.map_err(|e| e.to_string())?)
 }
 
 /// Doesn't count as someone using the app, because the window asks again every time the code changes.
@@ -145,7 +196,7 @@ fn view(app: AppHandle, hub: App<'_>) -> Screen {
         notifications_blocked: alerts::are_blocked(),
         connections: connect::agents(),
         version: updates::CURRENT,
-        tool: crate::tool(),
+        tool: paths::tool(),
     }
 }
 
@@ -298,10 +349,12 @@ fn random_password(length: usize) -> String {
     random_text(length.clamp(8, 1024))
 }
 
-/// A private key for Git and SSH. The page of its entry shows the public half.
+/// A private key for Git and SSH, and the public half that others need.
 #[tauri::command(async)]
-fn new_ssh_key(name: String) -> String {
-    sign::new_ssh_key(&name).to_string()
+fn new_ssh_key(name: String) -> (String, String) {
+    let key = sign::new_ssh_key(&name).to_string();
+    let public = sign::public_line(&key, None, &name).unwrap_or_default();
+    (key, public)
 }
 
 /// What the last search of this computer found. The values stay here; the window only gets the outcomes.
@@ -320,8 +373,8 @@ struct Search {
 fn find_credentials(app: AppHandle, hub: App<'_>, last: State<'_, LastSearch>, folder: Option<PathBuf>) -> Reply<Search> {
     let home = app.path().home_dir().map_err(|e| e.to_string())?;
     let folders: Vec<_> = folder.into_iter().collect();
-    let looked = scan::look(&folders, &home, std::env::vars());
-    let outcomes = hub.check_found(&looked.found);
+    let mut looked = scan::look(&folders, &home, std::env::vars());
+    let outcomes = hub.check_found(&mut looked.found);
     *last.0.lock().unwrap_or_else(|p| p.into_inner()) = (looked.found, outcomes.clone());
     Ok(Search { outcomes, skipped: looked.skipped, ran_out_of_time: looked.ran_out_of_time })
 }
@@ -340,9 +393,18 @@ fn connect_agent(agent: String) -> Reply<String> {
     plain(connect::connect(&agent))
 }
 
+/// What this computer lacks. The core doesn't know when the app opens.
 #[tauri::command(async)]
-fn install_tool() -> Reply<String> {
-    plain(connect::install_tool())
+fn doctor(app: AppHandle, hub: App<'_>) -> Vec<Check> {
+    hub.touch();
+    let mut checks = hub.doctor();
+    let is_alone = hub.settings().ssh && paths::overridden().is_none() && !app.autolaunch().is_enabled().unwrap_or(true);
+    if is_alone {
+        let detail = "Agents open it when they need it, but Git and SSH don’t have any keys until someone does.";
+        checks.push(Check::new("login", Health::Better, "The app doesn’t open by itself", detail));
+        checks.sort_by_key(|check| check.health);
+    }
+    checks
 }
 
 #[tauri::command]
@@ -359,7 +421,7 @@ fn go(app: AppHandle, page: String) {
 /// Whether git checks every commit. It takes a moment, so it isn't part of [`view`].
 #[tauri::command(async)]
 fn commit_hook() -> git::Hook {
-    git::hook(&crate::tool())
+    git::hook(&paths::user(), &paths::tool())
 }
 
 /// The page has the rescue sheet on it. It goes straight to the system's own window for printing.
@@ -407,6 +469,10 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         remove_folder,
         save_entry,
         delete_entry,
+        organize,
+        restore_entry,
+        forget_entry,
+        review,
         reveal,
         test_entries,
         renew_entry,
@@ -424,6 +490,9 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         clear_activity,
         answer,
         fill,
+        choose_key,
+        allow_plan,
+        end_plan,
         confirm,
         set_remembers,
         set_opens_at_login,
@@ -434,7 +503,11 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         copy_text,
         parse_env,
         connect_agent,
+        doctor,
         install_tool,
+        repair_servers,
+        set_author,
+        unstick_git,
         show_main,
         go,
         print,
@@ -454,6 +527,7 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         resume,
         dismiss,
         always_allow,
+        set_careful,
         make_sheet,
         sheet,
         cancel_sheet,
@@ -466,6 +540,18 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         add_agent,
         remove_agent,
         disconnect,
+        stop_share,
+        sign_in_services,
+        find_sign_in,
+        start_sign_in,
+        open_sign_in,
+        finish_sign_in,
+        paste_sign_in,
+        stop_sign_in,
+        start_phone,
+        finish_phone,
+        stop_linking,
+        forget_phone,
         pick_program,
         look_at_program,
         #[cfg(target_os = "macos")]

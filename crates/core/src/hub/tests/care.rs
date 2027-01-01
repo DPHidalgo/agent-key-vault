@@ -6,20 +6,6 @@ use crate::{leaks::Place, proto::Piece};
 const KEY: &str = "sk-0123456789abcdef";
 
 impl App {
-    fn user(&self) -> PathBuf {
-        self.folder.path().join("home/user")
-    }
-
-    fn write(&self, path: &str, text: &str) -> PathBuf {
-        let path = self.user().join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, text).unwrap();
-        // The guard waits until whoever is writing has finished.
-        let earlier = std::time::SystemTime::now() - Duration::from_secs(60);
-        fs::File::options().write(true).open(&path).unwrap().set_modified(earlier).unwrap();
-        path
-    }
-
     fn suggestions(&self) -> Vec<String> {
         let kind = |s: &Suggestion| serde_json::to_value(s).unwrap()["id"].as_str().unwrap().split(':').next().unwrap().to_string();
         self.hub.view().suggestions.iter().map(kind).collect()
@@ -43,9 +29,9 @@ fn the_brake_stops_a_loop() {
     app.hub.answer(&request.id, answer(false, Lasts::Once, false)).unwrap();
     assert!(call.join().unwrap().error.unwrap().contains("stopped you"));
     assert!(app.run("A", 0).error.unwrap().contains("let you go on"), "it stays stopped, without asking again");
-    assert!(app.call(Op::Test { entries: vec![] }, 0).error.is_some());
-    assert!(app.call(Op::List { search: String::new() }, 0).entries.is_some());
-    let other = app.hub.handle(Call { op: run_op(&["A"]), wait: 0 }, &signed("Claude Code"), &|| true);
+    assert!(app.call(Op::Test { entries: vec![], all: false }, 0).error.is_some());
+    assert!(app.call(Op::List { search: String::new(), all: false }, 0).entries.is_some());
+    let other = app.hub.handle(Call::new(run_op(&["A"]), 0), &signed("Claude Code"), &|| true);
     assert_eq!(value(&other), Some("secret-A"), "only the one that's in a loop");
     assert!(app.suggestions().contains(&"stopped".to_string()));
 
@@ -346,6 +332,63 @@ fn moves_a_env_file_to_the_vault_and_back() {
 }
 
 #[test]
+fn moves_the_keys_of_mcp_servers_and_back() {
+    let app = app();
+    app.add("Api", |e| e.set("KEY", KEY, FieldKind::Secret, 0));
+    app.hub.refresh();
+    let before = format!(
+        r#"{{
+  "numStartups": 7,
+  "claudeCodeFirstTokenDate": "2026-01-01T00:00:00Z",
+  "mcpServers": {{
+    "seo": {{
+      "command": "npx",
+      "args": ["-y", "seo-mcp"],
+      "env": {{ "DATAFORSEO_USERNAME": "me@shop.dev", "DATAFORSEO_PASSWORD": "0a1b2c3d4e5f6071" }}
+    }},
+    "api": {{ "command": "api-mcp", "env": {{ "TOKEN": "{KEY}" }} }},
+    "web": {{ "type": "http", "url": "https://x.dev", "headers": {{ "Authorization": "Bearer c71b2d3e4f5a6b7c" }} }}
+  }}
+}}
+"#
+    );
+    // Someone with a second account has this file in another folder, too.
+    let settings = app.write(".claude-work/.claude.json", &before);
+    app.events.try_iter().count();
+    app.hub.watch();
+    let Some(Event::Notice(notice)) = app.events.try_iter().find(|e| matches!(e, Event::Notice(_))) else { panic!() };
+    assert_eq!((notice.title.as_str(), &notice.link), ("2 keys are in plain text", &Some(settings.clone())));
+    let loose = app.hub.view().guard.loose;
+    assert_eq!(loose[0].names.iter().collect::<Vec<_>>(), ["DATAFORSEO_PASSWORD of seo", "TOKEN of api"]);
+
+    let id = app.call(Op::Clean { path: settings.clone(), vault: None }, 0).pending.unwrap();
+    let RequestKind::Access { action, .. } = app.asked().kind else { panic!() };
+    assert!(action.contains("start those servers with akv") && action.contains("TOKEN of api") && !action.contains(KEY), "{action}");
+    app.hub.answer(&id, answer(true, Lasts::Once, false)).unwrap();
+    let message = app.call(Op::Clean { path: settings.clone(), vault: None }, 0).message.unwrap();
+    for part in ["Main/Api, Main/DataForSEO", "akv starts those servers", "Still in plain text", "Authorization of web"] {
+        assert!(message.contains(part), "{message}");
+    }
+    let linked = before
+        .replace(r#""command": "npx""#, r#""command": "akv""#)
+        .replace(r#"["-y", "#, r#"["run", "--", "npx", "-y", "#)
+        .replace(r#""command": "api-mcp""#, r#""command": "akv", "args": ["run", "--", "api-mcp"]"#)
+        .replace("0a1b2c3d4e5f6071", "akv://Main/DataForSEO/DATAFORSEO_PASSWORD")
+        .replace(KEY, "akv://Main/Api/KEY");
+    assert_eq!(fs::read_to_string(&settings).unwrap(), linked);
+    assert_eq!(app.entry("DataForSEO").field("DATAFORSEO_USERNAME").unwrap().value, "me@shop.dev");
+    app.hub.watch();
+    assert_eq!(app.hub.view().guard.loose, []);
+    let error = app.call(Op::Clean { path: settings.clone(), vault: None }, 0).error.unwrap();
+    assert!(error.contains("have to stay: Authorization of web"), "{error}");
+    assert_eq!(app.hub.users_of_old(&app.entry("Api").id).unwrap().linked, ["~/.claude-work/.claude.json"]);
+
+    app.hub.undo_clean(&settings).unwrap();
+    // It had no list of arguments, and now it has an empty one.
+    assert_eq!(fs::read_to_string(&settings).unwrap(), before.replace(r#""api-mcp", "#, r#""api-mcp", "args": [], "#));
+}
+
+#[test]
 fn agents_cant_guess_passwords_with_it() {
     let app = app();
     app.add("Bank", |e| {
@@ -545,7 +588,7 @@ fn changes_a_key_without_breaking_anything() {
 
     let changed = change(new, false).unwrap();
     assert!(changed.saved && changed.revoke && changed.tested.verdict == Verdict::Works);
-    assert_eq!(changed.url, "https://example.com/docs");
+    assert_eq!(changed.pages, ["https://example.com/docs"]);
     assert_eq!(app.entry("Api").tested.unwrap().verdict, Verdict::Works);
     let users = app.hub.users_of_old(&id).unwrap();
     assert_eq!(users.places.iter().map(|p| p.short.as_str()).collect::<Vec<_>>(), ["~/code/shop/.env", "~/code/shop/deploy.sh"]);
@@ -594,6 +637,79 @@ fn a_newer_version_is_a_suggestion_until_they_say_no() {
     assert!(!app.suggestions().contains(&"update".to_string()));
     app.hub.lock_state().update = Some(update("9.1.0"));
     assert!(app.suggestions().contains(&"update".to_string()), "the next one is news again");
+}
+
+#[test]
+fn what_is_handled_with_care_goes_on_asking() {
+    let app = app();
+    let free = |e: &mut Entry| e.access = Capability::ALL.map(|c| (c, Decision::Always)).into();
+    app.add("Shop", free);
+    let id = app.add("Mercury", free);
+    assert_eq!((app.entry("Shop").careful, app.entry("Mercury").careful), (None, Some(true)), "new ones that move money start like that");
+    let run =
+        |entry: &str, command: &str| Op::Run { entries: vec![entry.into()], references: vec![], command: vec![command.into()], directory: "/shop".into() };
+    let is_free = |entry: &str, command: &str| {
+        let reply = app.call(run(entry, command), 0);
+        reply.pending.inspect(|id| app.hub.answer(id, answer(false, Lasts::Once, false)).unwrap()).is_none()
+    };
+    let ask = |op: Op| {
+        app.events.try_iter().for_each(drop);
+        app.call_and_ask(op)
+    };
+    assert!(is_free("Shop", "pay"));
+    let list = app.call(Op::List { search: "Mercury".into(), all: false }, 0).entries.unwrap();
+    assert!(list[0].careful);
+    assert_eq!([Capability::Fetch, Capability::Send, Capability::See].map(|c| list[0].access[&c]), [Decision::Always, Decision::Ask, Decision::Ask]);
+
+    // Exactly this can be for good, but nothing else.
+    let (call, request) = ask(run("Mercury", "balance"));
+    assert!(matches!(request.kind, RequestKind::Access { is_careful: true, is_once: false, .. }));
+    for (lasts, whole_vault) in [(Lasts::Always, false), (Lasts::Always, true), (Lasts::Hour, true)] {
+        assert!(app.hub.answer(&request.id, answer(true, lasts, whole_vault)).unwrap_err().0.contains("goes on asking"));
+    }
+    app.hub.answer(&request.id, answer(true, Lasts::Same, false)).unwrap();
+    assert!(call.join().unwrap().values.is_some());
+    assert!(is_free("Mercury", "balance") && !is_free("Mercury", "pay"));
+
+    // An hour counts, unless it was for the whole vault. Nobody was thinking of this one.
+    app.hub.save_entry(&app.vault, Entry { access: Access::new(), ..app.entry("Shop") }).unwrap();
+    let (call, request) = ask(run("Shop", "list"));
+    app.hub.answer(&request.id, answer(true, Lasts::Hour, true)).unwrap();
+    assert!(call.join().unwrap().values.is_some());
+    assert!(is_free("Shop", "pay") && !is_free("Mercury", "charge"));
+    let (call, request) = ask(run("Mercury", "send"));
+    app.hub.answer(&request.id, answer(true, Lasts::Hour, false)).unwrap();
+    assert!(call.join().unwrap().values.is_some());
+    assert!(is_free("Mercury", "charge again"));
+    app.hub.lock_state().grants.clear();
+    app.hub.start_night(now() + 60 * MINUTE, NightChoice::default()).unwrap();
+    assert!(is_free("Shop", "at night") && !is_free("Mercury", "at night"));
+    app.hub.stop_night().unwrap();
+    app.hub.dismiss("night").unwrap();
+
+    // There's no use in offering to stop asking.
+    for _ in 0..9 {
+        app.hub.lock_state().note_allowed("Codex", Some(&id), &[Capability::Run]);
+    }
+    assert_eq!(app.suggestions(), ["sheet"]);
+    app.hub.lock_state().forget_allowed("Codex", Some(&id));
+
+    // The ones from before are only a suggestion.
+    app.hub.save_entry(&app.vault, Entry { careful: None, ..app.entry("Mercury") }).unwrap();
+    assert!(is_free("Mercury", "pay later"));
+    assert_eq!(app.suggestions(), ["careful", "sheet"]);
+    app.hub.set_careful(&app.vault, &id, false).unwrap();
+    assert_eq!((app.suggestions(), app.entry("Mercury").careful), (vec!["sheet".to_string()], Some(false)));
+    // It's no use either if it already asks.
+    app.hub.save_entry(&app.vault, Entry { careful: None, access: Access::new(), ..app.entry("Mercury") }).unwrap();
+    assert_eq!(app.suggestions(), ["sheet"]);
+
+    // An agent can ask for more care, and not for less.
+    let edit = |careful| Op::Edit { entry: "Shop".into(), changes: Box::new(Changes { careful: Some(careful), ..Default::default() }) };
+    app.hub.save_entry(&app.vault, Entry { access: [(Capability::Change, Decision::Always)].into(), ..app.entry("Shop") }).unwrap();
+    assert!(app.call(edit(true), 0).message.is_some());
+    assert_eq!(app.entry("Shop").careful, Some(true));
+    assert!(app.call(edit(false), 0).error.unwrap().contains("Only the user"));
 }
 
 #[test]

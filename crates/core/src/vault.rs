@@ -92,10 +92,15 @@ impl Vault {
                     for entry in open.contents.entries.iter_mut().filter(|e| saved.deleted.contains_key(&e.id)) {
                         entry.changed = crate::now();
                     }
-                } else if is_older || self.file.mended > backup.mended {
+                } else {
                     // Older apps don't look at what they can't read before they write over it.
-                    open.contents.give_back(saved, is_older);
-                    open.contents.merge(saved.clone());
+                    let has_lost = is_older || self.file.mended > backup.mended;
+                    if has_lost {
+                        open.contents.give_back(saved, is_older);
+                    }
+                    if has_lost || self.file.is_behind() {
+                        open.contents.merge(saved.clone());
+                    }
                 }
             }
             last = Some(backup);
@@ -106,6 +111,7 @@ impl Vault {
             let now = match stamp(&path) {
                 Some(stamp) => stamp,
                 None => {
+                    self.stamps.remove(&path);
                     self.problem = Some(if is_downloading(&path) {
                         "Downloading…".into()
                     } else {
@@ -125,6 +131,7 @@ impl Vault {
                 }
                 Err(error) => {
                     // It may be half-synced. Leave it alone and look again later.
+                    self.stamps.remove(&path);
                     self.is_too_new |= error.0 == TOO_NEW;
                     self.problem = Some(error.to_string());
                     continue;
@@ -742,6 +749,83 @@ mod tests {
     }
 
     #[test]
+    fn what_needs_care_isnt_forgotten() {
+        let folder = tempfile::tempdir().unwrap();
+        let (one, three) = (folder.path().join("one"), folder.path().join("three"));
+        let mut vault = Vault::create(Contents::new("V"), PASSWORD, folder.path()).unwrap();
+        let path = vault.paths[0].clone();
+        add(&mut vault, &one, "One");
+        let id = vault.open.as_ref().unwrap().contents.entries[0].id.clone();
+        let read = || serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap();
+        let open = |backups: &Path| {
+            let mut vault = Vault::load(&path).unwrap();
+            vault.unlock(vault.file.unlock(PASSWORD).unwrap()).unwrap();
+            vault.sync(backups);
+            vault
+        };
+        let entry = |vault: &Vault| vault.open.as_ref().unwrap().contents.entries[0].clone();
+        // The app before this one has it open since before.
+        let mut older = open(&three);
+        let mut later = 0;
+        let mut save_as_older = |name: &str| {
+            let entry = &mut older.open.as_mut().unwrap().contents.entries[0];
+            later += 1000;
+            (entry.description, entry.changed) = (name.into(), crate::now() + later);
+            older.write(std::slice::from_ref(&path)).unwrap();
+            let mut file = read();
+            file["knows"] = 2.into();
+            fs::write(&path, file.to_string()).unwrap();
+        };
+        let set = |vault: &mut Vault, is_careful| {
+            let edit = |entry: &mut Entry| (entry.careful, entry.per_day) = (Some(is_careful), 5);
+            vault.change(&one, |c| c.edit(&id, edit)).unwrap();
+        };
+        assert_eq!(read()["version"], 1);
+        set(&mut vault, true);
+        assert_eq!(read()["version"], 3, "that app can't open it, so it doesn't lose anything");
+
+        // Unless a sync service puts what it saved in the place of this one.
+        save_as_older("While it's open");
+        vault.sync(&one);
+        assert_eq!((entry(&vault).description.as_str(), entry(&vault).careful), ("While it's open", Some(true)));
+        assert_eq!(entry(&vault).per_day, 0, "it knew about limits, so someone took this one away");
+        drop(vault);
+        save_as_older("While it's locked");
+        let mut vault = open(&one);
+        assert_eq!((entry(&vault).description.as_str(), entry(&vault).careful), ("While it's locked", Some(true)));
+        assert_eq!(entry(&open(&three)).careful, Some(true), "and it's in the file again");
+
+        // The person changes their mind.
+        set(&mut vault, false);
+        save_as_older("Later");
+        vault.sync(&one);
+        assert_eq!((entry(&vault).description.as_str(), entry(&vault).careful), ("Later", Some(false)));
+    }
+
+    #[test]
+    fn a_newer_copy_stays_when_another_one_changes() {
+        let folder = tempfile::tempdir().unwrap();
+        let (a, b, backups) = (folder.path().join("a"), folder.path().join("b"), folder.path().join("backups"));
+        let mut one = Vault::create(Contents::new("V"), PASSWORD, &a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let copy = b.join("V.akv");
+        fs::copy(&one.paths[0], &copy).unwrap();
+        one.paths.push(copy.clone());
+        add(&mut one, &backups, "One");
+        let mut two = Vault::load(&one.paths[0]).unwrap();
+        two.unlock(two.file.unlock(PASSWORD).unwrap()).unwrap();
+
+        // A newer app saves one of them, and an app like this one the other.
+        let mut file: serde_json::Value = serde_json::from_slice(&fs::read(&copy).unwrap()).unwrap();
+        file["version"] = 99.into();
+        fs::write(&copy, file.to_string()).unwrap();
+        add(&mut two, &backups, "Two");
+        one.sync(&backups);
+        assert_eq!(names(&one), ["One", "Two"]);
+        assert!(fs::read_to_string(&copy).unwrap().contains("99"), "what it can't read, it doesn't write over");
+    }
+
+    #[test]
     fn backups_are_from_different_days() {
         let folder = tempfile::tempdir().unwrap();
         let backups = folder.path().join("backups");
@@ -759,7 +843,7 @@ mod tests {
             let edit = |c: &mut Contents| {
                 let mut entry = c.entries.iter().find(|e| e.id == id).unwrap().clone();
                 entry.set("TOKEN", &format!("token {hour}"), FieldKind::Secret, 0);
-                if hour % 2 == 0 { c.refresh(&id, &entry.fields) } else { c.put(entry) }
+                if hour % 2 == 0 { c.refresh(&id, &entry.fields).map(|_| ()) } else { c.put(entry) }
             };
             vault.change(&backups, edit).unwrap();
         }

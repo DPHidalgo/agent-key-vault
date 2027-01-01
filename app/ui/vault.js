@@ -1,12 +1,14 @@
 // A vault: which one it is, where it's kept, how it opens and what agents can do with it.
 
 import { above, accessEditor, saveVaultAccess } from './access.js';
-import { ask, button, call, dialog, h, icon, iconPicker, labeled, menuButton, newPassword, passwordInput, plural, say, select, setting, toggle } from './dom.js';
+import { ask, button, call, dialog, fromNow, h, icon, iconButton, iconPicker, labeled, menuButton, newPassword, passwordInput, plural, say, select, setting, some, toggle } from './dom.js';
 import { edit } from './editor.js';
 import { glyph } from './glyphs.js';
 import { rescue } from './sheet.js';
 
 const OTHER = 'other';
+const DELETE = 'delete';
+export const COMES_BACK = 'You can put it back for 30 days, on the page of its vault.';
 
 export function vaultPage(view, vault, go) {
   const problem = vault.problem && h('p', { class: 'banner' }, vault.problem);
@@ -22,6 +24,7 @@ export function vaultPage(view, vault, go) {
   return [
     header(button([glyph('plus'), 'New entry'], newEntry, { class: 'primary' }), menuButton('More', [
       ['edit', 'Name and icon…', () => rename(vault)],
+      vault.entries.length > 0 && ['all', 'Move or delete several…', () => tidyUp(view, vault)],
       show,
       ['folder', 'Move to another folder…', () => move(view, vault)],
       ['key', 'Change its password…', () => changePassword(vault)],
@@ -34,7 +37,37 @@ export function vaultPage(view, vault, go) {
     h('section', {}, h('div', { class: 'card' },
       toggle('The main password opens it', vault.isLinked, (link) => call('link_vault', { vault: vault.id, link }), 'Otherwise you type its own password each time you start the app.').row,
       vault.paths.map((path) => setting('Encrypted file', path, null)))),
+    vault.trash.length > 0 && deleted(vault),
   ];
+}
+
+const deleted = ({ id: vault, trash }) => h('section', {}, h('h2', {}, 'Deleted in the last 30 days'),
+  h('div', { class: 'card' }, some(`trash-${vault}`, trash.map(({ id: entry, name, icon: image, time }) => h('div', { class: 'setting' }, icon(image, name), h('span', {}, name, h('small', {}, `Deleted ${fromNow(time)}`)),
+    button('Put back', async () => say(`“${await call('restore_entry', { vault, entry })}” is back.`)),
+    iconButton('trash', `Delete “${name}” for good…`, () => ask(`Delete “${name}” for good?`, 'After this, it’s only in the backups of the last few days.', 'Delete for good', () => call('forget_entry', { vault, entry }))))))));
+
+/** The ones that are ticked go to another vault, or away. */
+function tidyUp(view, vault) {
+  const others = view.vaults.filter(({ id, isOpen }) => isOpen && id !== vault.id);
+  const boxes = vault.entries.map((entry) => ({ entry, input: h('input', { type: 'checkbox' }) }));
+  const what = select([...others.map(({ id, name }) => [id, `Move them to ${name}`]), [DELETE, 'Delete them']], others[0]?.id ?? DELETE, null, { onchange: () => explain() });
+  const hint = h('p', { class: 'hint' });
+  const box = dialog(`Tidy up ${vault.name}`, [
+    h('div', { class: 'card pick' }, boxes.map(({ entry, input }) => h('label', { class: 'found' }, input, icon(entry.icon, entry.name), h('span', { class: 'what' }, entry.name)))),
+    labeled('With the ones you choose', what), hint,
+  ], 'Move', async () => {
+    const chosen = boxes.filter(({ input }) => input.checked).map(({ entry }) => entry.id);
+    if (!chosen.length) throw 'Choose at least one entry.';
+    await call('organize', { steps: chosen.map((entry) => (what.value === DELETE ? { action: 'delete', entry } : { action: 'move', entry, to: what.value })) });
+  });
+  const submit = box.querySelector('[type=submit]');
+  const explain = () => {
+    const isDelete = what.value === DELETE;
+    submit.textContent = isDelete ? 'Delete' : 'Move';
+    submit.className = isDelete ? 'danger' : 'primary';
+    hint.textContent = isDelete ? 'Agents that use them will stop working. You can put them back for 30 days, on this page.' : 'Agents can do the same as before with them, and links to them go on working.';
+  };
+  explain();
 }
 
 /** `others` go next to the button. */

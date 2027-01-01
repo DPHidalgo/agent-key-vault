@@ -1,6 +1,7 @@
-// The person's agents: which ones prove who they are, which ones need them to say so, and how to add one of their own.
+// The person's agents: which ones prove who they are, which ones need them to say so, how to add one of their own, and the
+// computers where others can ask.
 
-import { button, call, clock, dialog, h, icon, iconButton, labeled, plural, say, setting, toggle, trustMark } from './dom.js';
+import { button, call, clock, day, dialog, h, icon, iconButton, labeled, nameOf, plural, say, setting, toggle, trustMark } from './dom.js';
 import { glyph } from './glyphs.js';
 
 /** The ones on this computer, from the last time it looked. */
@@ -35,6 +36,14 @@ export function yourAgents({ connected, settings }) {
     h('p', { class: 'hint' }, 'With a signature, the app knows who is asking and there’s nothing to do. The others could be a program that uses their name, so you choose the number you see in their chat.'),
     card);
 }
+
+const isToday = (time) => day(time) === day(Date.now());
+/** The servers whose agents can ask, for as long as the person wants. */
+export const otherComputers = ({ shares, platform }) => platform !== 'windows' && h('section', { class: 'shares' }, h('h2', {}, 'Other computers'),
+  h('p', { class: 'hint' }, 'Agents in a server can use your vault too, through SSH, while you share it with them. They ask you for everything, unless you make an exception for that computer.'),
+  h('div', { class: 'card' },
+    shares.map(({ id, host, address, by, since }) => setting(host, `Shared by ${nameOf(by)} ${isToday(since) ? `at ${clock(since)}` : `on ${day(since)}`}.${address ? ` That name goes to ${address}.` : ''}`, button('Stop', () => call('stop_share', { id })))),
+    h('div', { class: 'setting' }, h('span', {}, 'Share it with a server', h('small', {}, 'Run this here, with the name you give to ssh, and leave it open. Or tell your agent to do it.'), h('code', {}, 'akv share SERVER')))));
 
 /** Why the app can or can't trust a program, in words. */
 function explain({ name, trust: known }, { trust, signer, isScript }) {
