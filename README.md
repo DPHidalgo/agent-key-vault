@@ -439,6 +439,6 @@ cargo xtask test        # Those, and the real app on a throwaway vault
 
 `crates/core` has the vaults, the rules and everything that touches a key. `crates/cli` is `akv`. `app` is the window, built with [Tauri](https://tauri.app), and its interface is plain JavaScript with no dependencies. The known services are in `crates/core/src/services.rs`, one line each, if you want to add yours.
 
-To release, push a tag such as `v1.2.3`. GitHub makes a draft with the installers for Windows and Linux, and the `akv` that `akv share --install` puts in servers. On a Mac with an Apple chip, add the other one with `cargo xtask build --bundles dmg` and `gh release upload`. The programs don't have the folders of your computer in them, and they're only signed with your name if you have a Developer ID certificate.
+To release, push a tag such as `v1.2.3` with the notes as its message: `git tag --annotate --cleanup=verbatim --file notes.md v1.2.3`. GitHub builds the installers and the `akv` that `akv share --install` puts in servers, tries them all and publishes them if they work. What you build yourself doesn't have the folders of your computer in it, and it's only signed with your name if you have a Developer ID certificate.
 
 [MIT](LICENSE)
