@@ -249,7 +249,8 @@ mod tests {
     #[test]
     fn git_uses_the_right_account() {
         let folder = tempfile::tempdir().unwrap();
-        let (user, home) = (folder.path().join("me"), folder.path().join("50% \"a\" b"));
+        // Windows doesn't let a folder have quotes in its name.
+        let (user, home) = (folder.path().join("me"), folder.path().join(if cfg!(windows) { "50% a b" } else { "50% \"a\" b" }));
         let run = |arguments: &[&str]| {
             let mut git = git(&user)?;
             git.env("GIT_CEILING_DIRECTORIES", folder.path());

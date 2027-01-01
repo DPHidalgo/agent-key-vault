@@ -167,11 +167,14 @@ mod tests {
     fn knows_where_this_computer_has_been() {
         let folder = tempfile::tempdir().unwrap();
         std::fs::create_dir(folder.path().join(".ssh")).unwrap();
-        assert!(visited(folder.path()).is_empty());
+        // Some computers come with a list for everyone.
+        let already = visited(folder.path());
         // `ssh-keygen -H` writes the second one.
         let text = "# Servers\nexample.com,codeberg.org ssh-ed25519 AAAA\n|1|AAECAwQFBgcICQoLDA0ODxAREhM=|/vGHEQmgsSrggHW81/s0OAW0mAs= ssh-rsa AAAA\n|1|x\n";
         std::fs::write(folder.path().join(".ssh/known_hosts"), text).unwrap();
-        assert_eq!(visited(folder.path()), ["github.com", "codeberg.org"]);
+        let mut found = visited(folder.path());
+        found.retain(|name| ["github.com", "codeberg.org"].contains(&name.as_str()) || !already.contains(name));
+        assert_eq!(found, ["github.com", "codeberg.org"]);
         assert_eq!(page_of("github.com", "me").as_deref(), Some("https://github.com/settings/keys"));
         assert_eq!(page_of("codeberg.org", "me/code").as_deref(), Some("https://codeberg.org/me/code/settings/keys"));
         assert_eq!(page_of("example.com", ""), None);

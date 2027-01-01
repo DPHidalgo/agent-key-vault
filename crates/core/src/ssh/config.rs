@@ -311,7 +311,7 @@ mod tests {
         let agent = format!("  IdentityAgent {}\n", escaped(&paths::ssh_endpoint(&home)));
         let block = text();
         assert!(block.starts_with(&format!("{START}\nHost github.com\n{agent}  GlobalKnownHostsFile ")), "{block}");
-        assert!(block.ends_with(&format!("a b/known_hosts\"\nHost example.com\n{agent}Match all\n{END}\n\n")), "{block}");
+        assert!(block.ends_with(&format!(" {}\nHost example.com\n{agent}Match all\n{END}\n\n", escaped(&known_hosts(&home)))), "{block}");
         assert_eq!(std::fs::read_to_string(known_hosts(&home)).unwrap(), servers::list());
         set(&[]);
         assert_eq!(text(), "");

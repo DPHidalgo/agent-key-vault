@@ -563,11 +563,11 @@ mod tests {
     #[test]
     fn knows_the_settings_of_each_agent() {
         // One for each project, without arguments, and all in one list.
-        let claude = r#"{"projects": {"/code/a": {"mcpServers": {"x": {"env": {"KEY": "7a"}, "command": "x"}}}, "/code/b": {"mcpServers": {"x": {"command": "x", "env": {"KEY": "7b"}}}}}}"#;
-        assert_eq!(
-            values(Path::new(".claude.json"), claude).iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
-            ["KEY of x in /code/a", "KEY of x in /code/b"]
-        );
+        let folder = if cfg!(windows) { "C:/code" } else { "/code" };
+        let claude = r#"{"projects": {"FOLDER/a": {"mcpServers": {"x": {"env": {"KEY": "7a"}, "command": "x"}}}, "FOLDER/b": {"mcpServers": {"x": {"command": "x", "env": {"KEY": "7b"}}}}}}"#;
+        let claude = &claude.replace("FOLDER", folder);
+        let names: Vec<_> = values(Path::new(".claude.json"), claude).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["a", "b"].map(|project| format!("KEY of x in {folder}/{project}")));
         let run = |arguments: &str| format!(r#""command": "{TOOL}", "args": ["run", "--", {arguments}]"#);
         let linked = replace(Path::new(".claude.json"), claude, TOOL, |_, _| Some("akv://V/E/KEY".into())).unwrap();
         assert_eq!(linked, claude.replace(r#""command": "x""#, &run(r#""x""#)).replace("7a", "akv://V/E/KEY").replace("7b", "akv://V/E/KEY"));
