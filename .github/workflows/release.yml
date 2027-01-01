@@ -55,7 +55,7 @@ jobs:
             docker run --rm --volume "$PWD/$TOOL:/usr/bin/akv:ro" "$system" akv version
           done
       - if: github.ref_type == 'tag'
-        run: gh release upload "$GITHUB_REF_NAME" "$TOOL"
+        run: gh release upload "$GITHUB_REF_NAME" "$TOOL" --clobber
 
   build:
     needs: draft
@@ -117,7 +117,7 @@ jobs:
       - if: github.ref_type == 'tag'
         run: |
           shopt -s nullglob
-          gh release upload "$GITHUB_REF_NAME" target/release/bundle/{dmg/*.dmg,nsis/*-setup.exe,deb/*.deb,rpm/*.rpm,appimage/*.AppImage}
+          gh release upload "$GITHUB_REF_NAME" --clobber target/release/bundle/{dmg/*.dmg,nsis/*-setup.exe,deb/*.deb,rpm/*.rpm,appimage/*.AppImage}
 
   publish:
     needs: [server, build]
